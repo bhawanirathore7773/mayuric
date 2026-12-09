@@ -415,6 +415,7 @@ case 'g_send':
  rl('gs:'.$uid,40,10);
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $b=trim((string)($in['body']??''));if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
+ if(strpos($b,'[[voice:')===0)err('Use the voice recorder to send voice notes');
  $rt=(int)($in['reply_to']??0);if($rt&&!q('SELECT 1 FROM gmsgs WHERE id=? AND group_id=?',[$rt,$gid])->fetch())$rt=0;
  q('INSERT INTO gmsgs(group_id,sender_id,body,reply_to,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$b,$rt?:null]);
  $id=(int)$db->lastInsertId();
@@ -593,6 +594,7 @@ case 'notif':
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
  $r=q('SELECT m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages WHERE receiver_id=? AND read_at IS NULL) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
  if($r)$r['h']='#/dm/'.$r['username'];
+ if($r&&strpos($r['body'],'[[voice:')===0)$r['body']='🎙 Voice message';
  if($r)$r['body']=preg_match('/^\[\[img:/',$r['body'])?'📷 Photo':(preg_match('/^\[\[fx:/',$r['body'])?'✨ Sent you a surprise':mb_substr($r['body'],0,120));
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
   if($gm)out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}
@@ -601,6 +603,27 @@ case 'notif':
    out(['n'=>1,'id'=>0,'h'=>'#/alerts','name'=>$n['name']?:'Mayuric','body'=>$tx]);}}
  out($r?:['n'=>0]);
 case 'away':q('UPDATE users SET last_seen=NOW()-INTERVAL 2 MINUTE WHERE id=?',[$uid]);out(['ok'=>1]);
+case 'voice_upload':
+ if(!$post)err('POST required',405);rl('voice:'.$uid,12,60);
+ $w=(int)($_POST['to']??0);$f=$_FILES['voice']??null;$sec=max(1,min(120,(int)($_POST['duration']??1)));
+ if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
+ if(!$f||$f['error']||$f['size']<1||$f['size']>6000000||!is_uploaded_file($f['tmp_name']))err('Voice note must be under 6 MB');
+ $fi=new finfo(FILEINFO_MIME_TYPE);$mt=$fi->file($f['tmp_name']);$formats=['audio/webm'=>'webm','video/webm'=>'webm','audio/mp4'=>'m4a','video/mp4'=>'m4a','audio/x-m4a'=>'m4a','audio/ogg'=>'ogg','application/ogg'=>'ogg'];
+ if(!isset($formats[$mt]))err('Unsupported recording format');
+ if(!may_send($w,$why))err($why,403);
+ $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';if(!is_dir($dir)&&!@mkdir($dir,0700,true))err('Voice storage is not configured',503);
+ $n=bin2hex(random_bytes(16)).'.'.$formats[$mt];if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$n))err('Could not save recording',500);
+ $body="[[voice:$n:$sec]]";try{q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(?,?,?)',[$uid,$w,$body]);$id=(int)$db->lastInsertId();}catch(Throwable $e){@unlink($dir.'/'.$n);throw $e;}
+ try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
+ finish(['id'=>$id,'body'=>$body]);set_time_limit(20);try{push_to($w);}catch(Throwable $e){}exit;
+case 'voice_get':
+ $n=(string)($_GET['f']??'');if(!preg_match('/^[a-f0-9]{32}\\.(webm|m4a|ogg)$/D',$n))err('Not found',404);
+ if(!q('SELECT 1 FROM messages WHERE (sender_id=? OR receiver_id=?) AND deleted=0 AND body LIKE ? LIMIT 1',[$uid,$uid,'[[voice:'.$n.':%'])->fetch())err('Not found',404);
+ $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';$path=$dir.'/'.$n;if(!is_file($path))err('Not found',404);
+ $size=filesize($path);$start=0;$end=$size-1;$range=$_SERVER['HTTP_RANGE']??'';
+ header('Content-Type: '.['webm'=>'audio/webm','m4a'=>'audio/mp4','ogg'=>'audio/ogg'][pathinfo($n,PATHINFO_EXTENSION)]);header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');
+ if($range){if(!preg_match('/^bytes=(\\d*)-(\\d*)$/D',$range,$m)||($m[1]===''&&$m[2]==='')){header("Content-Range: bytes */$size");http_response_code(416);exit;}if($m[1]==='')$start=max(0,$size-(int)$m[2]);else{$start=(int)$m[1];if($m[2]!=='')$end=min($end,(int)$m[2]);}if($start>$end||$start>=$size){header("Content-Range: bytes */$size");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$size");}
+ header('Content-Length: '.($end-$start+1));$fh=fopen($path,'rb');fseek($fh,$start);$left=$end-$start+1;while($left>0&&!feof($fh)){ $b=fread($fh,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($fh);exit;
 case 'upload':
  rl('u:'.$uid,20,60);
  $w=(int)($_POST['to']??0);$f=$_FILES['photo']??null;
