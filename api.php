@@ -226,12 +226,12 @@ case 'follow':
  $pv=(int)q('SELECT priv FROM users WHERE id=?',[$t])->fetchColumn();
  q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',[$uid,$t,$pv?0:1]);
  notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
- done($t,['rel'=>$pv?1:2]);
+ finish(['rel'=>$pv?1:2]);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;
 case 'freq_ok':
  $a=(int)($in['id']??0);
  if(q('UPDATE follows SET status=1 WHERE follower_id=? AND followee_id=? AND status=0',[$a,$uid])->rowCount()){
   q('UPDATE notifs SET type="follow" WHERE user_id=? AND actor=? AND type="freq"',[$uid,$a]);
-  notify($a,'faccept',$uid);milestone($uid);done($a,['ok'=>1]);}
+  notify($a,'faccept',$uid);milestone($uid);finish(['ok'=>1]);set_time_limit(20);try{push_to($a);}catch(Throwable $e){}exit;}
  out(['ok'=>1]);
 case 'freq_no':
  $a=(int)($in['id']??0);
@@ -267,7 +267,7 @@ case 'reqs':
  $rq=q('SELECT x.id,x.username,x.name,x.avatar,(SELECT body FROM messages WHERE sender_id=r.sender AND receiver_id=? AND deleted=0 ORDER BY id DESC LIMIT 1) body,r.created t FROM chat_req r JOIN users x ON x.id=r.sender WHERE r.target=? AND r.state=0 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) ORDER BY r.created DESC',[$uid,$uid,$uid])->fetchAll();foreach($rq as &$r1)$r1['tk']=thread_tk($uid,(int)$r1['id']);unset($r1);out($rq);
 case 'chat_accept':
  $a=(int)($in['id']??0);
- if(q('UPDATE chat_req SET state=1 WHERE sender=? AND target=? AND state=0',[$a,$uid])->rowCount()){q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);notify($a,'maccept',$uid);done($a,['ok'=>1]);}
+ if(q('UPDATE chat_req SET state=1 WHERE sender=? AND target=? AND state=0',[$a,$uid])->rowCount()){q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);notify($a,'maccept',$uid);finish(['ok'=>1]);set_time_limit(20);try{push_to($a);}catch(Throwable $e){}exit;}
  out(['ok'=>1]);
 case 'chat_decline':
  $a=(int)($in['id']??0);q('UPDATE chat_req SET state=2 WHERE sender=? AND target=? AND state=0',[$a,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);out(['ok'=>1]);
@@ -551,20 +551,25 @@ case 'send':
  q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$b,rtv($w,$in['reply_to']??0)]);
  $id=(int)$db->lastInsertId(); // must be read right after the INSERT
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
+ if(msg_gate($w)==='wait'){finish(['id'=>$id]);set_time_limit(20);try{push_to($w);}catch(Throwable $e){}exit;}
  done($w,['id'=>$id]);
 case 'sync':
  $s=(int)($_GET['since']??0);$o=(int)($_GET['open']??0);
  if(empty($_GET['bg']))touch_seen();
  if($o&&empty($_GET['bg'])&&!q('SELECT 1 FROM chat_req WHERE sender=? AND target=? AND state=0',[$o,$uid])->fetch())q('UPDATE messages SET read_at=NOW() WHERE sender_id=? AND receiver_id=? AND read_at IS NULL',[$o,$uid]);
  $r=['msgs'=>q('SELECT '.MSG.' WHERE m.receiver_id=? AND m.id>? AND m.hid_r=0 ORDER BY m.id LIMIT 100',[$uid,$s])->fetchAll(),'unread'=>unread()];
+ try{$r['typers']=q('SELECT user_id FROM typing WHERE to_id=? AND t>UNIX_TIMESTAMP()-6 LIMIT 100',[$uid])->fetchAll(PDO::FETCH_COLUMN);}catch(Throwable $e){$r['typers']=[];}
  $r['call']=cur_call();$r['gcall']=gcall_incoming();$r['nu']=nunread();$r['mr']=mreq_count();
  if($r['msgs'])lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]));
  if($o){$r['seen']=seen($o);$r['seen_t']=seen_t($o);
   $ch=q('SELECT id,deleted d FROM messages WHERE ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)) AND id>=? AND upd>0 AND upd>=? LIMIT 100',[$uid,$o,$o,$uid,(int)($_GET['lo']??0),(int)($_GET['u']??0)])->fetchAll();
-  $x=rx_for(array_column($ch,'id'));foreach($ch as &$c1)$c1['rx']=$x[$c1['id']]??[];unset($c1);$r['chg']=$ch;$r['now']=time();$pr=presence($o);$r['online']=$pr['online'];$r['ago']=$pr['ago'];try{$r['typing']=(bool)q('SELECT 1 FROM typing WHERE user_id=? AND to_id=? AND t>UNIX_TIMESTAMP()-4',[$o,$uid])->fetch();}catch(Throwable $e){$r['typing']=false;}}
+  $x=rx_for(array_column($ch,'id'));foreach($ch as &$c1)$c1['rx']=$x[$c1['id']]??[];unset($c1);$r['chg']=$ch;$r['now']=time();$pr=presence($o);$r['online']=$pr['online'];$r['ago']=$pr['ago'];try{$r['typing']=(bool)q('SELECT 1 FROM typing WHERE user_id=? AND to_id=? AND t>UNIX_TIMESTAMP()-6',[$o,$uid])->fetch();}catch(Throwable $e){$r['typing']=false;}}
  out($r);
 case 'typing':
  $w=(int)($in['to']??0);
+ if(isset($in['active'])&&!$in['active']){try{q('DELETE FROM typing WHERE user_id=? AND to_id=?',[$uid,$w]);}catch(Throwable $e){}out(['ok'=>1]);}
+ if($w===$uid||$w<=0||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch()||msg_gate($w)!=='ok')out(['ok'=>1]);
+ rl('ty:'.$uid,20,10);
  try{q('REPLACE INTO typing VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$w]);}
  catch(Throwable $e){q('CREATE TABLE IF NOT EXISTS typing(user_id INT UNSIGNED PRIMARY KEY,to_id INT UNSIGNED NOT NULL,t INT UNSIGNED NOT NULL) ENGINE=InnoDB');q('REPLACE INTO typing VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$w]);}
  out(['ok'=>1]);
