@@ -338,7 +338,7 @@ function shell(){
 function renderNav(tab=curTab){
  curTab=tab;document.title=(unread+nu?`(${unread+nu}) `:'')+'Mayuric';
  $('#nav').innerHTML='<div class="brand">G</div>'+[['home','Home',HOME,0],['chats','Chats',C,unread],['search','Search',S,0],['alerts','Alerts',BELL,nu],['me','Profile',P,0]].map(([k,l,p,b])=>`<a href="#/${k}" class="${tab===k?'on':''}">${ic(p)}<span>${l}</span>${b?`<i class="bdg">${b>99?'99+':b}</i>`:''}</a>`).join('')}
-let inboxMode='normal',chatPrivateRoute=false,chatMenuHoldUntil=0;
+let inboxMode='normal',chatPrivateRoute=false,chatMenuHoldUntil=0,typingIds=new Set();
 function route(){
  const [,v,x,y]=(location.hash||'#/home').split('/');
  const wasPrivate=chatPrivateRoute;chatPrivateRoute=v==='locked'||v==='locked-chat';if(wasPrivate&&!chatPrivateRoute)api('chat_relock',{}).catch(()=>{});const mode=chatPrivateRoute?'locked':v==='archived'?'archived':'normal';if(mode!==inboxMode){inbox=[];inbSig='';inboxMode=mode}if(wasPrivate&&!chatPrivateRoute)msgs=[];
@@ -356,7 +356,7 @@ function route(){
  else $('#pane').innerHTML='<div class="empty">Pick a chat, or search for people to start talking</div>'}
 async function loadInbox(){
  if(inbox.length)drawInbox();else{inbSig='';$('#list').innerHTML=INBH+sk(5)}
- const mode=inboxMode,k=rt;try{const rows=await api('inbox&mode='+mode);if(k!==rt||mode!==inboxMode)return;inbox=rows}catch(e){if(k===rt&&mode==='locked'){inbox=[];$('#list').innerHTML='<div class="empty">Locked chats<button class="btn" id="reopenlock">Unlock</button></div>';$('#reopenlock').onclick=()=>privateUnlock(()=>loadInbox());return}return toast(e.message)}
+ const mode=inboxMode,k=rt;try{const rows=await api('inbox&mode='+mode);if(k!==rt||mode!==inboxMode)return;inbox=rows;for(const c of inbox)c.typing=inboxMode!=='locked'&&!c.g&&typingIds.has(+c.id)}catch(e){if(k===rt&&mode==='locked'){inbox=[];$('#list').innerHTML='<div class="empty">Locked chats<button class="btn" id="reopenlock">Unlock</button></div>';$('#reopenlock').onclick=()=>privateUnlock(()=>loadInbox());return}return toast(e.message)}
  drawInbox()}
 function drawInbox(){
  if(lm!=='inbox')return;
@@ -406,12 +406,13 @@ function myProfile(){
  const pb=$('#pb'),pc=$('#pc'),fit2=()=>{pb.style.height='auto';pb.style.height=Math.max(112,pb.scrollHeight+2)+'px';pc.textContent=pb.value.length+'/150'};pb.oninput=fit2;fit2();
  $('#pw').onclick=async()=>{try{await api('password',{old:$('#o').value,new:$('#n').value});$('#o').value=$('#n').value='';toast('Password updated')}catch(x){toast(x.message)}};
  }
-async function logout(){try{const g=await navigator.serviceWorker.getRegistration(),sb=g&&await g.pushManager.getSubscription();if(sb)await api('push_unsub',{endpoint:sb.endpoint})}catch{}try{await api('logout',{})}catch{}me=peer=null;inbox=[];msgs=[];clearTimeout(pt);history.replaceState(null,'',location.pathname);boot()}
+async function logout(){voiceCancel();typingIds.clear();try{await api('chat_relock',{})}catch{}try{const g=await navigator.serviceWorker.getRegistration(),sb=g&&await g.pushManager.getSubscription();if(sb)await api('push_unsub',{endpoint:sb.endpoint})}catch{}try{await api('logout',{})}catch{}me=peer=null;inbox=[];msgs=[];clearTimeout(pt);history.replaceState(null,'',location.pathname);boot()}
 document.addEventListener('click',e=>{if(e.target.closest('#lo'))logout();else if(e.target.closest('#nbtn'))enablePush();else if(e.target.closest('#nt'))testPush();else if(e.target.closest('#nx')){try{localStorage.nbx=1}catch{}nst='';inbSig='';drawInbox()}});
 async function openChat(tok){
  const k=rt,P_=$('#pane');P_.innerHTML='<div class="empty"><div class="spin"></div></div>';
  let r;try{r=await api('messages&t='+encodeURIComponent(tok))}catch(e){if(k===rt){P_.innerHTML=`<div class="empty">${E(e.message)}${e.message==='Chat is locked'?'<button class="btn" id="chatunlock">Unlock chat</button>':''}</div>`;const b=$('#chatunlock');if(b)b.onclick=()=>privateUnlock(()=>{if(location.hash==='#/locked-chat/'+tok)openChat(tok);else location.hash='#/locked-chat/'+tok})}return}
  if(k!==rt)return;
+ if(r.peer.locked&&!chatPrivateRoute){location.hash='#/locked-chat/'+tok;return}
  peer=r.peer;peer.can=r.can;peer.tk=tok;more=!!r.more;replyTo=null;msgs=r.msgs;seen=r.seen;seenT=r.seen_t;updAt=r.now;unread=r.unread;
  P_.innerHTML=`<header class="ch"><a class="back" href="${chatPrivateRoute?'#/locked':'#/chats'}">${ic(BK)}</a><a class="who" href="#/u/${E(peer.username)}">${av(peer)}<div><b>${E(peer.name)}</b><small id="st"></small></div></a><button class="cb" id="cbtn" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="vbtn" aria-label="Video call">${ic(VID)}</button></header><div class="msgs" id="ms"><div class="olds" id="olds"></div><div class="b th ty" id="ty"><i></i><i></i><i></i></div></div><div class="sst" id="sst"></div><button class="nm" id="nm">New messages ↓</button><div class="rp" id="rp"></div><div class="am" id="am"><button id="cam1">${ic(CAM)}Camera</button><button id="gal1">${ic(IMG)}Gallery</button><button id="fx1">${ic(SPK)}Celebrate</button></div><input type="file" id="fc" accept="image/*" capture="environment" hidden><input type="file" id="fg" accept="image/*" multiple hidden><div class="gate" id="gate"></div><div class="comp"><button class="att" id="at" aria-label="Attach photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="tx" id="tx" contenteditable="plaintext-only" role="textbox" aria-label="Message" data-ph="Message…"></div><button class="gif-toggle" id="gifpick" aria-label="Search GIFs">GIF</button><button class="att" id="vm" aria-label="Record voice message">${ic(MIC)}</button><button class="send" id="sd" aria-label="Send">${ic(SD)}</button></div>`;
  status(peer.online,peer.ago);chatFoot();drawMsgs(1);setTimeout(()=>{const M0=$('#ms');if(M0&&more&&M0.scrollHeight<=M0.clientHeight+20)loadOlder()},80);renderNav('chats');drawInbox();
@@ -506,7 +507,7 @@ function fwSheet(m){
   try{await api('forward',{id:m.id,to:[+b.dataset.s]});b.textContent='Sent ✓';b.classList.add('on');if(peer&&peer.id==b.dataset.s)openChat(peer.tk)}catch(x){toast(x.message);b.disabled=0}}}
 function gest(M){ // long-press = menu, swipe either way = reply, double-tap = ❤️
  let st=null,lt=0,le=null;
- M.addEventListener('pointerdown',e=>{const b=e.target.closest('.b');if(!b||!b._m||e.button>0)return;
+ M.addEventListener('pointerdown',e=>{const b=e.target.closest('.b');if(!b||!b._m||e.button>0||e.target.closest('audio'))return;
   st={b,x:e.clientX,y:e.clientY,dx:0,drag:0,lp:0,tm:setTimeout(()=>{if(st&&!st.drag){st.lp=1;navigator.vibrate&&navigator.vibrate(12);sheet(b._m)}},380)}});
  M.addEventListener('pointermove',e=>{if(!st)return;const dx=e.clientX-st.x,dy=e.clientY-st.y;
   if(!st.drag&&Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy)*1.5){st.drag=1;clearTimeout(st.tm);st.b.style.transition='none'}
@@ -918,6 +919,7 @@ function viewer(items,i0){ // full-screen photo viewer
 // ================= Home, stories, music =================
 const BGS=['linear-gradient(135deg,#3a4bff,#12b8a6)','linear-gradient(135deg,#ff5fa2,#ff9d4d)','linear-gradient(135deg,#6a5cff,#ec4899)','linear-gradient(135deg,#0ea5e9,#6366f1)','linear-gradient(135deg,#f59e0b,#ef4444)','linear-gradient(135deg,#22c55e,#0d9488)','linear-gradient(135deg,#111827,#4b5563)','linear-gradient(135deg,#a855f7,#3b82f6)'];
 const VIBES=[{id:'v:bday',t:'Birthday Party',cat:'Birthday',bpm:132,root:60,prog:[0,5,7,5],min:0,wave:'triangle',kick:1},{id:'v:anniv',t:'Forever Together',cat:'Anniversary',bpm:78,root:57,prog:[0,5,3,7],min:0,wave:'sine'},{id:'v:movie',t:'Blockbuster',cat:'New movie',bpm:100,root:57,prog:[0,8,3,10],min:1,wave:'sawtooth',kick:1},{id:'v:selfie',t:'Main Character',cat:'Selfie',bpm:96,root:62,prog:[0,7,9,5],min:0,wave:'triangle'},{id:'v:lofi',t:'Chill Evening',cat:'Chill',bpm:70,root:60,prog:[0,9,5,7],min:0,wave:'sine'},{id:'v:dance',t:'Night Out',cat:'Party',bpm:124,root:59,prog:[0,10,8,7],min:1,wave:'square',kick:1}];
+VIBES.push(...[{"id":"v:morning","t":"Fresh Morning","cat":"Happy","bpm":108,"root":60,"prog":[0,5,7,0],"min":0,"wave":"triangle","kick":0},{"id":"v:rain","t":"Rainy Window","cat":"Chill","bpm":68,"root":57,"prog":[0,3,8,7],"min":1,"wave":"sine","kick":0},{"id":"v:desert","t":"Desert Sunset","cat":"Travel","bpm":90,"root":57,"prog":[0,1,5,7],"min":1,"wave":"triangle","kick":0},{"id":"v:festival","t":"Festival Lights","cat":"Celebration","bpm":126,"root":62,"prog":[0,5,7,5],"min":0,"wave":"triangle","kick":1},{"id":"v:dream","t":"Dreamy Sky","cat":"Romantic","bpm":76,"root":60,"prog":[0,9,5,7],"min":0,"wave":"sine","kick":0},{"id":"v:road","t":"Open Road","cat":"Travel","bpm":118,"root":55,"prog":[0,7,5,9],"min":0,"wave":"triangle","kick":1},{"id":"v:focus","t":"Quiet Focus","cat":"Study","bpm":72,"root":60,"prog":[0,5,9,7],"min":0,"wave":"sine","kick":0},{"id":"v:win","t":"Small Wins","cat":"Motivation","bpm":116,"root":62,"prog":[0,5,7,0],"min":0,"wave":"triangle","kick":1},{"id":"v:night","t":"Midnight Mood","cat":"Mood","bpm":84,"root":57,"prog":[0,8,3,7],"min":1,"wave":"sine","kick":0},{"id":"v:friends","t":"Good Company","cat":"Friends","bpm":112,"root":60,"prog":[0,7,9,5],"min":0,"wave":"triangle","kick":1},{"id":"v:coffee","t":"Coffee Break","cat":"Chill","bpm":92,"root":60,"prog":[0,4,5,7],"min":0,"wave":"triangle","kick":0},{"id":"v:city","t":"City Pulse","cat":"Party","bpm":122,"root":55,"prog":[0,3,10,7],"min":1,"wave":"square","kick":1}]);
 let vib=null,mus=null,tray=[],lib=[],trend=[];
 function vibeStop(){if(vib){clearInterval(vib.tm);try{vib.mg.gain.setTargetAtTime(0,vib.ac.currentTime,.05)}catch{}vib=null}}
 function vibePlay(id){ // original synthesized loops (no copyrighted audio)
@@ -1441,7 +1443,8 @@ async function poll(){
   if(unread!==r.unread){unread=r.unread;renderNav()}
   if(r.nu!==undefined&&r.nu!==nu){nu=r.nu;renderNav();if(lm==='alerts')loadAlerts()}
   if(r.mr!==undefined&&r.mr!==mr){mr=r.mr;inbSig='';if(lm==='inbox')drawInbox();else if(lm==='reqs')loadReqs()}
-  if(Array.isArray(r.typers)&&lm==='inbox'){const ids=new Set(r.typers.map(Number));let changed=false;for(const c of inbox){const t=!c.g&&ids.has(+c.id);if(!!c.typing!==t){c.typing=t;changed=true}}if(changed)drawInbox()}
+  if(Array.isArray(r.typers)){const ids=typingIds=new Set(r.typers.map(Number));let changed=false;for(const c of inbox){const t=!c.g&&ids.has(+c.id);if(!!c.typing!==t){c.typing=t;changed=true}}if(changed&&lm==='inbox')drawInbox()}
+  if(Array.isArray(r.receipts)&&lm==='inbox'){let changed=false;for(const x of r.receipts){const c=inbox.find(z=>!z.g&&+z.id===+x.peer);if(c&&+c.sender_id===+me.id&&+c.mid<=+x.seen_id&&!+c.rd){c.rd=1;c.rts=x.seen_t;changed=true}}if(changed)drawInbox()}
   if(peer){if(r.now)updAt=r.now;if(r.chg&&r.chg.length){for(const c of r.chg){const t=msgs.find(x=>x.id==c.id);if(t){t.d=c.d;t.rx=c.rx;t.sig=''}}drawMsgs()}
   if(r.seen!==undefined&&(r.seen!==seen||r.seen_t!==seenT)){seen=r.seen;seenT=r.seen_t;drawMsgs()}if(r.online!==undefined)status(r.online,r.ago);tyNow=r.typing?1:0;setTyping(!!r.typing);gateChk()}
  }catch{}
@@ -1453,7 +1456,7 @@ function fit(k){R.setProperty('--vh',(vv?vv.height:innerHeight)+'px');R.setPrope
 if(vv){vv.addEventListener('resize',()=>fit(1));vv.addEventListener('scroll',()=>fit())}addEventListener('resize',()=>fit(1));fit();
 const kbd=on=>{document.documentElement.classList.toggle('kb',on);[0,120,350,700].forEach(t=>setTimeout(()=>fit(1),t))};
 document.addEventListener('focusin',e=>{if((e.target.id==='tx'||e.target.id==='gtx'))kbd(1)});document.addEventListener('focusout',e=>{if((e.target.id==='tx'||e.target.id==='gtx'))kbd(0)});
-if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js?v=9').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.go)location.hash=e.data.go})}
+if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js?v=10').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.go)location.hash=e.data.go})}
 setInterval(()=>{if(peer)drawSeen()},15000);
 setInterval(()=>{if(me&&!document.hidden){if(lm==='home')loadTray();else if(lm==='inbox')loadInbox()}},30000);
 document.addEventListener('click',e=>{
