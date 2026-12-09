@@ -37,6 +37,8 @@ function mig(){ // one-time upgrade of the database (runs automatically)
  q('CREATE TABLE IF NOT EXISTS gcall_p(call_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,joined INT UNSIGNED NOT NULL,left_t INT UNSIGNED NOT NULL DEFAULT 0,hb INT UNSIGNED NOT NULL,PRIMARY KEY(call_id,user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gsig(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,call_id INT UNSIGNED NOT NULL,from_u INT UNSIGNED NOT NULL,to_u INT UNSIGNED NOT NULL,kind VARCHAR(6) NOT NULL,data MEDIUMTEXT NOT NULL,KEY(call_id,to_u,id)) ENGINE=InnoDB');
  q("INSERT IGNORE INTO settings VALUES('v7','1')");q("INSERT IGNORE INTO settings VALUES('v8','1')");}
+const STORY_LAYOUT='CREATE TABLE IF NOT EXISTS story_layout(story_id INT UNSIGNED PRIMARY KEY,layout TEXT NOT NULL) ENGINE=InnoDB';
+function story_layout_clean($v){$v=is_array($v)?$v:[];$r=[];foreach(['tx'=>[10,90,50],'ty'=>[25,82,50],'mx'=>[10,90,50],'my'=>[25,82,76],'z'=>[1,4,1],'px'=>[-70,70,0],'py'=>[-70,70,0],'hide'=>[0,1,0],'tc'=>[0,1,0]] as $k=>$b){$x=$v[$k]??$b[2];$r[$k]=is_numeric($x)?round(max($b[0],min($b[1],(float)$x)),3):$b[2];}return $r;}
 function rx_for($ids){if(!$ids)return [];$l=implode(',',array_map('intval',$ids));$o=[];foreach(q("SELECT msg_id,user_id u,emoji e FROM reactions WHERE msg_id IN($l)")->fetchAll() as $r)$o[$r['msg_id']][]=['u'=>(int)$r['u'],'e'=>$r['e']];return $o;}
 function rtv($w,$id){global $uid;$id=(int)$id;if(!$id)return null;return q('SELECT 1 FROM messages WHERE id=? AND ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?))',[$id,$uid,$w,$w,$uid])->fetch()?$id:null;}
 function call_close($c,$st){ // ends a call once and leaves a line in the chat
@@ -210,6 +212,7 @@ case 'profile':
  $u['priv']=(int)$u['priv'];$pr=presence($tid);$u['online']=$pr['online'];$u['ago']=$pr['ago'];
  $u['can_view']=(int)($tid===$uid||!$u['priv']||$u['rel']===2);
  $u['gate']=$tid===$uid?'ok':msg_gate($tid);
+ $u['story']=(int)(bool)q('SELECT 1 FROM stories s WHERE s.user_id=? AND s.exp>UNIX_TIMESTAMP() AND (s.user_id=? OR EXISTS(SELECT 1 FROM follows WHERE follower_id=? AND followee_id=s.user_id AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=?)) LIMIT 1',[$tid,$uid,$uid,$uid])->fetch();
  out($u);
 case 'search':
  rl('q:'.$uid,40,10);
@@ -226,12 +229,12 @@ case 'follow':
  $pv=(int)q('SELECT priv FROM users WHERE id=?',[$t])->fetchColumn();
  q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',[$uid,$t,$pv?0:1]);
  notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
- done($t,['rel'=>$pv?1:2]);
+ finish(['rel'=>$pv?1:2]);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;
 case 'freq_ok':
  $a=(int)($in['id']??0);
  if(q('UPDATE follows SET status=1 WHERE follower_id=? AND followee_id=? AND status=0',[$a,$uid])->rowCount()){
   q('UPDATE notifs SET type="follow" WHERE user_id=? AND actor=? AND type="freq"',[$uid,$a]);
-  notify($a,'faccept',$uid);milestone($uid);done($a,['ok'=>1]);}
+  notify($a,'faccept',$uid);milestone($uid);finish(['ok'=>1]);set_time_limit(20);try{push_to($a);}catch(Throwable $e){}exit;}
  out(['ok'=>1]);
 case 'freq_no':
  $a=(int)($in['id']??0);
@@ -267,12 +270,16 @@ case 'reqs':
  $rq=q('SELECT x.id,x.username,x.name,x.avatar,(SELECT body FROM messages WHERE sender_id=r.sender AND receiver_id=? AND deleted=0 ORDER BY id DESC LIMIT 1) body,r.created t FROM chat_req r JOIN users x ON x.id=r.sender WHERE r.target=? AND r.state=0 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) ORDER BY r.created DESC',[$uid,$uid,$uid])->fetchAll();foreach($rq as &$r1)$r1['tk']=thread_tk($uid,(int)$r1['id']);unset($r1);out($rq);
 case 'chat_accept':
  $a=(int)($in['id']??0);
- if(q('UPDATE chat_req SET state=1 WHERE sender=? AND target=? AND state=0',[$a,$uid])->rowCount()){q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);notify($a,'maccept',$uid);done($a,['ok'=>1]);}
+ if(q('UPDATE chat_req SET state=1 WHERE sender=? AND target=? AND state=0',[$a,$uid])->rowCount()){q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);notify($a,'maccept',$uid);finish(['ok'=>1]);set_time_limit(20);try{push_to($a);}catch(Throwable $e){}exit;}
  out(['ok'=>1]);
 case 'chat_decline':
  $a=(int)($in['id']??0);q('UPDATE chat_req SET state=2 WHERE sender=? AND target=? AND state=0',[$a,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);out(['ok'=>1]);
 case 'set_act':
  q('UPDATE users SET act=? WHERE id=?',[(int)!empty($in['act']),$uid]);out(['ok'=>1]);
+case 'gif_config':
+ $local=[];$f=__DIR__.'/gifs/catalog.json';if(is_file($f))$local=(array)json_decode((string)file_get_contents($f),true);
+ $local=array_values(array_filter($local,fn($x)=>isset($x['id'])&&preg_match('/^[a-z0-9_-]{1,64}$/D',$x['id'])&&is_file(__DIR__.'/gifs/'.$x['id'].'.gif')));
+ out(['local'=>$local,'key'=>defined('GIPHY_PUBLIC_KEY')?GIPHY_PUBLIC_KEY:'']);
 case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
  out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
@@ -304,6 +311,7 @@ case 's_post':
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
  q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,$kind,$file,$text,$bg,$music,$mt]);
  $sid=(int)$db->lastInsertId();$go=[];
+ if(isset($_POST['layout'])){try{$lay=story_layout_clean(json_decode((string)$_POST['layout'],true));lz(STORY_LAYOUT,fn()=>q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,json_encode($lay)]));}catch(Throwable $e){}}
  foreach(array_slice(array_unique(array_map(fn($x)=>strtolower((string)$x),(array)json_decode((string)($_POST['ment']??'[]'),true))),0,5) as $un){
   $m=q('SELECT id FROM users WHERE username=?',[$un])->fetch();
   if(!$m||(int)$m['id']===$uid||is_blocked($uid,(int)$m['id']))continue;
@@ -316,7 +324,7 @@ case 's_tray':
   foreach(q('SELECT id,file,music FROM stories WHERE exp<UNIX_TIMESTAMP()-600 LIMIT 50')->fetchAll() as $o){
    if($o['file'])@unlink(__DIR__.'/uploads/stories/'.$o['file']);
    if(strpos((string)$o['music'],'u:')===0)@unlink(__DIR__.'/uploads/stories/'.substr($o['music'],2));
-   q('DELETE FROM stories WHERE id=?',[$o['id']]);q('DELETE FROM story_mentions WHERE story_id=?',[$o['id']]);}
+   q('DELETE FROM stories WHERE id=?',[$o['id']]);try{q('DELETE FROM story_layout WHERE story_id=?',[$o['id']]);}catch(Throwable $e){}q('DELETE FROM story_mentions WHERE story_id=?',[$o['id']]);}
   q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
  $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE s.exp>UNIX_TIMESTAMP() AND (s.user_id=:b OR s.user_id IN(SELECT followee_id FROM follows WHERE follower_id=:c AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=:d)) AND s.user_id NOT IN(SELECT blocked FROM blocks WHERE blocker=:e) AND s.user_id NOT IN(SELECT blocker FROM blocks WHERE blocked=:f) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid,'e'=>$uid,'f'=>$uid])->fetchAll();
  $aff=[];
@@ -341,6 +349,7 @@ case 's_user':
  $rows=q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.music,s.mt,s.created,s.exp,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.user_id=? AND s.exp>UNIX_TIMESTAMP() AND (s.user_id=? OR EXISTS(SELECT 1 FROM follows WHERE follower_id=? AND followee_id=s.user_id AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=?)) ORDER BY s.created',[$uid,$uid,$tid,$uid,$uid,$uid])->fetchAll();
  foreach($rows as &$r){
   $r['id']=(int)$r['id'];$r['seen']=(int)$r['seen'];$r['liked']=(int)$r['liked'];
+  try{$lay=lz(STORY_LAYOUT,fn()=>q('SELECT layout FROM story_layout WHERE story_id=?',[$r['id']])->fetchColumn());if($lay)$r['layout']=story_layout_clean(json_decode($lay,true));}catch(Throwable $e){}
   $r['ment']=q('SELECT x.username FROM story_mentions m JOIN users x ON x.id=m.user_id WHERE m.story_id=?',[$r['id']])->fetchAll(PDO::FETCH_COLUMN);
   if($tid===$uid){$r['views']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=?',[$r['id']])->fetchColumn();$r['likes']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=? AND liked=1',[$r['id']])->fetchColumn();}}unset($r);
  out(['user'=>$u,'stories'=>$rows]);
@@ -358,7 +367,7 @@ case 's_viewers':
  out(q('SELECT x.id,x.username,x.name,x.avatar,v.t,v.liked FROM story_views v JOIN users x ON x.id=v.user_id WHERE v.story_id=? ORDER BY v.liked DESC,v.t DESC LIMIT 200',[$sid])->fetchAll());
 case 's_del':
  $sid=(int)($in['id']??0);$s=q('SELECT file,music FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch();
- if($s){if($s['file'])@unlink(__DIR__.'/uploads/stories/'.$s['file']);if(strpos((string)$s['music'],'u:')===0)@unlink(__DIR__.'/uploads/stories/'.substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);}
+ if($s){if($s['file'])@unlink(__DIR__.'/uploads/stories/'.$s['file']);if(strpos((string)$s['music'],'u:')===0)@unlink(__DIR__.'/uploads/stories/'.substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(Throwable $e){}}
  out(['ok'=>1]);
 case 'g_elig':
  rl('ge:'.$uid,60,60);
@@ -410,6 +419,8 @@ case 'g_send':
  rl('gs:'.$uid,40,10);
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $b=trim((string)($in['body']??''));if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
+ if(strpos($b,'[[voice:')===0)err('Use the voice recorder to send voice notes');
+ if(strpos($b,'[[gif:')===0){if(!preg_match('/^\\[\\[gif:(local|giphy):([A-Za-z0-9_-]{1,64})\\]\\]$/D',$b,$gm))err('Invalid GIF');if($gm[1]==='local'&&!is_file(__DIR__.'/gifs/'.$gm[2].'.gif'))err('GIF not available');if($gm[1]==='giphy'&&!defined('GIPHY_PUBLIC_KEY'))err('Online GIFs are not configured');}
  $rt=(int)($in['reply_to']??0);if($rt&&!q('SELECT 1 FROM gmsgs WHERE id=? AND group_id=?',[$rt,$gid])->fetch())$rt=0;
  q('INSERT INTO gmsgs(group_id,sender_id,body,reply_to,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$b,$rt?:null]);
  $id=(int)$db->lastInsertId();
@@ -551,20 +562,25 @@ case 'send':
  q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$b,rtv($w,$in['reply_to']??0)]);
  $id=(int)$db->lastInsertId(); // must be read right after the INSERT
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
+ if(msg_gate($w)==='wait'){finish(['id'=>$id]);set_time_limit(20);try{push_to($w);}catch(Throwable $e){}exit;}
  done($w,['id'=>$id]);
 case 'sync':
  $s=(int)($_GET['since']??0);$o=(int)($_GET['open']??0);
  if(empty($_GET['bg']))touch_seen();
  if($o&&empty($_GET['bg'])&&!q('SELECT 1 FROM chat_req WHERE sender=? AND target=? AND state=0',[$o,$uid])->fetch())q('UPDATE messages SET read_at=NOW() WHERE sender_id=? AND receiver_id=? AND read_at IS NULL',[$o,$uid]);
  $r=['msgs'=>q('SELECT '.MSG.' WHERE m.receiver_id=? AND m.id>? AND m.hid_r=0 ORDER BY m.id LIMIT 100',[$uid,$s])->fetchAll(),'unread'=>unread()];
+ try{$r['typers']=q('SELECT user_id FROM typing WHERE to_id=? AND t>UNIX_TIMESTAMP()-6 LIMIT 100',[$uid])->fetchAll(PDO::FETCH_COLUMN);}catch(Throwable $e){$r['typers']=[];}
  $r['call']=cur_call();$r['gcall']=gcall_incoming();$r['nu']=nunread();$r['mr']=mreq_count();
  if($r['msgs'])lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]));
  if($o){$r['seen']=seen($o);$r['seen_t']=seen_t($o);
   $ch=q('SELECT id,deleted d FROM messages WHERE ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)) AND id>=? AND upd>0 AND upd>=? LIMIT 100',[$uid,$o,$o,$uid,(int)($_GET['lo']??0),(int)($_GET['u']??0)])->fetchAll();
-  $x=rx_for(array_column($ch,'id'));foreach($ch as &$c1)$c1['rx']=$x[$c1['id']]??[];unset($c1);$r['chg']=$ch;$r['now']=time();$pr=presence($o);$r['online']=$pr['online'];$r['ago']=$pr['ago'];try{$r['typing']=(bool)q('SELECT 1 FROM typing WHERE user_id=? AND to_id=? AND t>UNIX_TIMESTAMP()-4',[$o,$uid])->fetch();}catch(Throwable $e){$r['typing']=false;}}
+  $x=rx_for(array_column($ch,'id'));foreach($ch as &$c1)$c1['rx']=$x[$c1['id']]??[];unset($c1);$r['chg']=$ch;$r['now']=time();$pr=presence($o);$r['online']=$pr['online'];$r['ago']=$pr['ago'];try{$r['typing']=(bool)q('SELECT 1 FROM typing WHERE user_id=? AND to_id=? AND t>UNIX_TIMESTAMP()-6',[$o,$uid])->fetch();}catch(Throwable $e){$r['typing']=false;}}
  out($r);
 case 'typing':
  $w=(int)($in['to']??0);
+ if(isset($in['active'])&&!$in['active']){try{q('DELETE FROM typing WHERE user_id=? AND to_id=?',[$uid,$w]);}catch(Throwable $e){}out(['ok'=>1]);}
+ if($w===$uid||$w<=0||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch()||msg_gate($w)!=='ok')out(['ok'=>1]);
+ rl('ty:'.$uid,20,10);
  try{q('REPLACE INTO typing VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$w]);}
  catch(Throwable $e){q('CREATE TABLE IF NOT EXISTS typing(user_id INT UNSIGNED PRIMARY KEY,to_id INT UNSIGNED NOT NULL,t INT UNSIGNED NOT NULL) ENGINE=InnoDB');q('REPLACE INTO typing VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$w]);}
  out(['ok'=>1]);
@@ -583,6 +599,8 @@ case 'notif':
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
  $r=q('SELECT m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages WHERE receiver_id=? AND read_at IS NULL) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
  if($r)$r['h']='#/dm/'.$r['username'];
+ if($r&&strpos($r['body'],'[[gif:')===0)$r['body']='GIF';
+ if($r&&strpos($r['body'],'[[voice:')===0)$r['body']='🎙 Voice message';
  if($r)$r['body']=preg_match('/^\[\[img:/',$r['body'])?'📷 Photo':(preg_match('/^\[\[fx:/',$r['body'])?'✨ Sent you a surprise':mb_substr($r['body'],0,120));
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
   if($gm)out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}
@@ -591,6 +609,27 @@ case 'notif':
    out(['n'=>1,'id'=>0,'h'=>'#/alerts','name'=>$n['name']?:'Mayuric','body'=>$tx]);}}
  out($r?:['n'=>0]);
 case 'away':q('UPDATE users SET last_seen=NOW()-INTERVAL 2 MINUTE WHERE id=?',[$uid]);out(['ok'=>1]);
+case 'voice_upload':
+ if(!$post)err('POST required',405);rl('voice:'.$uid,12,60);
+ $w=(int)($_POST['to']??0);$f=$_FILES['voice']??null;$sec=max(1,min(120,(int)($_POST['duration']??1)));
+ if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
+ if(!$f||$f['error']||$f['size']<1||$f['size']>6000000||!is_uploaded_file($f['tmp_name']))err('Voice note must be under 6 MB');
+ $fi=new finfo(FILEINFO_MIME_TYPE);$mt=$fi->file($f['tmp_name']);$formats=['audio/webm'=>'webm','video/webm'=>'webm','audio/mp4'=>'m4a','video/mp4'=>'m4a','audio/x-m4a'=>'m4a','audio/ogg'=>'ogg','application/ogg'=>'ogg'];
+ if(!isset($formats[$mt]))err('Unsupported recording format');
+ if(!may_send($w,$why))err($why,403);
+ $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';if(!is_dir($dir)&&!@mkdir($dir,0700,true))err('Voice storage is not configured',503);
+ $n=bin2hex(random_bytes(16)).'.'.$formats[$mt];if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$n))err('Could not save recording',500);
+ $body="[[voice:$n:$sec]]";try{q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(?,?,?)',[$uid,$w,$body]);$id=(int)$db->lastInsertId();}catch(Throwable $e){@unlink($dir.'/'.$n);throw $e;}
+ try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
+ finish(['id'=>$id,'body'=>$body]);set_time_limit(20);try{push_to($w);}catch(Throwable $e){}exit;
+case 'voice_get':
+ $n=(string)($_GET['f']??'');if(!preg_match('/^[a-f0-9]{32}\\.(webm|m4a|ogg)$/D',$n))err('Not found',404);
+ if(!q('SELECT 1 FROM messages WHERE (sender_id=? OR receiver_id=?) AND deleted=0 AND body LIKE ? LIMIT 1',[$uid,$uid,'[[voice:'.$n.':%'])->fetch())err('Not found',404);
+ $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';$path=$dir.'/'.$n;if(!is_file($path))err('Not found',404);
+ $size=filesize($path);$start=0;$end=$size-1;$range=$_SERVER['HTTP_RANGE']??'';
+ header('Content-Type: '.['webm'=>'audio/webm','m4a'=>'audio/mp4','ogg'=>'audio/ogg'][pathinfo($n,PATHINFO_EXTENSION)]);header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');
+ if($range){if(!preg_match('/^bytes=(\\d*)-(\\d*)$/D',$range,$m)||($m[1]===''&&$m[2]==='')){header("Content-Range: bytes */$size");http_response_code(416);exit;}if($m[1]==='')$start=max(0,$size-(int)$m[2]);else{$start=(int)$m[1];if($m[2]!=='')$end=min($end,(int)$m[2]);}if($start>$end||$start>=$size){header("Content-Range: bytes */$size");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$size");}
+ header('Content-Length: '.($end-$start+1));$fh=fopen($path,'rb');fseek($fh,$start);$left=$end-$start+1;while($left>0&&!feof($fh)){ $b=fread($fh,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($fh);exit;
 case 'upload':
  rl('u:'.$uid,20,60);
  $w=(int)($_POST['to']??0);$f=$_FILES['photo']??null;
