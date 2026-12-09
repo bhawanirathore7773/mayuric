@@ -276,6 +276,10 @@ case 'chat_decline':
  $a=(int)($in['id']??0);q('UPDATE chat_req SET state=2 WHERE sender=? AND target=? AND state=0',[$a,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);out(['ok'=>1]);
 case 'set_act':
  q('UPDATE users SET act=? WHERE id=?',[(int)!empty($in['act']),$uid]);out(['ok'=>1]);
+case 'gif_config':
+ $local=[];$f=__DIR__.'/gifs/catalog.json';if(is_file($f))$local=(array)json_decode((string)file_get_contents($f),true);
+ $local=array_values(array_filter($local,fn($x)=>isset($x['id'])&&preg_match('/^[a-z0-9_-]{1,64}$/D',$x['id'])&&is_file(__DIR__.'/gifs/'.$x['id'].'.gif')));
+ out(['local'=>$local,'key'=>defined('GIPHY_PUBLIC_KEY')?GIPHY_PUBLIC_KEY:'']);
 case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
  out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
@@ -416,6 +420,7 @@ case 'g_send':
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $b=trim((string)($in['body']??''));if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
  if(strpos($b,'[[voice:')===0)err('Use the voice recorder to send voice notes');
+ if(strpos($b,'[[gif:')===0){if(!preg_match('/^\\[\\[gif:(local|giphy):([A-Za-z0-9_-]{1,64})\\]\\]$/D',$b,$gm))err('Invalid GIF');if($gm[1]==='local'&&!is_file(__DIR__.'/gifs/'.$gm[2].'.gif'))err('GIF not available');if($gm[1]==='giphy'&&!defined('GIPHY_PUBLIC_KEY'))err('Online GIFs are not configured');}
  $rt=(int)($in['reply_to']??0);if($rt&&!q('SELECT 1 FROM gmsgs WHERE id=? AND group_id=?',[$rt,$gid])->fetch())$rt=0;
  q('INSERT INTO gmsgs(group_id,sender_id,body,reply_to,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$b,$rt?:null]);
  $id=(int)$db->lastInsertId();
@@ -594,6 +599,7 @@ case 'notif':
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
  $r=q('SELECT m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages WHERE receiver_id=? AND read_at IS NULL) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
  if($r)$r['h']='#/dm/'.$r['username'];
+ if($r&&strpos($r['body'],'[[gif:')===0)$r['body']='GIF';
  if($r&&strpos($r['body'],'[[voice:')===0)$r['body']='🎙 Voice message';
  if($r)$r['body']=preg_match('/^\[\[img:/',$r['body'])?'📷 Photo':(preg_match('/^\[\[fx:/',$r['body'])?'✨ Sent you a surprise':mb_substr($r['body'],0,120));
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();

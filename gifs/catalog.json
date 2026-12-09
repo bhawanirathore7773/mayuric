@@ -1,0 +1,38 @@
+[
+  {
+    "id": "heart",
+    "title": "Sending love",
+    "cat": "Love",
+    "tags": "dil pyaar pyar love heart miss you"
+  },
+  {
+    "id": "laugh",
+    "title": "Can't stop laughing",
+    "cat": "Funny",
+    "tags": "hasi hasna lol haha funny mazak meme"
+  },
+  {
+    "id": "sad",
+    "title": "Feeling low",
+    "cat": "Mood",
+    "tags": "sad rona udaas crying miss"
+  },
+  {
+    "id": "yes",
+    "title": "Absolutely!",
+    "cat": "Reaction",
+    "tags": "haan ha yes okay sahi agreed"
+  },
+  {
+    "id": "party",
+    "title": "Celebration",
+    "cat": "Celebration",
+    "tags": "party congratulations shadi shaadi birthday badhai"
+  },
+  {
+    "id": "spark",
+    "title": "Amazing!",
+    "cat": "Reaction",
+    "tags": "wah wow mast zabardast amazing sparkle"
+  }
+]
