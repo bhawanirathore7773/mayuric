@@ -283,6 +283,7 @@ case 'gif_config':
  out(['local'=>$local,'key'=>defined('GIPHY_PUBLIC_KEY')?GIPHY_PUBLIC_KEY:'']);
 case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
+ $lib=array_values(array_filter($lib,fn($x)=>is_array($x)&&isset($x['id'],$x['title'])&&preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$x['id'])&&is_file(__DIR__.'/music/'.substr($x['id'],2))));
  out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
 case 's_post':
  rl('sp:'.$uid,20,3600);

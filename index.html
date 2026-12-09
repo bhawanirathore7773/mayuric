@@ -1077,17 +1077,19 @@ function storyComposer(){
    try{const r=await api('search&q='+encodeURIComponent(q));d.querySelector('#ml').innerHTML=r.map(u=>`<div class="row" data-m="${E(u.username)}">${av(u)}<div class="mid"><b>${E(u.username)}</b><small>${E(u.name)}</small></div></div>`).join('')||'<div class="empty sm">No one found</div>'}catch{}},220)}}
  async function musicSheet(){
   try{const r=await api('tracks');lib=r.lib||[];trend=r.trending||[]}catch{}
-  let tab='vibes';
+  let tab='vibes',musicQuery='';
+  const matches=(...values)=>{const q=musicQuery.trim().toLowerCase();return !q||q.split(/\s+/).every(w=>values.join(' ').toLowerCase().includes(w))};
   const row=(id,t,sub)=>`<div class="trk" data-id="${E(id)}" data-t="${E(t)}"><button class="pl" data-pv="${E(id)}">▶</button><div class="mid"><b>${E(t)}</b><small>${E(sub||'')}</small></div><button class="fb" data-use="1">Use</button></div>`;
-  const body=()=>tab==='vibes'?VIBES.map(v=>row(v.id,v.t,v.cat+' · original vibe')).join('')
-   :tab==='trend'?(trend.length?trend.map(x=>row(x.id,x.mt||x.id,x.c+' stories this week')).join(''):'<div class="empty sm">Trending songs will appear here once people start using music.</div>')
-   :tab==='lib'?(lib.length?lib.map(x=>row(x.id,x.title,(x.artist||'')+(x.cat?' · '+x.cat:''))).join(''):'<div class="empty sm">No tracks in the library yet. Add MP3 files to the music folder.</div>')
+  const body=()=>tab==='vibes'?(VIBES.filter(v=>matches(v.t,v.cat)).map(v=>row(v.id,v.t,v.cat+' · original vibe')).join('')||'<div class="empty sm">No matching vibes</div>')
+   :tab==='trend'?(trend.length?(trend.filter(x=>matches(x.mt||x.id)).map(x=>row(x.id,x.mt||x.id,x.c+' stories this week')).join('')||'<div class="empty sm">No matching tracks</div>'):'<div class="empty sm">Trending songs will appear here once people start using music.</div>')
+   :tab==='lib'?(lib.length?(lib.filter(x=>matches(x.title,x.artist||'',x.cat||'',(x.tags||[]).toString())).map(x=>row(x.id,x.title,(x.artist||'')+(x.cat?' · '+x.cat:''))).join('')||'<div class="empty sm">No matching tracks</div>'):'<div class="empty sm">No tracks in the library yet. Add MP3 files to the music folder.</div>')
    :'<div class="empty sm">Use your own audio (MP3 or M4A, up to 6 MB)<br><button class="fb" id="upa" style="margin-top:12px">Choose audio file</button><input type="file" id="fa" accept="audio/*" hidden></div>';
   const d=sheetT('',null);
-  const draw=()=>{d.querySelector('.sp').innerHTML=`<div class="grab"></div><b class="fxh">Add music 🎵</b><div class="seg"><button data-tb="vibes" class="${tab==='vibes'?'on':''}">Vibes</button><button data-tb="trend" class="${tab==='trend'?'on':''}">Trending</button><button data-tb="lib" class="${tab==='lib'?'on':''}">Library</button><button data-tb="mine" class="${tab==='mine'?'on':''}">My audio</button></div><div style="max-height:46vh;overflow-y:auto">${body()}</div>`;
+  const draw=()=>{d.querySelector('.sp').innerHTML=`<div class="grab"></div><b class="fxh">Add music 🎵</b><div class="seg"><button data-tb="vibes" class="${tab==='vibes'?'on':''}">Vibes</button><button data-tb="trend" class="${tab==='trend'?'on':''}">Trending</button><button data-tb="lib" class="${tab==='lib'?'on':''}">Library</button><button data-tb="mine" class="${tab==='mine'?'on':''}">My audio</button></div>${tab!=='mine'?`<input id="music-search" type="search" value="${E(musicQuery)}" placeholder="Search tracks, artists or moods" autocomplete="off" style="width:100%;padding:12px;border:1px solid var(--bd);border-radius:12px;background:var(--bg2);margin-bottom:8px">`: ''}<div id="music-results" style="max-height:46vh;overflow-y:auto">${body()}</div>`;
+   const ms=d.querySelector('#music-search');if(ms)ms.oninput=()=>{musicQuery=ms.value;musicStop();d.querySelector('#music-results').innerHTML=body()};
    const fa=d.querySelector('#fa');if(fa){d.querySelector('#upa').onclick=()=>fa.click();fa.onchange=e=>{const f=e.target.files[0];if(!f)return;if(f.size>6e6)return toast('Audio must be under 6 MB');c.audio=f;c.music='';c.mt=f.name.replace(/\.[^.]+$/,'').slice(0,40);vibeStop();d.remove();edit()}}};
   d.onclick=ev=>{if(ev.target===d){vibeStop();if(mus){mus.pause();mus=null}d.remove();return}
-   const tb=ev.target.closest('[data-tb]');if(tb){tab=tb.dataset.tb;draw();return}
+   const tb=ev.target.closest('[data-tb]');if(tb){musicStop();tab=tb.dataset.tb;musicQuery='';draw();return}
    const pv=ev.target.closest('[data-pv]');if(pv){const id=pv.dataset.pv;if(pv.textContent==='■'){musicStop();pv.textContent='▶'}else{musicPlay(id);d.querySelectorAll('[data-pv]').forEach(x=>x.textContent='▶');pv.textContent='■'}return}
    const us=ev.target.closest('[data-use]');if(us){const r=us.closest('.trk');musicStop();c.music=r.dataset.id;c.mt=r.dataset.t;c.audio=null;d.remove();edit()}};
   draw()}
