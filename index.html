@@ -247,6 +247,10 @@ nav{grid-row:2;flex-direction:row;border:0;border-top:1px solid var(--bd);paddin
 body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] nav{display:none}
 .back{display:grid}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.story-avatar{border-radius:50%;padding:3px;background:linear-gradient(135deg,#ff375f,#ec4899,#635bff,#13b8d0);display:inline-flex;position:relative;margin-top:-52px;box-shadow:0 0 0 3px var(--bg);touch-action:manipulation;-webkit-touch-callout:none}.story-avatar .av.up{margin-top:0;border:3px solid var(--bg)}
+.scw .story-drag{position:absolute;z-index:4;touch-action:none;border-radius:18px;padding:7px 12px;border:1px solid #ffffff66;color:#fff;background:#1119;font-size:13px;transform:translate(-50%,-50%);cursor:grab}
+.scw .story-drag:active{cursor:grabbing}.scw .stxa{left:50%;right:auto;width:90%;transform:translate(-50%,-50%);height:138px}.scw .cchips{right:auto;bottom:auto;max-width:90%;transform:translate(-50%,-50%);width:max-content}.scw .smedia{touch-action:none;transform-origin:center}.scw .ctop{z-index:6;flex-wrap:wrap}.scw .cbot{z-index:6}.smed .stxt.new-layout{display:block;padding:0}.story-positioned{position:absolute;width:90%;transform:translate(-50%,-50%);text-align:center;font-weight:700;font-size:clamp(22px,6vw,30px);word-break:break-word;white-space:pre-wrap}.sment.positioned{bottom:auto;right:auto;transform:translate(-50%,-50%);max-width:90%;width:max-content}
 </style></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -378,7 +382,7 @@ async function profile(un,quiet){
   :u.blocked?`<p class="mut">You blocked this account.</p><button class="btn ghost" data-ub="${u.id}">Unblock</button>`
   :(u.req_in?`<div class="reqb"><span><b>${E(u.name)}</b> wants to join your squad</span><div><button class="fb" data-ok="${u.id}">Accept</button><button class="fb on" data-no="${u.id}">Decline</button></div></div>`:'')
    +`<div class="acts"><button class="btn ${u.rel?'ghost':''}" data-f="${u.id}">${fl(u.rel)}</button>${ml?`<a class="btn ghost" href="#/dm/${E(u.username)}">${ml}</a>`:''}<button class="btn ghost mo" data-bk="${u.id}" data-nm="${E(u.name)}" aria-label="More">⋯</button></div>`;
- P_.innerHTML=`<header class="ch"><a class="back" href="${self?'#/chats':'#/search'}" ${self?'':'data-hb'}>${ic(BK)}</a><b>@${E(u.username)}${u.priv?' 🔒':''}</b>${self?`<button class="cb" id="stg" aria-label="Settings">${ic('<circle cx="5" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/>')}</button>`:''}</header><div class="pf"><div class="cov" style="--h:${hue(u.username)}"></div><div class="pb">${av({...u,live:u.online},'xl up')}<h1>${E(u.name)}</h1>${u.ago!=null&&agoT(u.ago)||u.online?`<span class="pres${u.online?' on':''}">${u.online?'Active now':'Active '+agoT(u.ago)}</span>`:''}<span class="mut">@${E(u.username)} · joined ${j}</span><p class="bio">${E(u.bio)||'<span class="mut">No bio yet</span>'}</p><div class="stats">${cnt(u.followers,L.fol,'followers')}${cnt(u.following,L.ing,'following')}</div>${act}${!ok&&!u.blocked?`<div class="lockc">🔒<b>This account is private</b><span>Join ${E(u.name)}'s squad to see their ${L.fol} and ${L.ing}.</span></div>`:''}</div></div>`}
+ P_.innerHTML=`<header class="ch"><a class="back" href="${self?'#/chats':'#/search'}" ${self?'':'data-hb'}>${ic(BK)}</a><b>@${E(u.username)}${u.priv?' 🔒':''}</b>${self?`<button class="cb" id="stg" aria-label="Settings">${ic('<circle cx="5" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/>')}</button>`:''}</header><div class="pf"><div class="cov" style="--h:${hue(u.username)}"></div><div class="pb">${u.story?`<span class="story-avatar" role="button" tabindex="0" aria-label="Open story; hold to view profile photo">${av({...u,live:false},'xl up')}</span>`:av({...u,live:u.online},'xl up')}<h1>${E(u.name)}</h1>${u.ago!=null&&agoT(u.ago)||u.online?`<span class="pres${u.online?' on':''}">${u.online?'Active now':'Active '+agoT(u.ago)}</span>`:''}<span class="mut">@${E(u.username)} · joined ${j}</span><p class="bio">${E(u.bio)||'<span class="mut">No bio yet</span>'}</p><div class="stats">${cnt(u.followers,L.fol,'followers')}${cnt(u.following,L.ing,'following')}</div>${act}${!ok&&!u.blocked?`<div class="lockc">🔒<b>This account is private</b><span>Join ${E(u.name)}'s squad to see their ${L.fol} and ${L.ing}.</span></div>`:''}</div></div>`}
 function myProfile(){
  $('#pane').innerHTML=`<header class="ch"><a class="back" href="#/me">${ic(BK)}</a><b>Edit profile</b></header><div class="prof">
  <label class="avu">${av(me,'xl')}<input type="file" id="pf" accept="image/*" hidden><span class="btn ghost sm">Change photo</span></label>
@@ -979,6 +983,11 @@ async function openStory(un,src){
   <div class="sfoot">${own?`<div class="obar"><button id="svw">👁 ${s.views||0} · ♥ ${s.likes||0}</button><button id="sdel" aria-label="Delete">${ic('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>')}</button></div>`
    :`<div class="rbar"><div class="qre">${['❤️','🔥','😂','😮','😢','👏'].map(e=>`<button data-qe="${e}">${e}</button>`).join('')}</div><div class="rin"><input id="sri" placeholder="Send message…" autocomplete="off"><button id="slk" class="${s.liked?'on':''}" aria-label="Like">♥</button><button id="ssd" aria-label="Send">${ic(SD)}</button></div></div>`}</div>`;
   const $$=q=>ly.querySelector(q);
+  if(s.layout){const L=s.layout,place=(el,x,y)=>{if(!el)return;el.style.left=x+'%';el.style.top=y+'%';el.style.right='auto';el.style.bottom='auto'};
+   const m=$$('.smed img,.smed video');if(m){m.style.objectFit='cover';m.style.transform='translate('+L.px+'%, '+L.py+'%) scale('+L.z+')'}
+   let t=$$('.sov');if(s.kind==='txt'){const bg=$$('.stxt');bg.classList.add('new-layout');t=document.createElement('div');t.className='story-positioned';t.textContent=s.text;bg.replaceChildren(t)}else if(t)t.classList.add('story-positioned');
+   if(t){place(t,L.tx,L.ty);t.style.color=L.tc?'#111':'#fff'}const mentions=$$('.sment');if(mentions){if(L.hide)mentions.remove();else{mentions.classList.add('positioned');place(mentions,L.mx,L.my)}}
+  }
   swap(ly,mode);
   if(!s.seen&&!own){s.seen=1;api('s_view',{id:s.id}).catch(()=>{})}
   musicPlay(s.mm?'':s.music);
@@ -1010,7 +1019,7 @@ async function openStory(un,src){
  loadUser('none')}
 function storyComposer(){
  if($('#scomp'))return;
- const c={kind:'',blob:null,pre:'',text:'',bg:0,tc:0,ment:[],music:'',mt:'',audio:null};
+ const c={kind:'',blob:null,pre:'',text:'',bg:0,tc:0,ment:[],music:'',mt:'',audio:null,layout:{tx:50,ty:50,mx:50,my:76,z:1,px:0,py:0,hide:0,tc:0}};
  const o=document.createElement('div');o.id='scomp';o.className='scw';document.body.appendChild(o);
  const quit=()=>{vibeStop();if(mus){mus.pause();mus=null}o.remove()};
  const sheetT=(html,fn)=>{const d=document.createElement('div');d.className='sh top';d.innerHTML=`<div class="sp">${html}</div>`;d.onclick=ev=>{if(ev.target===d){d.remove();return}fn&&fn(ev,d)};document.body.appendChild(d);return d};
@@ -1026,9 +1035,19 @@ function storyComposer(){
  function edit(){
   const bgm=c.kind==='txt'?`<div class="smedia" style="background:${BGS[c.bg]}"></div>`:c.kind==='img'?`<img class="smedia" src="${c.pre}" alt="">`:`<video class="smedia" src="${c.pre}" autoplay loop muted playsinline></video>`;
   const chips=c.ment.map(m=>`<span class="mchip">@${E(m)} <b data-rm="${E(m)}">✕</b></span>`).join('')+(c.mt?`<span class="mchip">🎵 ${E(c.mt)} <b data-rm="♪">✕</b></span>`:'');
-  o.innerHTML=`${bgm}<div class="ctop"><button class="vb" id="scx" aria-label="Back">${ic('<path d="M18 6 6 18M6 6l12 12"/>')}</button><span class="sp1"></span>${c.kind==='txt'?'<button class="vb" id="cbg" aria-label="Background">🎨</button>':''}<button class="vb" id="ctc" aria-label="Text colour">Aa</button><button class="vb" id="cmn" aria-label="Mention">@</button><button class="vb" id="cms" aria-label="Music">🎵</button></div>
+  o.innerHTML=`${bgm}<div class="ctop"><button class="vb" id="scx" aria-label="Back">${ic('<path d="M18 6 6 18M6 6l12 12"/>')}</button><span class="sp1"></span>${c.kind==='txt'?'<button class="vb" id="cbg" aria-label="Background">🎨</button>':''}<button class="vb" id="ctc" aria-label="Text colour">Aa</button><button class="vb" id="cmn" aria-label="Mention">@</button><button class="vb" id="cms" aria-label="Music">🎵</button>${c.kind!=='txt'?'<button class="vb" id="czm" aria-label="Reset photo zoom">↺</button>':''}<button class="vb" id="cmh" aria-label="Toggle mention visibility">${c.layout.hide?'Show @':'Hide @'}</button></div>
   <textarea id="stx" class="stxa${c.tc?' dark':''}" placeholder="${c.kind==='txt'?'Type something…':'Add text…'}" maxlength="300">${E(c.text)}</textarea><div class="cchips">${chips}</div><div class="cbot"><button class="share" id="shr">Share to your story</button></div>`;
   const tx=o.querySelector('#stx');tx.oninput=()=>{c.text=tx.value};
+   const L=c.layout,ch=o.querySelector('.cchips'),md=o.querySelector('.smedia'),clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+   const place=()=>{tx.style.left=L.tx+'%';tx.style.top=L.ty+'%';ch.style.left=L.mx+'%';ch.style.top=L.my+'%';ch.style.opacity=L.hide ? .35 : 1;if(c.kind!=='txt')md.style.transform='translate('+L.px+'%, '+L.py+'%) scale('+L.z+')'};
+   const drag=(label,el,x,y)=>{const b=document.createElement('button');b.className='story-drag';b.type='button';b.textContent=label;o.appendChild(b);const pos=()=>{b.style.left=L[x]+'%';b.style.top='calc('+L[y]+'% - '+(el===tx?'90':'44')+'px)'};pos();let d=null;b.onpointerdown=e=>{e.preventDefault();b.setPointerCapture(e.pointerId);d={x:e.clientX,y:e.clientY,a:L[x],b:L[y]}};b.onpointermove=e=>{if(!d)return;L[x]=clamp(d.a+(e.clientX-d.x)/o.clientWidth*100,10,90);L[y]=clamp(d.b+(e.clientY-d.y)/o.clientHeight*100,25,82);place();pos()};b.onpointerup=b.onpointercancel=()=>{d=null};};
+   place();drag('↕ Move text',tx,'tx','ty');if(c.ment.length||c.mt)drag('↕ Move mentions',ch,'mx','my');
+   o.querySelector('#cmh').onclick=()=>{L.hide=L.hide?0:1;edit()};
+   if(c.kind!=='txt'){const pts=new Map();let start=null;const dist=()=>{const [a,b]=[...pts.values()];return a&&b?Math.hypot(a.x-b.x,a.y-b.y):0};const reset=()=>{L.z=1;L.px=L.py=0;place()};o.querySelector('#czm').onclick=reset;
+    md.onpointerdown=e=>{md.setPointerCapture(e.pointerId);pts.set(e.pointerId,{x:e.clientX,y:e.clientY});start={x:e.clientX,y:e.clientY,px:L.px,py:L.py,z:L.z,d:dist()}};
+    md.onpointermove=e=>{if(!pts.has(e.pointerId)||!start)return;pts.set(e.pointerId,{x:e.clientX,y:e.clientY});if(pts.size===2&&start.d>0)L.z=clamp(start.z*dist()/start.d,1,4);else if(pts.size===1){L.px=clamp(start.px+(e.clientX-start.x)/o.clientWidth*100,-70,70);L.py=clamp(start.py+(e.clientY-start.y)/o.clientHeight*100,-70,70)}place()};
+    const up=e=>{pts.delete(e.pointerId);const a=[...pts.values()][0];start=a?{x:a.x,y:a.y,px:L.px,py:L.py,z:L.z,d:dist()}:null};md.onpointerup=md.onpointercancel=up;md.onwheel=e=>{e.preventDefault();L.z=clamp(L.z-e.deltaY*.002,1,4);place()};
+   }
   o.querySelector('#scx').onclick=()=>{if(c.pre&&c.kind!=='txt')URL.revokeObjectURL(c.pre);c.kind='';c.blob=null;pickView()};
   const bg=o.querySelector('#cbg');if(bg)bg.onclick=()=>{c.bg=(c.bg+1)%BGS.length;o.querySelector('.smedia').style.background=BGS[c.bg]};
   o.querySelector('#ctc').onclick=()=>{c.tc=c.tc?0:1;tx.classList.toggle('dark',!!c.tc)};
@@ -1041,7 +1060,7 @@ function storyComposer(){
   const fd=new FormData();fd.append('kind',c.kind);fd.append('text',c.text.trim());fd.append('bg',c.bg);
   if(c.blob)fd.append('file',c.blob,c.kind==='vid'?c.blob.name:'s.jpg');
   if(c.audio){fd.append('audio',c.audio);fd.append('mt',c.mt)}else if(c.music){fd.append('music',c.music);fd.append('mt',c.mt)}
-  fd.append('ment',JSON.stringify(c.ment));b.disabled=true;b.textContent='Sharing…';
+  c.layout.tc=c.tc;fd.append('layout',JSON.stringify(c.layout));fd.append('ment',JSON.stringify(c.ment));b.disabled=true;b.textContent='Sharing…';
   try{await api('s_post',null,fd);toast('Story shared ✨');quit();loadTray()}catch(e){toast(e.message);b.disabled=false;b.textContent='Share to your story'}}
  function mentionSheet(){
   const d=sheetT('<div class="grab"></div><b class="fxh">Mention someone</b><input id="mq" placeholder="Search people" autocomplete="off" autocapitalize="none" style="width:100%;padding:12px 16px;border-radius:14px;border:1px solid var(--bd);background:var(--bg2);margin-bottom:8px"><div id="ml" style="max-height:46vh;overflow-y:auto"></div>',(ev,d)=>{const r=ev.target.closest('[data-m]');if(!r)return;if(c.ment.length>=5)return toast('You can mention up to 5 people');if(!c.ment.includes(r.dataset.m))c.ment.push(r.dataset.m);d.remove();edit()});
@@ -1371,6 +1390,13 @@ document.addEventListener('click',e=>{
  const z=e.target.closest('[data-z]');
  if(z){const arr=msgs.filter(m=>!m.d&&(m.pre||IM.test(m.body))).map(m=>{const x=IM.exec(m.body);return{src:m.pre||'api.php?a=img&f='+x[1],title:m.s==me.id?'You':(peer?peer.name:''),sub:fdate(m.t),m}});
   const idx=arr.findIndex(a=>a.src===z.dataset.z);viewer(idx>=0?arr:[{src:z.dataset.z,title:'',sub:''}],Math.max(0,idx));return}
- const a=e.target.closest('.pb .av');if(a&&curProf){const u=curProf;viewer([{circ:1,src:u.avatar?'uploads/'+u.avatar:'',ph:(u.name||'?')[0].toUpperCase(),hue:hue(u.username),title:u.name,sub:'@'+u.username}],0)}});
+ const a=e.target.closest('.pb .av,.story-avatar');if(a&&curProf){if(Date.now()<profileHoldUntil)return;const u=curProf;if(u.story)openStory(u.username,a);else profilePhoto(u)}});
+let profileHoldTimer,profileHoldPoint,profileHoldUntil=0;
+function profilePhoto(u){viewer([{circ:1,src:u.avatar?'uploads/'+u.avatar:'',ph:(u.name||'?')[0].toUpperCase(),hue:hue(u.username),title:u.name,sub:'@'+u.username}],0)}
+document.addEventListener('pointerdown',e=>{const a=e.target.closest('.story-avatar');if(!a||!curProf)return;const u=curProf;profileHoldPoint={x:e.clientX,y:e.clientY};clearTimeout(profileHoldTimer);profileHoldTimer=setTimeout(()=>{profileHoldUntil=Date.now()+1500;profilePhoto(u)},480)},{passive:true});
+document.addEventListener('pointermove',e=>{if(profileHoldPoint&&Math.hypot(e.clientX-profileHoldPoint.x,e.clientY-profileHoldPoint.y)>12){clearTimeout(profileHoldTimer);profileHoldPoint=null}},{passive:true});
+for(const evt of ['pointerup','pointercancel'])document.addEventListener(evt,()=>{clearTimeout(profileHoldTimer);profileHoldPoint=null},{passive:true});
+document.addEventListener('contextmenu',e=>{if(e.target.closest('.story-avatar'))e.preventDefault()});
+document.addEventListener('keydown',e=>{if(e.target.closest('.story-avatar')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();if(curProf)openStory(curProf.username,e.target)}});
 boot();
 </script></body></html>
