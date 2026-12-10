@@ -11,7 +11,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
 // Refuse to delete active accounts; the operator must quiesce account creation
 // and deletion during this cleanup. Numeric IDs must never be recycled.
-if(q("SELECT v FROM settings WHERE k='mv_posts_v13'")->fetchColumn()!=='1')throw new RuntimeException('Apply Posts v13 migration before cleanup');
+if(q("SELECT v FROM settings WHERE k='mv_posts_v14'")->fetchColumn()!=='1')throw new RuntimeException('Apply Posts v14 migration before cleanup');
 if(q('SELECT 1 FROM users WHERE id=?',[$target])->fetchColumn())throw new RuntimeException('Account still exists; no changes made');
 $files=[];$db->beginTransaction();
 try{
