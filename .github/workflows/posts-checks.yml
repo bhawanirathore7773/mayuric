@@ -54,7 +54,8 @@ jobs:
           php tests/posts-db-smoke.php
           php tests/posts-performance.php
   browser-e2e:
-    runs-on: ubuntu-latest
+    # Playwright 1.56 supports Ubuntu 24.04; ubuntu-latest moved to 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     strategy:
       fail-fast: false
