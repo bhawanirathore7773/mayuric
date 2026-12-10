@@ -97,11 +97,15 @@ function p_tags($id,$caption) {
     q('DELETE FROM mv_post_tags WHERE post_id=?',[$id]);
     foreach($tags as $t){if(class_exists('Normalizer'))$t=Normalizer::normalize($t,Normalizer::FORM_KC);q('INSERT IGNORE INTO mv_post_tags VALUES(?,?)',[$id,mb_strtolower($t)]);}
 }
+function p_notif_where($uid) {
+ $types="n.type IN('plike','pcomment','preply','pmention')";if(!p_enabled())return ' AND NOT ('.$types.')';$u=(int)$uid;
+ return ' AND (NOT ('.$types.') OR (NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).')) )';
+}
 function p_notify($to,$type,$pk) {
-    global $uid;if($to==$uid||is_blocked($uid,$to))return;
-    if(q('SELECT 1 FROM mv_post_mutes WHERE user_id=? AND peer_id=?',[$to,$uid])->fetchColumn())return;
-    if(q('SELECT quiet FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn())return;
-    notify($to,$type,$uid,$pk);
+    global $uid;if($to==$uid||is_blocked($uid,$to))return false;
+    if(q('SELECT 1 FROM mv_post_mutes WHERE user_id=? AND peer_id=?',[$to,$uid])->fetchColumn())return false;
+    if(q('SELECT quiet FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn())return false;
+    notify($to,$type,$uid,$pk);return true;
 }
 function p_event_push($to,$data) { global $uid;finish($data);if($to!=$uid){try{push_to($to);}catch(Throwable $e){error_log('Mayuric post push: '.$e->getMessage());}}exit; }
 function p_cursor($v) { if(!is_string($v)||!preg_match('/^(\d{1,10}):([A-Za-z0-9]{11})$/D',$v,$m))return [PHP_INT_MAX,PHP_INT_MAX];$id=q('SELECT id FROM mv_posts WHERE pk=? AND publish_at=?',[$m[2],(int)$m[1]])->fetchColumn();return [(int)$m[1],$id?(int)$id:0]; }
@@ -177,9 +181,9 @@ function posts_action($a,$in,$post) {
    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));throw $e;}
  }
  if($a==='p_create'){
-   $key=p_key($in['client_key']??'');$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   $key=p_key($in['client_key']??'');rl('postcreate:'.$uid,20,3600);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
    $existing=q('SELECT pk FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn();if($existing){$db->commit();out(['pk'=>$existing]);}
-   rl('postcreate:'.$uid,20,3600);$caption=p_text($in['caption']??'',2200);$slides=$in['media']??[];$opts=$in['poll']??[];
+   $caption=p_text($in['caption']??'',2200);$slides=$in['media']??[];$opts=$in['poll']??[];
    if(!is_array($slides)||count($slides)>10||!is_array($opts)||(count($opts)!==0&&(count($opts)<2||count($opts)>4)))err('Invalid media or poll');
    if(!$slides&&!$opts&&$caption==='')err('Write something or add media');
    $opts=array_map(fn($v)=>p_text($v,40),$opts);if(in_array('',$opts,true)||count(array_unique($opts))!==count($opts))err('Use distinct non-empty poll choices');
@@ -195,7 +199,7 @@ function posts_action($a,$in,$post) {
  if(in_array($a,['p_edit','p_del','p_restore','p_archive','p_pin','p_purge','p_insights'],true)){
    if($a==='p_insights'){$r=p_owner($pk,$uid);out(q('SELECT like_c,cmt_c,save_c,share_c,view_c FROM mv_posts WHERE id=?',[$r['id']])->fetch());}
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];
-   if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??'',2200);q('UPDATE mv_posts SET caption=?,audience=?,comments_mode=?,hide_likes=?,sensitive=?,place=?,vibe=?,edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at) WHERE id=?',[$caption,p_enum($in['audience']??0,3),p_enum($in['comments_mode']??0,2),!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,p_text($in['place']??'',60),p_text($in['vibe']??'',24),$caption,$id]);p_tags($id,$caption);}
+   if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??'',2200);q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,sensitive=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??0,3),p_enum($in['comments_mode']??0,2),!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,p_text($in['place']??'',60),p_text($in['vibe']??'',24),$id]);p_tags($id,$caption);}
    if($a==='p_del')q('UPDATE mv_posts SET deleted_at=COALESCE(deleted_at,UNIX_TIMESTAMP()),pinned_at=NULL WHERE id=?',[$id]);
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);q('UPDATE mv_posts SET deleted_at=NULL,archived=0 WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
@@ -212,11 +216,12 @@ function posts_action($a,$in,$post) {
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
    foreach(array_unique($keys) as $k){if(!is_string($k)||!preg_match('/^[A-Za-z0-9]{11}$/D',$k))continue;$db->beginTransaction();$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);$db->commit();}out(['ok'=>1]);
  }
+ if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report')rl('postreport:'.$uid,20,3600);
  $db->beginTransaction();$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;
  switch($a){
  case 'p_react':
    $emoji=p_enum($in['emoji']??0,6);$old=q('SELECT emoji FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();
-   if($emoji){q('INSERT INTO mv_post_reacts VALUES(?,?,?) ON DUPLICATE KEY UPDATE emoji=VALUES(emoji)',[$id,$uid,$emoji]);if($old===false){q('UPDATE mv_posts SET like_c=like_c+1 WHERE id=?',[$id]);p_notify($to,'plike',$pk);$notify=true;}}
+   if($emoji){q('INSERT INTO mv_post_reacts VALUES(?,?,?) ON DUPLICATE KEY UPDATE emoji=VALUES(emoji)',[$id,$uid,$emoji]);if($old===false){q('UPDATE mv_posts SET like_c=like_c+1 WHERE id=?',[$id]);$notify=p_notify($to,'plike',$pk);}}
    elseif($old!==false){q('DELETE FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid]);q('UPDATE mv_posts SET like_c=GREATEST(CAST(like_c AS SIGNED)-1,0) WHERE id=?',[$id]);}
    $result=['reaction'=>$emoji,'like_c'=>$r['hide_likes']&&$uid!=$to?null:(int)q('SELECT like_c FROM mv_posts WHERE id=?',[$id])->fetchColumn()];break;
  case 'p_save':
@@ -228,12 +233,12 @@ function posts_action($a,$in,$post) {
    $pos=p_enum($in['pos']??-1,3);if(!q('SELECT 1 FROM mv_post_options WHERE post_id=? AND pos=? AND ends>UNIX_TIMESTAMP()',[$id,$pos])->fetchColumn())err('Poll has ended or option unavailable',409);
    if(q('INSERT IGNORE INTO mv_post_votes VALUES(?,?,?)',[$id,$uid,$pos])->rowCount())q('UPDATE mv_post_options SET votes=votes+1 WHERE post_id=? AND pos=?',[$id,$pos]);$result=['vote'=>(int)q('SELECT pos FROM mv_post_votes WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn()];break;
  case 'p_cmt_add':
-   rl('postcmt:'.$uid,30,60);if($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to))))err('Comments are restricted',403);
+   if($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to))))err('Comments are restricted',403);
    $body=p_text($in['body']??'',1000);if($body==='')err('Write a comment');$key=p_key($in['client_key']??'');$parent=(int)($in['parent']??0);
    if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE id=? AND post_id=? AND parent_id IS NULL AND deleted_at IS NULL AND (hidden=0 OR user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$id,$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
-   if($n&&!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);p_notify($to,$parent?'preply':'pcomment',$pk);$notify=true;}break;
+   if($n&&!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk);}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
    $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if(!$c||$c['deleted_at']||($c['hidden']&&$uid!=$c['user_id']&&$uid!=$to)||is_blocked($uid,$c['user_id']))err('Comment unavailable',404);
@@ -242,7 +247,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_cmt_like'){$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':
-   rl('postreport:'.$uid,20,3600);$reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=(int)($in['comment']??0);if($cid&&!q('SELECT 1 FROM mv_post_comments WHERE id=? AND post_id=? AND deleted_at IS NULL AND hidden=0',[$cid,$id])->fetchColumn())err('Comment unavailable',404);
+   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=(int)($in['comment']??0);if($cid&&!q('SELECT 1 FROM mv_post_comments WHERE id=? AND post_id=? AND deleted_at IS NULL AND hidden=0',[$cid,$id])->fetchColumn())err('Comment unavailable',404);
    q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason]);if(!$cid)q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
  default:err('Unknown posts action',404);
  }

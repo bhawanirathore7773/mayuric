@@ -59,7 +59,7 @@ function notify($to,$type,$actor=0,$data=''){
  q('DELETE FROM notifs WHERE user_id=? AND type=? AND actor=? AND data=?',[$to,$type,$actor,$data]);
  q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$to,$type,$actor,$data]);}
 function milestone($u){$n=(int)q('SELECT COUNT(*) FROM follows WHERE followee_id=? AND status=1',[$u])->fetchColumn();if(in_array($n,[1,10,25,50,100,250,500,1000,5000,10000],true))notify($u,'milestone',0,(string)$n);}
-function nunread(){global $uid;return (int)q('SELECT COUNT(*) FROM notifs n WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))',[$uid])->fetchColumn();}
+function nunread(){global $uid;return (int)q('SELECT COUNT(*) FROM notifs n WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))'.(function_exists('p_notif_where')?p_notif_where($uid):''),[$uid])->fetchColumn();}
 function mreq_count(){global $uid;return (int)q('SELECT COUNT(*) FROM chat_req r WHERE r.target=? AND r.state=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=r.target AND cp.peer_id=r.sender AND cp.archived=1)',[$uid])->fetchColumn();}
 function msg_gate($w){ // ok | first | wait | declined | accept | blocked | blocked_me
  global $uid;
@@ -193,6 +193,9 @@ if($a==='logout'){if(isset($_COOKIE['mv_chat_grant'])){try{q('DELETE FROM mv_cha
 if(!$uid){if($a==='me')out(['me'=>null]);err('Please log in',401);}
 session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
  if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post); // sessions lock hote hain; release for faster parallel requests
+// Posts module: isolated feature gate, no schema changes on ordinary chat requests.
+define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
+if(strpos($a,'p_')===0){try{posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
@@ -262,7 +265,7 @@ case 'blocked':
  out(q('SELECT x.id,x.username,x.name,x.avatar FROM blocks b JOIN users x ON x.id=b.blocked WHERE b.blocker=? ORDER BY x.username',[$uid])->fetchAll());
 case 'notifs':
  if(!q('SELECT 1 FROM notifs WHERE user_id=? AND type="welcome"',[$uid])->fetch())q('INSERT INTO notifs(user_id,type,created) SELECT id,"welcome",UNIX_TIMESTAMP(created_at) FROM users WHERE id=?',[$uid]);
- out(q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg FROM notifs n LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=? ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid])->fetchAll());
+ out(q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg FROM notifs n LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=?'.p_notif_where($uid).' ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid])->fetchAll());
 case 'notif_read':
  if(!empty($in['id']))q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND id=? AND read_at IS NULL',[$uid,(int)$in['id']]);
  else q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND read_at IS NULL',[$uid]);
@@ -421,6 +424,7 @@ case 'g_send':
  rl('gs:'.$uid,40,10);
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $b=trim((string)($in['body']??''));if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
+ if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
  if(strpos($b,'[[voice:')===0)err('Use the voice recorder to send voice notes');
  if(strpos($b,'[[gif:')===0){if(!preg_match('/^\\[\\[gif:(local|giphy):([A-Za-z0-9_-]{1,64})\\]\\]$/D',$b,$gm))err('Invalid GIF');if($gm[1]==='local'&&!is_file(__DIR__.'/gifs/'.$gm[2].'.gif'))err('GIF not available');if($gm[1]==='giphy'&&!defined('GIPHY_PUBLIC_KEY'))err('Online GIFs are not configured');}
  $rt=(int)($in['reply_to']??0);if($rt&&!q('SELECT 1 FROM gmsgs WHERE id=? AND group_id=?',[$rt,$gid])->fetch())$rt=0;
@@ -562,6 +566,7 @@ case 'send':
  rl('s:'.$uid,40,10);
  $w=(int)($in['to']??0);$b=trim((string)($in['body']??''));
  if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
+ if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
  if(!may_send($w,$why))err($why,403);
  q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$b,rtv($w,$in['reply_to']??0)]);
@@ -606,13 +611,14 @@ case 'notif':
  $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages z WHERE z.receiver_id=? AND z.read_at IS NULL AND z.hid_r=0 AND z.deleted=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs ap WHERE ap.user_id=z.receiver_id AND ap.peer_id=z.sender_id AND ap.archived=1)) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
 
  if($r)$r['h']='#/dm/'.$r['username'];
+ if($r&&strpos($r['body'],'[[post:')===0)$r['body']='Shared post';
  if($r&&strpos($r['body'],'[[gif:')===0)$r['body']='GIF';
  if($r&&strpos($r['body'],'[[voice:')===0)$r['body']='🎙 Voice message';
  if($r)$r['body']=preg_match('/^\[\[img:/',$r['body'])?'📷 Photo':(preg_match('/^\[\[fx:/',$r['body'])?'✨ Sent you a surprise':mb_substr($r['body'],0,120));
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
   if($gm)out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}
- {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1)) ORDER BY n.created DESC LIMIT 1',[$uid])->fetch();
-  if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
+ {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))'.p_notif_where($uid).' ORDER BY n.created DESC LIMIT 1',[$uid])->fetch();
+  if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(in_array($n['type'],['plike','pcomment','preply','pmention'],true))out(['n'=>1,'name'=>'Mayuric','body'=>'New post activity','h'=>'#/p/'.$n['data'],'tag'=>'post-'.$n['data']]);if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
    out(['n'=>1,'id'=>0,'h'=>'#/alerts','name'=>$n['name']?:'Mayuric','body'=>$tx]);}}
  if($r&&chat_locked($uid,(int)$r['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);if($r)$r['tag']='chat-'.$r['id'];out($r?:['n'=>0]);
 case 'away':q('UPDATE users SET last_seen=NOW()-INTERVAL 2 MINUTE WHERE id=?',[$uid]);out(['ok'=>1]);
