@@ -2,41 +2,52 @@
 require __DIR__.'/config.php';
 ini_set('display_errors',0);
 ini_set('session.gc_maxlifetime',2592000);
-session_set_cookie_params(['lifetime'=>2592000,'httponly'=>true,'samesite'=>'Lax','secure'=>!empty($_SERVER['HTTPS'])]);
+ini_set('session.use_strict_mode','1');ini_set('session.use_only_cookies','1');ini_set('session.use_trans_sid','0');
+define('MAYURIC_AUTH',true);require __DIR__.'/auth_security.php';
+session_set_cookie_params(['lifetime'=>2592000,'path'=>'/','httponly'=>true,'samesite'=>'Lax','secure'=>mv_auth_secure()]);
 session_start();
-header('Content-Type: application/json');header('Cache-Control: no-store');
+header('Content-Type: application/json');header('Cache-Control: private, no-store');header('Cross-Origin-Resource-Policy: same-origin');
 function out($d,$c=200){http_response_code($c);echo json_encode($d);exit;}
-function err($m,$c=400){out(['error'=>$m],$c);}
+function err($m,$c=400){global $db;if(isset($db)&&$db->inTransaction())$db->rollBack();out(['error'=>$m],$c);}
 if(DB_PASS==="CHANGE_ME")err("Setup pending: open install.php first",500);
-set_exception_handler(fn($e)=>err('Server error, try again',500));
+set_exception_handler(function($e){global $db;if(isset($db)&&$db->inTransaction())$db->rollBack();if(function_exists('mv_db_contention')&&mv_db_contention($e)){header('Retry-After: 1');err('Database busy. Please try again.',503);}err('Server error, try again',500);});
 $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
 function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 const U='id,username,name,bio,avatar';
 const MSG="m.id,m.sender_id s,IF(m.deleted,'',m.body) body,m.deleted d,m.reply_to rt,IF(r.deleted,'',r.body) rb,r.sender_id rs,m.fwd f,UNIX_TIMESTAMP(m.created_at) t FROM messages m LEFT JOIN messages r ON r.id=m.reply_to";
 const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
-function mig(){ // one-time upgrade of the database (runs automatically)
- static $d;if($d)return;$d=1;
- try{if((int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8')")->fetchColumn()>=6)return;}catch(Throwable $e){q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
- foreach(['reply_to BIGINT UNSIGNED NULL','deleted TINYINT(1) NOT NULL DEFAULT 0','hid_s TINYINT(1) NOT NULL DEFAULT 0','hid_r TINYINT(1) NOT NULL DEFAULT 0','fwd TINYINT(1) NOT NULL DEFAULT 0','upd INT UNSIGNED NOT NULL DEFAULT 0'] as $c){try{q("ALTER TABLE messages ADD COLUMN $c");}catch(Throwable $e){}}
+function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
+function mig(){ // additive legacy migration; commit markers only after success
+ static $d;if($d)return;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8') AND v='1'")->fetchColumn()===6;
+ try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
+ $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
+ if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
+ try{
+ if($ready()){$d=true;return;}
+ foreach(['reply_to BIGINT UNSIGNED NULL','deleted TINYINT(1) NOT NULL DEFAULT 0','hid_s TINYINT(1) NOT NULL DEFAULT 0','hid_r TINYINT(1) NOT NULL DEFAULT 0','fwd TINYINT(1) NOT NULL DEFAULT 0','upd INT UNSIGNED NOT NULL DEFAULT 0'] as $c){mv_legacy_add_column("ALTER TABLE messages ADD COLUMN $c");}
  q('CREATE TABLE IF NOT EXISTS reactions(msg_id BIGINT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,emoji VARCHAR(12) NOT NULL,PRIMARY KEY(msg_id,user_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS calls(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,caller INT UNSIGNED NOT NULL,callee INT UNSIGNED NOT NULL,state VARCHAR(10) NOT NULL DEFAULT "ring",offer MEDIUMTEXT,answer MEDIUMTEXT,hold_c TINYINT NOT NULL DEFAULT 0,hold_e TINYINT NOT NULL DEFAULT 0,t0 INT UNSIGNED NOT NULL,t2 INT UNSIGNED NOT NULL DEFAULT 0,t1 INT UNSIGNED NOT NULL DEFAULT 0,hb INT UNSIGNED NOT NULL DEFAULT 0,KEY(callee,state),KEY(caller,state)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS call_ice(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,call_id INT UNSIGNED NOT NULL,from_u INT UNSIGNED NOT NULL,cand TEXT NOT NULL,KEY(call_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
- foreach(['ALTER TABLE users ADD COLUMN priv TINYINT(1) NOT NULL DEFAULT 0','ALTER TABLE follows ADD COLUMN status TINYINT(1) NOT NULL DEFAULT 1'] as $c){try{q($c);}catch(Throwable $e){}}
+ foreach(['ALTER TABLE users ADD COLUMN priv TINYINT(1) NOT NULL DEFAULT 0','ALTER TABLE follows ADD COLUMN status TINYINT(1) NOT NULL DEFAULT 1'] as $c){mv_legacy_add_column($c);}
  q('CREATE TABLE IF NOT EXISTS notifs(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id INT UNSIGNED NOT NULL,type VARCHAR(12) NOT NULL,actor INT UNSIGNED NOT NULL DEFAULT 0,data VARCHAR(40) NOT NULL DEFAULT "",created INT UNSIGNED NOT NULL,read_at INT UNSIGNED NULL,KEY(user_id,created)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS blocks(blocker INT UNSIGNED NOT NULL,blocked INT UNSIGNED NOT NULL,PRIMARY KEY(blocker,blocked),KEY(blocked)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS chat_req(sender INT UNSIGNED NOT NULL,target INT UNSIGNED NOT NULL,state TINYINT NOT NULL DEFAULT 0,created INT UNSIGNED NOT NULL,PRIMARY KEY(sender,target),KEY(target,state)) ENGINE=InnoDB');
- q("INSERT IGNORE INTO settings VALUES('v3','1')");q("INSERT IGNORE INTO settings VALUES('v4','1')");q('CREATE TABLE IF NOT EXISTS threads(tk CHAR(16) PRIMARY KEY,a INT UNSIGNED NOT NULL,b INT UNSIGNED NOT NULL,UNIQUE KEY pair(a,b)) ENGINE=InnoDB');q("INSERT IGNORE INTO settings VALUES('v5','1')");try{q('ALTER TABLE users ADD COLUMN act TINYINT(1) NOT NULL DEFAULT 1');}catch(Throwable $e){}
+ q('CREATE TABLE IF NOT EXISTS threads(tk CHAR(16) PRIMARY KEY,a INT UNSIGNED NOT NULL,b INT UNSIGNED NOT NULL,UNIQUE KEY pair(a,b)) ENGINE=InnoDB');mv_legacy_add_column('ALTER TABLE users ADD COLUMN act TINYINT(1) NOT NULL DEFAULT 1');
  q('CREATE TABLE IF NOT EXISTS stories(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id INT UNSIGNED NOT NULL,kind VARCHAR(4) NOT NULL,file VARCHAR(48) NULL,text VARCHAR(300) NOT NULL DEFAULT "",bg TINYINT NOT NULL DEFAULT 0,music VARCHAR(70) NULL,mt VARCHAR(64) NOT NULL DEFAULT "",created INT UNSIGNED NOT NULL,exp INT UNSIGNED NOT NULL,KEY(user_id,exp),KEY(exp)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS story_views(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,owner INT UNSIGNED NOT NULL,t INT UNSIGNED NOT NULL,liked TINYINT NOT NULL DEFAULT 0,PRIMARY KEY(story_id,user_id),KEY(user_id,owner)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS story_mentions(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,PRIMARY KEY(story_id,user_id),KEY(user_id)) ENGINE=InnoDB');
- q("INSERT IGNORE INTO settings VALUES('v6','1')");q('CREATE TABLE IF NOT EXISTS cgroups(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,gk CHAR(16) NOT NULL UNIQUE,name VARCHAR(40) NOT NULL,img VARCHAR(40) NULL,owner INT UNSIGNED NOT NULL,code CHAR(12) NOT NULL UNIQUE,created INT UNSIGNED NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+ q('CREATE TABLE IF NOT EXISTS cgroups(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,gk CHAR(16) NOT NULL UNIQUE,name VARCHAR(40) NOT NULL,img VARCHAR(40) NULL,owner INT UNSIGNED NOT NULL,code CHAR(12) NOT NULL UNIQUE,created INT UNSIGNED NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS gmembers(group_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,role TINYINT NOT NULL DEFAULT 0,joined INT UNSIGNED NOT NULL,last_read BIGINT UNSIGNED NOT NULL DEFAULT 0,read_t INT UNSIGNED NOT NULL DEFAULT 0,PRIMARY KEY(group_id,user_id),KEY(user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS ginvites(group_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,invited_by INT UNSIGNED NOT NULL,created INT UNSIGNED NOT NULL,PRIMARY KEY(group_id,user_id),KEY(user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gmsgs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id INT UNSIGNED NOT NULL,sender_id INT UNSIGNED NOT NULL,body VARCHAR(2000) NOT NULL,reply_to BIGINT UNSIGNED NULL,sys TINYINT NOT NULL DEFAULT 0,deleted TINYINT NOT NULL DEFAULT 0,created INT UNSIGNED NOT NULL,KEY(group_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS gcalls(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id INT UNSIGNED NOT NULL,started_by INT UNSIGNED NOT NULL,video TINYINT NOT NULL DEFAULT 0,t0 INT UNSIGNED NOT NULL,active TINYINT NOT NULL DEFAULT 1,KEY(group_id,active)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gcall_p(call_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,joined INT UNSIGNED NOT NULL,left_t INT UNSIGNED NOT NULL DEFAULT 0,hb INT UNSIGNED NOT NULL,PRIMARY KEY(call_id,user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gsig(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,call_id INT UNSIGNED NOT NULL,from_u INT UNSIGNED NOT NULL,to_u INT UNSIGNED NOT NULL,kind VARCHAR(6) NOT NULL,data MEDIUMTEXT NOT NULL,KEY(call_id,to_u,id)) ENGINE=InnoDB');
- q("INSERT IGNORE INTO settings VALUES('v7','1')");q("INSERT IGNORE INTO settings VALUES('v8','1')");}
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1') ON DUPLICATE KEY UPDATE v='1'");
+ $d=true;
+ }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
+}
 const STORY_LAYOUT='CREATE TABLE IF NOT EXISTS story_layout(story_id INT UNSIGNED PRIMARY KEY,layout TEXT NOT NULL) ENGINE=InnoDB';
 function story_layout_clean($v){$v=is_array($v)?$v:[];$r=[];foreach(['tx'=>[10,90,50],'ty'=>[25,82,50],'mx'=>[10,90,50],'my'=>[25,82,76],'z'=>[1,4,1],'px'=>[-70,70,0],'py'=>[-70,70,0],'hide'=>[0,1,0],'tc'=>[0,1,0]] as $k=>$b){$x=$v[$k]??$b[2];$r[$k]=is_numeric($x)?round(max($b[0],min($b[1],(float)$x)),3):$b[2];}return $r;}
 function rx_for($ids){if(!$ids)return [];$l=implode(',',array_map('intval',$ids));$o=[];foreach(q("SELECT msg_id,user_id u,emoji e FROM reactions WHERE msg_id IN($l)")->fetchAll() as $r)$o[$r['msg_id']][]=['u'=>(int)$r['u'],'e'=>$r['e']];return $o;}
@@ -49,9 +60,10 @@ function call_close($c,$st){ // ends a call once and leaves a line in the chat
  q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(?,?,?)',[$c['caller'],$c['callee'],$b]);}
 function call_sweep(){
  foreach(q('SELECT * FROM calls WHERE (state="ring" AND t0<UNIX_TIMESTAMP()-45) OR (state="live" AND hb<UNIX_TIMESTAMP()-30) LIMIT 20')->fetchAll() as $c)call_close($c,$c['state']==='live'?'ended':'missed');}
+function live_call_allowed($peer){global $uid;return !is_blocked($uid,(int)$peer)&&(!chat_locked($uid,(int)$peer)||chat_granted());}
 function cur_call(){
  global $uid;if(mt_rand(1,8)===1)call_sweep();
- try{return q('SELECT c.id,c.caller fr,u.name,u.username,u.avatar,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 ORDER BY c.id DESC LIMIT 1',[$uid])->fetch()?:null;}catch(Throwable $e){return null;}}
+ try{return q('SELECT c.id,c.caller fr,u.name,u.username,u.avatar,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch()?:null;}catch(Throwable $e){return null;}}
 function connected($a,$b){return (bool)q('SELECT 1 FROM follows WHERE status=1 AND ((follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)) LIMIT 1',[$a,$b,$b,$a])->fetch();}
 function is_blocked($a,$b){return (bool)q('SELECT 1 FROM blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?) LIMIT 1',[$a,$b,$b,$a])->fetch();}
 function notify($to,$type,$actor=0,$data=''){
@@ -59,7 +71,8 @@ function notify($to,$type,$actor=0,$data=''){
  q('DELETE FROM notifs WHERE user_id=? AND type=? AND actor=? AND data=?',[$to,$type,$actor,$data]);
  q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$to,$type,$actor,$data]);}
 function milestone($u){$n=(int)q('SELECT COUNT(*) FROM follows WHERE followee_id=? AND status=1',[$u])->fetchColumn();if(in_array($n,[1,10,25,50,100,250,500,1000,5000,10000],true))notify($u,'milestone',0,(string)$n);}
-function nunread(){global $uid;return (int)q('SELECT COUNT(*) FROM notifs n WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))',[$uid])->fetchColumn();}
+function legacy_notif_where($uid){$u=(int)$uid;return ' AND (n.actor=0 OR NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.'))) AND (n.type<>\'smention\' OR EXISTS(SELECT 1 FROM stories s JOIN story_mentions sm ON sm.story_id=s.id AND sm.user_id='.$u.' WHERE s.id=CAST(n.data AS UNSIGNED) AND s.user_id=n.actor AND '.mv_story_visible($u).')) AND (n.type<>\'ginv\' OR EXISTS(SELECT 1 FROM ginvites gi JOIN cgroups g ON g.id=gi.group_id WHERE gi.group_id=CAST(n.data AS UNSIGNED) AND gi.user_id='.$u.'))';}
+function nunread(){global $uid;return (int)q('SELECT COUNT(*) FROM notifs n WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))'.legacy_notif_where($uid).(function_exists('p_notif_where')?p_notif_where($uid):''),[$uid])->fetchColumn();}
 function mreq_count(){global $uid;return (int)q('SELECT COUNT(*) FROM chat_req r WHERE r.target=? AND r.state=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=r.target AND cp.peer_id=r.sender AND cp.archived=1)',[$uid])->fetchColumn();}
 function msg_gate($w){ // ok | first | wait | declined | accept | blocked | blocked_me
  global $uid;
@@ -86,14 +99,7 @@ function thread_peer($tk){ // chat token -> the other person, only if I am part 
  $r=q('SELECT a,b FROM threads WHERE tk=?',[$tk])->fetch();
  if(!$r||((int)$r['a']!==$uid&&(int)$r['b']!==$uid))return 0;
  return (int)$r['a']===$uid?(int)$r['b']:(int)$r['a'];}
-function rl($k,$max,$sec){ // sliding-window rate limit
- $k=substr($k,0,64);
- try{
-  q('INSERT INTO rl(k,t) VALUES(?,UNIX_TIMESTAMP())',[$k]);
-  if(mt_rand(1,40)===1)q('DELETE FROM rl WHERE t<UNIX_TIMESTAMP()-3600');
-  $n=(int)q('SELECT COUNT(*) FROM rl WHERE k=? AND t>UNIX_TIMESTAMP()-?',[$k,$sec])->fetchColumn();
- }catch(PDOException $e){q('CREATE TABLE IF NOT EXISTS rl(k VARCHAR(64) NOT NULL,t INT UNSIGNED NOT NULL,KEY(k,t)) ENGINE=InnoDB');return;}
- if($n>$max)err('Too many requests. Please slow down.',429);}
+define('MAYURIC_RATE_LIMIT',true);require __DIR__.'/rate_limit.php';
 function presence($w){ // activity status, only visible when both people keep it switched on
  global $uid;
  $r=q('SELECT u.act,(SELECT act FROM users WHERE id=?) me_act,TIMESTAMPDIFF(SECOND,u.last_seen,NOW()) ago FROM users u WHERE u.id=?',[$uid,$w])->fetch();
@@ -109,8 +115,8 @@ function ginvite($gid,$m){ // only people connected to me (accepted follow eithe
 function gunread(){global $uid;return (int)q('SELECT COUNT(*) FROM gmsgs x JOIN gmembers m ON m.group_id=x.group_id AND m.user_id=? WHERE x.id>m.last_read AND x.sender_id<>? AND x.sys=0 AND x.deleted=0',[$uid,$uid])->fetchColumn();}
 function gpush($gid,$skip){$ids=q('SELECT user_id FROM gmembers WHERE group_id=? AND user_id<>? AND user_id NOT IN(SELECT id FROM users WHERE last_seen>NOW()-INTERVAL 12 SECOND)',[$gid,$skip])->fetchAll(PDO::FETCH_COLUMN);foreach(array_slice($ids,0,15) as $w){try{push_to((int)$w);}catch(Throwable $e){}}}
 function gc_end($c){if(q('UPDATE gcalls SET active=0 WHERE id=? AND active=1',[$c['id']])->rowCount()&&time()-(int)$c['t0']>5)q('INSERT INTO gmsgs(group_id,sender_id,body,sys,created) VALUES(?,?,?,1,UNIX_TIMESTAMP())',[$c['group_id'],$c['started_by'],'[[gcall:'.($c['video']?'v':'a').':'.(time()-(int)$c['t0']).']]']);}
-function gc_sweep(){foreach(q('SELECT * FROM gcalls c WHERE c.active=1 AND NOT EXISTS(SELECT 1 FROM gcall_p p WHERE p.call_id=c.id AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20) LIMIT 20')->fetchAll() as $c)gc_end($c);}
-function gactive($gid){$c=q('SELECT c.id,c.video,(SELECT COUNT(*) FROM gcall_p p WHERE p.call_id=c.id AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20) n FROM gcalls c WHERE c.group_id=? AND c.active=1 LIMIT 1',[$gid])->fetch();return($c&&(int)$c['n']>0)?$c:null;}
+function gc_sweep(){foreach(q('SELECT * FROM gcalls c WHERE c.active=1 AND NOT EXISTS(SELECT 1 FROM gcall_p p JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=p.user_id WHERE p.call_id=c.id AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20) LIMIT 20')->fetchAll() as $c)gc_end($c);}
+function gactive($gid){$c=q('SELECT c.id,c.video,(SELECT COUNT(*) FROM gcall_p p JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=p.user_id WHERE p.call_id=c.id AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20) n FROM gcalls c WHERE c.group_id=? AND c.active=1 LIMIT 1',[$gid])->fetch();return($c&&(int)$c['n']>0)?$c:null;}
 function gcall_incoming(){global $uid;if(mt_rand(1,8)===1)gc_sweep();try{return q('SELECT c.id,c.video,g.gk,g.name,g.img,u.name starter FROM gcalls c JOIN cgroups g ON g.id=c.group_id JOIN gmembers m ON m.group_id=g.id AND m.user_id=? JOIN users u ON u.id=c.started_by WHERE c.active=1 AND c.t0>UNIX_TIMESTAMP()-45 AND c.started_by<>? AND NOT EXISTS(SELECT 1 FROM gcall_p p WHERE p.call_id=c.id AND p.user_id=? AND p.left_t=0) ORDER BY c.id DESC LIMIT 1',[$uid,$uid,$uid])->fetch()?:null;}catch(Throwable $e){return null;}}
 function b64u($x){return rtrim(strtr(base64_encode($x),'+/','-_'),'=');}
 function lz($ddl,$f){try{return $f();}catch(Throwable $e){q($ddl);return $f();}}
@@ -149,18 +155,28 @@ function push_to($to){ // wake-up push (no payload): service worker fetches the 
  foreach($hs as [$c,$id]){$code=curl_getinfo($c,CURLINFO_HTTP_CODE);$codes[]=$code?:curl_error($c);if($code==404||$code==410)q('DELETE FROM push_subs WHERE h=?',[$id]);curl_multi_remove_handle($mh,$c);}
  return $codes;
 }
-$a=$_GET['a']??'';$post=$_SERVER['REQUEST_METHOD']==='POST';
-if($post&&!isset($_SERVER['HTTP_X_REQ']))err('Bad request',403); // CSRF guard
+$a=$_GET['a']??'';if(!is_string($a))err('Invalid action');$post=$_SERVER['REQUEST_METHOD']==='POST';
+mv_auth_guard($a,$_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');
 $in=$post?(json_decode(file_get_contents('php://input'),true)?:[]):[];
-$uid=(int)($_SESSION['uid']??0);
-// Stay logged in: 90-day device token (hash stored in DB), works even if PHP session file is cleaned
-function tk($f){try{return $f();}catch(Throwable $e){q('CREATE TABLE IF NOT EXISTS tokens(h CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,exp INT UNSIGNED NOT NULL,KEY(user_id)) ENGINE=InnoDB');return $f();}}
-function remember($id){$t=bin2hex(random_bytes(32));tk(fn()=>q('INSERT INTO tokens VALUES(?,?,UNIX_TIMESTAMP()+7776000)',[hash('sha256',$t),$id]));setcookie('gs_rt',$t,['expires'=>time()+7776000,'path'=>'/','httponly'=>true,'samesite'=>'Lax','secure'=>!empty($_SERVER['HTTPS'])]);}
-if(!$uid&&isset($_COOKIE['gs_rt'])){
- $r=tk(fn()=>q('SELECT user_id FROM tokens WHERE h=? AND exp>UNIX_TIMESTAMP()',[hash('sha256',(string)$_COOKIE['gs_rt'])])->fetchColumn());
- if($r){$_SESSION['uid']=$uid=(int)$r;}else setcookie('gs_rt','',['expires'=>1,'path'=>'/']);
+if(!is_array($in))err('Invalid request body');
+$uid=0;$auth=mv_auth_resolve($_SESSION,$_COOKIE['gs_rt']??null);
+if($auth){
+ $uid=$auth['uid'];if($auth['regenerate']){if(!session_regenerate_id(true))err('Session renewal failed',503);$_SESSION=['uid'=>$uid,'device_hash'=>$auth['hash']];}
+}else{
+ // Keep an active anonymous PHP session for login; never promote an unbound UID.
+ $_SESSION=[];if(isset($_COOKIE['gs_rt']))mv_auth_cookie('gs_rt','',1);
 }
-function start($id){session_regenerate_id(true);$_SESSION['uid']=$id;remember($id);}
+// Optional consistency assertion for updated browser clients; auth still comes from the session.
+if(isset($_SERVER['HTTP_X_MAYURIC_ACCOUNT'])&&$uid&&$_SERVER['HTTP_X_MAYURIC_ACCOUNT']!==(string)$uid)err('Account changed. Refresh and try again.',409);
+function start($id,$verifiedPass=null){
+ global $db,$uid;mv_auth_tokens_init();$db->beginTransaction();
+ try{
+  $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$id])->fetchColumn();
+  if(!is_string($pass)||($verifiedPass!==null&&!hash_equals($pass,$verifiedPass)))err('Please try logging in again',409);
+  mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);
+  $token=mv_auth_issue($id);$db->commit();mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+}
 function unread(){global $uid;return (int)q('SELECT COUNT(*) FROM messages m WHERE m.receiver_id=? AND m.hid_r=0 AND m.deleted=0 AND m.read_at IS NULL AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=? AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1)',[$uid,$uid])->fetchColumn()+gunread();}
 function seen($w){global $uid;return (int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND receiver_id=? AND read_at IS NOT NULL',[$uid,$w])->fetchColumn();}
 function seen_t($w){global $uid;return (int)q('SELECT COALESCE(UNIX_TIMESTAMP(MAX(read_at)),0) FROM messages WHERE sender_id=? AND receiver_id=? AND read_at IS NOT NULL',[$uid,$w])->fetchColumn();}
@@ -168,31 +184,39 @@ function deliv($w){global $uid;return (int)lz('ALTER TABLE messages ADD COLUMN d
 function touch_seen(){global $uid;q('UPDATE users SET last_seen=NOW() WHERE id=? AND (last_seen IS NULL OR last_seen<NOW()-INTERVAL 5 SECOND)',[$uid]);}
 if($a==='signup'){
  rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);
- $un=strtolower(trim($in['username']??''));$nm=trim($in['name']??'');$pw=(string)($in['password']??'');
+ $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$nm=is_string($in['name']??null)?trim($in['name']):'';$pw=mv_auth_password($in['password']??null,true);
  if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
  if($nm===''||mb_strlen($nm)>40)err('Enter your name (max 40 characters)');
- if(strlen($pw)<8)err('Password must be at least 8 characters');
  if(q('SELECT 1 FROM users WHERE username=?',[$un])->fetch())err('Username already taken');
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,password_hash($pw,PASSWORD_DEFAULT)]);
  $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1]);
 }
 if($a==='login'){
- $un=strtolower(trim((string)($in['username']??'')));$pw=(string)($in['password']??'');
+ $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null);
+ if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
  rl('lg:'.($_SERVER['REMOTE_ADDR']??''),40,600);rl('lu:'.$un,12,600);
  $r=q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch();
  if($r){
   if(!password_verify($pw,$r['pass'])){usleep(500000);err('Wrong password. Try again.',401);}
-  start($r['id']);out(['ok'=>1]);
+  start($r['id'],$r['pass']);out(['ok'=>1]);
  }
- if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
- if(strlen($pw)<8)err('Password must be at least 8 characters');
+ mv_auth_password($pw,true);
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$un,password_hash($pw,PASSWORD_DEFAULT)]);
  $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1,'new'=>1]);
 }
-if($a==='logout'){if(isset($_COOKIE['mv_chat_grant'])){try{q('DELETE FROM mv_chat_grants WHERE token_hash=?',[hash('sha256',(string)$_COOKIE['mv_chat_grant'])]);}catch(Throwable $e){}}setcookie('mv_chat_grant','',['expires'=>1,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);if(isset($_COOKIE['gs_rt'])){try{q('DELETE FROM tokens WHERE h=?',[hash('sha256',(string)$_COOKIE['gs_rt'])]);}catch(Throwable $e){}}setcookie('gs_rt','',['expires'=>1,'path'=>'/']);session_destroy();out(['ok'=>1]);}
+if($a==='logout'){
+ if($uid||mv_auth_token_hash($_COOKIE['gs_rt']??null)){mv_auth_tokens_init();mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);}
+ if(isset($_COOKIE['mv_chat_grant'])&&is_string($_COOKIE['mv_chat_grant'])){try{q('DELETE FROM mv_chat_grants WHERE token_hash=? AND user_id=?',[hash('sha256',$_COOKIE['mv_chat_grant']),$uid]);}catch(Throwable $e){}}
+ if($uid&&is_string($in['endpoint']??null)){try{q('DELETE FROM push_subs WHERE h=? AND user_id=?',[hash('sha256',$in['endpoint']),$uid]);}catch(Throwable $e){error_log('Mayuric push logout cleanup failed');}}
+ mv_auth_clear_session();out(['ok'=>1]);
+}
 if(!$uid){if($a==='me')out(['me'=>null]);err('Please log in',401);}
-session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
- if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post); // sessions lock hote hain; release for faster parallel requests
+if($a!=='password')session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
+// Posts module: isolated feature gate, no schema changes on ordinary chat requests.
+define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
+define('MAYURIC_MEDIA',true);require __DIR__.'/legacy_media.php';
+if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post);
+if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');p_account_guard($_SERVER['HTTP_X_POSTS_ACCOUNT']??null,$uid);if(defined('POST_MANUAL_MIGRATION')&&POST_MANUAL_MIGRATION===true&&!p_migration_ready()){if($a==='p_config'&&!$post)out(['enabled'=>false]);err('Posts are temporarily unavailable',503);}posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());if(mv_db_contention($e)){header('Retry-After: 1');err('Database busy. Please try again.',503);}err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
@@ -221,48 +245,75 @@ case 'search':
  $e=addcslashes($s,'%_\\');
  out(q('SELECT '.U.',priv,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=users.id),0) rel FROM users WHERE id<>? AND (username LIKE ? OR name LIKE ?) AND id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY (username LIKE ?) DESC,username LIMIT 20',[$uid,$uid,"%$e%","%$e%",$uid,$uid,"$e%"])->fetchAll());
 case 'follow':
- rl('f:'.$uid,30,60);
- $t=(int)($in['id']??0);
- if($t===$uid||!q('SELECT 1 FROM users WHERE id=?',[$t])->fetch()||is_blocked($uid,$t))err("You can't do that",403);
- if(q('SELECT 1 FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$t])->fetch()){
-  q('DELETE FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$t]);
-  q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type IN("follow","freq")',[$t,$uid]);out(['rel'=>0]);}
- $pv=(int)q('SELECT priv FROM users WHERE id=?',[$t])->fetchColumn();
- q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',[$uid,$t,$pv?0:1]);
- notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
- finish(['rel'=>$pv?1:2]);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;
+ if(!$post)err('POST required',405);rl('f:'.$uid,30,60);$t=(int)($in['id']??0);
+ if($t===$uid||$t<1)err("You can't do that",403);
+ $desired=array_key_exists('on',$in)?(bool)$in['on']:null;
+ $result=mv_db_transaction(function()use($uid,$t,$desired){
+  mv_lock_accounts($uid,$t);if(is_blocked($uid,$t))err("You can't do that",403);
+  $old=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=? FOR UPDATE',[$uid,$t])->fetchColumn();
+  $on=$desired??($old===false);
+  if(!$on){q('DELETE FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$t]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type IN("follow","freq")',[$t,$uid]);return ['rel'=>0,'push'=>false];}
+  if($old!==false)return ['rel'=>(int)$old+1,'push'=>false];
+  $pv=(int)q('SELECT priv FROM users WHERE id=?',[$t])->fetchColumn();
+  q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',[$uid,$t,$pv?0:1]);
+  notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
+  return ['rel'=>$pv?1:2,'push'=>true];
+ });
+ if($result['push']){finish(['rel'=>$result['rel']]);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;}out(['rel'=>$result['rel']]);
 case 'freq_ok':
- $a=(int)($in['id']??0);
- if(q('UPDATE follows SET status=1 WHERE follower_id=? AND followee_id=? AND status=0',[$a,$uid])->rowCount()){
-  q('UPDATE notifs SET type="follow" WHERE user_id=? AND actor=? AND type="freq"',[$uid,$a]);
-  notify($a,'faccept',$uid);milestone($uid);finish(['ok'=>1]);set_time_limit(20);try{push_to($a);}catch(Throwable $e){}exit;}
- out(['ok'=>1]);
+ if(!$post)err('POST required',405);$peerId=(int)($in['id']??0);
+ $accepted=mv_db_transaction(function()use($uid,$peerId){
+  mv_lock_accounts($uid,$peerId);if(is_blocked($uid,$peerId))return false;
+  if(!q('UPDATE follows SET status=1 WHERE follower_id=? AND followee_id=? AND status=0',[$peerId,$uid])->rowCount())return false;
+  q('UPDATE notifs SET type="follow" WHERE user_id=? AND actor=? AND type="freq"',[$uid,$peerId]);notify($peerId,'faccept',$uid);milestone($uid);return true;
+ });
+ if($accepted){finish(['ok'=>1]);set_time_limit(20);try{push_to($peerId);}catch(Throwable $e){}exit;}out(['ok'=>1]);
 case 'freq_no':
- $a=(int)($in['id']??0);
- q('DELETE FROM follows WHERE follower_id=? AND followee_id=? AND status=0',[$a,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="freq"',[$uid,$a]);out(['ok'=>1]);
+ if(!$post)err('POST required',405);$peerId=(int)($in['id']??0);
+ mv_db_transaction(function()use($uid,$peerId){mv_lock_accounts($uid,$peerId);q('DELETE FROM follows WHERE follower_id=? AND followee_id=? AND status=0',[$peerId,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="freq"',[$uid,$peerId]);});out(['ok'=>1]);
 case 'set_priv':
- $p=(int)!empty($in['priv']);q('UPDATE users SET priv=? WHERE id=?',[$p,$uid]);
- if(!$p){q('UPDATE follows SET status=1 WHERE followee_id=? AND status=0',[$uid]);q('UPDATE notifs SET type="follow" WHERE user_id=? AND type="freq"',[$uid]);milestone($uid);}
- out(['ok'=>1,'priv'=>$p]);
+ if(!$post)err('POST required',405);$p=(int)!empty($in['priv']);
+ mv_db_transaction(function()use($uid,$p){mv_lock_accounts($uid);q('UPDATE users SET priv=? WHERE id=?',[$p,$uid]);if(!$p){q('UPDATE follows SET status=1 WHERE followee_id=? AND status=0',[$uid]);q('UPDATE notifs SET type="follow" WHERE user_id=? AND type="freq"',[$uid]);milestone($uid);}});out(['ok'=>1,'priv'=>$p]);
 case 'conn':
  $u=q('SELECT id,priv FROM users WHERE username=?',[strtolower($_GET['u']??'')])->fetch();
  if(!$u||is_blocked($uid,(int)$u['id']))err('User not found',404);
  $tid=(int)$u['id'];$st=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$tid])->fetchColumn();
  if(!($tid===$uid||!(int)$u['priv']||($st!==false&&(int)$st===1)))err('This account is private',403);
  $fo=(($_GET['t']??'')==='following');
- out(q('SELECT x.id,x.username,x.name,x.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=x.id),0) rel FROM follows f JOIN users x ON x.id='.($fo?'f.followee_id':'f.follower_id').' WHERE '.($fo?'f.follower_id':'f.followee_id').'=? AND f.status=1 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) ORDER BY x.username',[$uid,$tid,$uid])->fetchAll());
+ out(q('SELECT x.id,x.username,x.name,x.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=x.id),0) rel FROM follows f JOIN users x ON x.id='.($fo?'f.followee_id':'f.follower_id').' WHERE '.($fo?'f.follower_id':'f.followee_id').'=? AND f.status=1 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND x.id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY x.username',[$uid,$tid,$uid,$uid])->fetchAll());
 case 'block':
- $b=(int)($in['id']??0);if($b===$uid||!q('SELECT 1 FROM users WHERE id=?',[$b])->fetch())err('Invalid user');
+ if(!$post)err('POST required',405);$b=(int)($in['id']??0);if($b===$uid||$b<1)err('Invalid user');
+ mv_db_transaction(function()use($uid,$b){mv_lock_accounts($uid,$b);
  q('INSERT IGNORE INTO blocks VALUES(?,?)',[$uid,$b]);
  q('DELETE FROM follows WHERE (follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)',[$uid,$b,$b,$uid]);
- q('DELETE FROM notifs WHERE (user_id=? AND actor=?) OR (user_id=? AND actor=?)',[$uid,$b,$b,$uid]);out(['ok'=>1]);
+ q('UPDATE calls SET state="ended",t1=UNIX_TIMESTAMP() WHERE state IN("ring","live") AND ((caller=? AND callee=?) OR (caller=? AND callee=?))',[$uid,$b,$b,$uid]);
+ q('DELETE FROM notifs WHERE (user_id=? AND actor=?) OR (user_id=? AND actor=?)',[$uid,$b,$b,$uid]);});out(['ok'=>1]);
 case 'unblock':
- q('DELETE FROM blocks WHERE blocker=? AND blocked=?',[$uid,(int)($in['id']??0)]);out(['ok'=>1]);
+ if(!$post)err('POST required',405);$b=(int)($in['id']??0);
+ mv_db_transaction(function()use($uid,$b){mv_lock_accounts($uid,$b);q('DELETE FROM blocks WHERE blocker=? AND blocked=?',[$uid,$b]);});out(['ok'=>1]);
 case 'blocked':
  out(q('SELECT x.id,x.username,x.name,x.avatar FROM blocks b JOIN users x ON x.id=b.blocked WHERE b.blocker=? ORDER BY x.username',[$uid])->fetchAll());
 case 'notifs':
  if(!q('SELECT 1 FROM notifs WHERE user_id=? AND type="welcome"',[$uid])->fetch())q('INSERT INTO notifs(user_id,type,created) SELECT id,"welcome",UNIX_TIMESTAMP(created_at) FROM users WHERE id=?',[$uid]);
- out(q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg FROM notifs n LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=? ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid])->fetchAll());
+ $gate=legacy_notif_where($uid).p_notif_where($uid);
+ // Collapse authorized reaction actors BEFORE the 80-item list limit.
+ // Keep read and unread groups separate. Notification ids are monotonic
+ // insertion identifiers; the newest eligible id represents each group.
+ $groups='SELECT recent.id,1 actors FROM (SELECT n.id FROM notifs n WHERE n.user_id=? AND n.type<>"plike"'.$gate.' ORDER BY n.created DESC,n.id DESC LIMIT 80) recent
+ UNION ALL SELECT MAX(n.id) id,COUNT(DISTINCT n.actor) actors FROM notifs n WHERE n.user_id=? AND n.type="plike"'.$gate.' GROUP BY n.data,(n.read_at IS NOT NULL)';
+ $rows=q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg,GREATEST(g.actors-1,0) mpOthers FROM ('.$groups.') g JOIN notifs n ON n.id=g.id LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=? ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid,$uid,$uid])->fetchAll();
+ if(p_enabled()){
+   // Existing notification identity is actor/post/type; resolve the newest
+   // still-visible matching comment, never a hidden/deleted/private target.
+   $commentRows=[];foreach($rows as $n)if(in_array($n['type'],['pcomment','preply','pcmention'],true))$commentRows[]=$n['id'];
+   if($commentRows){
+     $ph=implode(',',array_fill(0,count($commentRows),'?'));$links=[];
+     $sql='SELECT n.id,MAX(c.id) comment_id FROM notifs n JOIN mv_posts p ON p.pk=n.data JOIN users a ON a.id=p.user_id JOIN mv_post_comments c ON c.post_id=p.id AND c.user_id=n.actor WHERE n.user_id=? AND n.id IN ('.$ph.') AND '.p_vis($uid).' AND '.p_comment_visible('c',$uid).' AND ((n.type="pcomment" AND c.parent_id IS NULL) OR (n.type="preply" AND c.parent_id IS NOT NULL) OR (n.type="pcmention" AND EXISTS(SELECT 1 FROM mv_post_comment_mentions cm WHERE cm.comment_id=c.id AND cm.user_id=?))) GROUP BY n.id';
+     foreach(q($sql,array_merge([$uid],$commentRows,[$uid]))->fetchAll() as $link)$links[$link['id']]=(string)$link['comment_id'];
+     foreach($rows as &$n)if(isset($links[$n['id']]))$n['comment_id']=$links[$n['id']];unset($n);
+   }
+ }
+ out($rows);
 case 'notif_read':
  if(!empty($in['id']))q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND id=? AND read_at IS NULL',[$uid,(int)$in['id']]);
  else q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND read_at IS NULL',[$uid]);
@@ -285,34 +336,36 @@ case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
  $lib=array_values(array_filter($lib,fn($x)=>is_array($x)&&isset($x['id'],$x['title'])&&preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$x['id'])&&is_file(__DIR__.'/music/'.substr($x['id'],2))));
  out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
+case 's_media':
+ if($post)err('GET required',405);rl('storymedia:'.$uid,360,60);mv_story_stream($_GET['f']??null,$uid);
 case 's_post':
- rl('sp:'.$uid,20,3600);
+ if(!$post)err('POST required',405);rl('sp:'.$uid,20,3600);
  $kind=in_array($_POST['kind']??'',['img','vid','txt'],true)?$_POST['kind']:'txt';
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
  $dir=__DIR__.'/uploads/stories';
  if(!is_dir($dir)){@mkdir($dir,0755,true);file_put_contents($dir.'/.htaccess',"Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n");}
- $file=null;$f=$_FILES['file']??null;
+ $file=null;$an=null;$stored=false;$f=$_FILES['file']??null;
+ // Remove files left by failed validation or failed story INSERT, not committed stories.
+ register_shutdown_function(function()use(&$file,&$an,&$stored){if(!$stored){if($file)mv_story_unlink($file);if($an)mv_story_unlink($an);}});
  if($kind==='img'){
-  if(!$f||$f['error']||$f['size']>10000000)err('Photo must be under 10 MB');
-  $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+  $im=mv_decode_image($f,10000000);
   $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1920/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
   $o=imagecreatetruecolor($nw,$nh);imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
-  $file=bin2hex(random_bytes(16)).'.jpg';imagejpeg($o,$dir.'/'.$file,84);
+  $file=bin2hex(random_bytes(16)).'.jpg';if(!imagejpeg($o,$dir.'/'.$file,84))err('Could not save image',500);
  }elseif($kind==='vid'){
-  if(!$f||$f['error']||$f['size']>45000000)err('Video must be under 45 MB');
+  $mime=mv_upload_check($f,45000000);
   $ext=strtolower(pathinfo($f['name'],PATHINFO_EXTENSION));if(!in_array($ext,['mp4','mov','webm','m4v'],true))err('Use an MP4, MOV or WebM video');
-  if(function_exists('finfo_open')&&strpos((string)finfo_file(finfo_open(FILEINFO_MIME_TYPE),$f['tmp_name']),'video/')!==0)err('That file is not a video');
-  $file=bin2hex(random_bytes(16)).'.'.$ext;move_uploaded_file($f['tmp_name'],$dir.'/'.$file);
+  if(!in_array($mime,mv_story_mime($ext,false),true))err('Video format does not match file');
+  $file=bin2hex(random_bytes(16)).'.'.$ext;if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$file))err('Could not save video',500);
  }elseif($text==='')err('Write something or add a photo');
  $music=(string)($_POST['music']??'');$mt=mb_substr(trim((string)($_POST['mt']??'')),0,60);$a=$_FILES['audio']??null;
- if($a&&!$a['error']){
+ if($a&&($a['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE){
   $ext=strtolower(pathinfo($a['name'],PATHINFO_EXTENSION));
-  if($a['size']>6000000||!in_array($ext,['mp3','m4a','aac','ogg','wav'],true))err('Audio must be MP3, M4A, AAC, OGG or WAV under 6 MB');
-  if(function_exists('finfo_open')&&!preg_match('#^(audio|video)/#',(string)finfo_file(finfo_open(FILEINFO_MIME_TYPE),$a['tmp_name'])))err('That file is not audio');
-  $an='a'.bin2hex(random_bytes(12)).'.'.$ext;move_uploaded_file($a['tmp_name'],$dir.'/'.$an);$music='u:'.$an;
+  $mime=mv_upload_check($a,6000000);if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
+  $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!move_uploaded_file($a['tmp_name'],$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
  q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,$kind,$file,$text,$bg,$music,$mt]);
- $sid=(int)$db->lastInsertId();$go=[];
+ $sid=(int)$db->lastInsertId();$stored=true;$go=[];
  if(isset($_POST['layout'])){try{$lay=story_layout_clean(json_decode((string)$_POST['layout'],true));lz(STORY_LAYOUT,fn()=>q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,json_encode($lay)]));}catch(Throwable $e){}}
  foreach(array_slice(array_unique(array_map(fn($x)=>strtolower((string)$x),(array)json_decode((string)($_POST['ment']??'[]'),true))),0,5) as $un){
   $m=q('SELECT id FROM users WHERE username=?',[$un])->fetch();
@@ -324,8 +377,8 @@ case 's_post':
 case 's_tray':
  if(mt_rand(1,12)===1){
   foreach(q('SELECT id,file,music FROM stories WHERE exp<UNIX_TIMESTAMP()-600 LIMIT 50')->fetchAll() as $o){
-   if($o['file'])@unlink(__DIR__.'/uploads/stories/'.$o['file']);
-   if(strpos((string)$o['music'],'u:')===0)@unlink(__DIR__.'/uploads/stories/'.substr($o['music'],2));
+   if($o['file'])mv_story_unlink($o['file']);
+   if(strpos((string)$o['music'],'u:')===0)mv_story_unlink(substr($o['music'],2));
    q('DELETE FROM stories WHERE id=?',[$o['id']]);try{q('DELETE FROM story_layout WHERE story_id=?',[$o['id']]);}catch(Throwable $e){}q('DELETE FROM story_mentions WHERE story_id=?',[$o['id']]);}
   q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
  $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE s.exp>UNIX_TIMESTAMP() AND (s.user_id=:b OR s.user_id IN(SELECT followee_id FROM follows WHERE follower_id=:c AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=:d)) AND s.user_id NOT IN(SELECT blocked FROM blocks WHERE blocker=:e) AND s.user_id NOT IN(SELECT blocker FROM blocks WHERE blocked=:f) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid,'e'=>$uid,'f'=>$uid])->fetchAll();
@@ -336,7 +389,7 @@ case 's_tray':
  foreach($rows as &$r){
   $r['id']=(int)$r['id'];$r['unseen']=(int)$r['unseen'];$r['n']=(int)$r['n'];$r['latest']=(int)$r['latest'];
   $age=$now-$r['latest'];$r['score']=($aff[$r['id']]??0)+($age<3600?60:($age<21600?25:($age<43200?8:0)));
-  $l=q('SELECT kind lk,file lf,text lt,bg lb FROM stories WHERE user_id=? AND exp>UNIX_TIMESTAMP() ORDER BY created DESC LIMIT 1',[$r['id']])->fetch();
+  $l=q('SELECT s.kind lk,s.file lf,s.text lt,s.bg lb FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' ORDER BY s.created DESC LIMIT 1',[$r['id']])->fetch();
   if($l)$r+=$l;}unset($r);
  usort($rows,function($x,$y)use($uid){
   $a=($x['id']===$uid?0:1)<=>($y['id']===$uid?0:1);if($a)return $a;
@@ -348,7 +401,7 @@ case 's_user':
  $u=q('SELECT id,username,name,avatar FROM users WHERE username=?',[strtolower($_GET['u']??'')])->fetch();
  if(!$u||is_blocked($uid,(int)$u['id']))err('User not found',404);
  $tid=(int)$u['id'];
- $rows=q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.music,s.mt,s.created,s.exp,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.user_id=? AND s.exp>UNIX_TIMESTAMP() AND (s.user_id=? OR EXISTS(SELECT 1 FROM follows WHERE follower_id=? AND followee_id=s.user_id AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=?)) ORDER BY s.created',[$uid,$uid,$tid,$uid,$uid,$uid])->fetchAll();
+ $rows=q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.music,s.mt,s.created,s.exp,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' ORDER BY s.created',[$uid,$uid,$tid])->fetchAll();
  foreach($rows as &$r){
   $r['id']=(int)$r['id'];$r['seen']=(int)$r['seen'];$r['liked']=(int)$r['liked'];
   try{$lay=lz(STORY_LAYOUT,fn()=>q('SELECT layout FROM story_layout WHERE story_id=?',[$r['id']])->fetchColumn());if($lay)$r['layout']=story_layout_clean(json_decode($lay,true));}catch(Throwable $e){}
@@ -356,20 +409,25 @@ case 's_user':
   if($tid===$uid){$r['views']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=?',[$r['id']])->fetchColumn();$r['likes']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=? AND liked=1',[$r['id']])->fetchColumn();}}unset($r);
  out(['user'=>$u,'stories'=>$rows]);
 case 's_view':
- $sid=(int)($in['id']??0);$s=q('SELECT user_id FROM stories WHERE id=? AND exp>UNIX_TIMESTAMP()',[$sid])->fetch();
+ if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$sid])->fetch();if(!$s)err('Not found',404);
  if($s&&(int)$s['user_id']!==$uid)q('INSERT IGNORE INTO story_views(story_id,user_id,owner,t) VALUES(?,?,?,UNIX_TIMESTAMP())',[$sid,$uid,(int)$s['user_id']]);
  out(['ok'=>1]);
 case 's_like':
- $sid=(int)($in['id']??0);$s=q('SELECT user_id FROM stories WHERE id=? AND exp>UNIX_TIMESTAMP()',[$sid])->fetch();if(!$s)err('This story has expired',404);
- q('INSERT INTO story_views(story_id,user_id,owner,t,liked) VALUES(?,?,?,UNIX_TIMESTAMP(),1) ON DUPLICATE KEY UPDATE liked=1-liked',[$sid,$uid,(int)$s['user_id']]);
- out(['liked'=>(int)q('SELECT liked FROM story_views WHERE story_id=? AND user_id=?',[$sid,$uid])->fetchColumn()]);
+ if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$desired=array_key_exists('on',$in)?(bool)$in['on']:null;
+ $liked=mv_db_transaction(function()use($uid,$sid,$desired){
+  $s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid).' FOR UPDATE',[$sid])->fetch();
+  if(!$s)err('Not found',404);
+  $old=(int)q('SELECT liked FROM story_views WHERE story_id=? AND user_id=? FOR UPDATE',[$sid,$uid])->fetchColumn();
+  $on=(int)($desired??(!$old));
+  q('INSERT INTO story_views(story_id,user_id,owner,t,liked) VALUES(?,?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE liked=VALUES(liked)',[$sid,$uid,(int)$s['user_id'],$on]);return $on;
+ });out(['liked'=>$liked]);
 case 's_viewers':
  $sid=(int)($_GET['id']??0);
  if(!q('SELECT 1 FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch())err('Not found',404);
  out(q('SELECT x.id,x.username,x.name,x.avatar,v.t,v.liked FROM story_views v JOIN users x ON x.id=v.user_id WHERE v.story_id=? ORDER BY v.liked DESC,v.t DESC LIMIT 200',[$sid])->fetchAll());
 case 's_del':
- $sid=(int)($in['id']??0);$s=q('SELECT file,music FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch();
- if($s){if($s['file'])@unlink(__DIR__.'/uploads/stories/'.$s['file']);if(strpos((string)$s['music'],'u:')===0)@unlink(__DIR__.'/uploads/stories/'.substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(Throwable $e){}}
+ if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT file,music FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch();
+ if($s){if($s['file'])mv_story_unlink($s['file']);if(strpos((string)$s['music'],'u:')===0)mv_story_unlink(substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(Throwable $e){}}
  out(['ok'=>1]);
 case 'g_elig':
  rl('ge:'.$uid,60,60);
@@ -380,12 +438,12 @@ case 'g_elig':
  foreach($rows as &$r1){$r1['id']=(int)$r1['id'];$r1['ok']=(int)$r1['ok'];$r1['member']=$gid?(int)(bool)q('SELECT 1 FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$r1['id']])->fetch():0;$r1['pending']=$gid?(int)(bool)q('SELECT 1 FROM ginvites WHERE group_id=? AND user_id=?',[$gid,$r1['id']])->fetch():0;}unset($r1);
  out($rows);
 case 'g_create':
+ if(!$post)err('POST required',405);
  rl('gc:'.$uid,10,3600);
  $name=mb_substr(trim((string)($_POST['name']??'')),0,40);if($name==='')err('Give your group a name');
  $img=null;$f=$_FILES['img']??null;
  if($f&&!$f['error']){
-  if($f['size']>6000000)err('Photo must be under 6 MB');
-  $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+  $im=mv_decode_image($f,6000000);
   $w0=imagesx($im);$h0=imagesy($im);$s0=min($w0,$h0);$o=imagecreatetruecolor(320,320);
   imagecopyresampled($o,$im,0,0,($w0-$s0)>>1,($h0-$s0)>>1,320,320,$s0,$s0);
   $img='g'.bin2hex(random_bytes(8)).'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$img,85);}
@@ -418,10 +476,12 @@ case 'g_sync':
  if(empty($_GET['bg'])){$mx=(int)q('SELECT COALESCE(MAX(id),0) FROM gmsgs WHERE group_id=?',[$gid])->fetchColumn();q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$mx,$gid,$uid]);}
  out(['msgs'=>$rows,'reads'=>q('SELECT user_id id,last_read,read_t FROM gmembers WHERE group_id=?',[$gid])->fetchAll(),'del'=>q('SELECT id FROM gmsgs WHERE group_id=? AND deleted=1 AND id>=?',[$gid,$lo])->fetchAll(PDO::FETCH_COLUMN),'gcall'=>gactive($gid),'unread'=>unread()]);
 case 'g_send':
+ if(!$post)err('POST required',405);
  rl('gs:'.$uid,40,10);
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $b=trim((string)($in['body']??''));if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
- if(strpos($b,'[[voice:')===0)err('Use the voice recorder to send voice notes');
+ if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
+ mv_media_reference_guard($b);
  if(strpos($b,'[[gif:')===0){if(!preg_match('/^\\[\\[gif:(local|giphy):([A-Za-z0-9_-]{1,64})\\]\\]$/D',$b,$gm))err('Invalid GIF');if($gm[1]==='local'&&!is_file(__DIR__.'/gifs/'.$gm[2].'.gif'))err('GIF not available');if($gm[1]==='giphy'&&!defined('GIPHY_PUBLIC_KEY'))err('Online GIFs are not configured');}
  $rt=(int)($in['reply_to']??0);if($rt&&!q('SELECT 1 FROM gmsgs WHERE id=? AND group_id=?',[$rt,$gid])->fetch())$rt=0;
  q('INSERT INTO gmsgs(group_id,sender_id,body,reply_to,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$b,$rt?:null]);
@@ -429,17 +489,19 @@ case 'g_send':
  q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$id,$gid,$uid]);
  finish(['id'=>$id]);set_time_limit(25);gpush($gid,$uid);exit;
 case 'g_upload':
+ if(!$post)err('POST required',405);
  rl('gu:'.$uid,20,60);
  $gid=gid_of((string)($_POST['gk']??''));if(!$gid)err('Group not found',404);
  $f=$_FILES['photo']??null;
- if(!$f||$f['error']||$f['size']>8000000)err('Photo too large (max 8 MB)');
- $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+ $im=mv_decode_image($f,8000000);
  $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1280/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
  $o=imagecreatetruecolor($nw,$nh);imagefill($o,0,0,imagecolorallocate($o,255,255,255));imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
  @mkdir(__DIR__.'/uploads/chat',0755,true);
- $n=bin2hex(random_bytes(10)).'.jpg';imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82);
+ $n=bin2hex(random_bytes(10)).'.jpg';if(!imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82))err('Could not save photo',500);
  $body="[[img:$n:{$nw}x{$nh}]]";
- q('INSERT INTO gmsgs(group_id,sender_id,body,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$body]);$id=(int)$db->lastInsertId();
+ $stored=false;register_shutdown_function(function()use($n,&$stored){if(!$stored)@unlink(__DIR__.'/uploads/chat/'.$n);});
+ $db->beginTransaction();try{if(!q('SELECT 1 FROM gmembers WHERE group_id=? AND user_id=? FOR UPDATE',[$gid,$uid])->fetchColumn()){$db->rollBack();err('Group not found',404);}
+ q('INSERT INTO gmsgs(group_id,sender_id,body,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$body]);$id=(int)$db->lastInsertId();$db->commit();$stored=true;}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
  q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$id,$gid,$uid]);
  finish(['id'=>$id,'body'=>$body]);set_time_limit(25);gpush($gid,$uid);exit;
 case 'g_unsend':
@@ -481,15 +543,16 @@ case 'g_join':
  out(['gk'=>$g['gk']]);
 case 'g_leave':
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
- gsys($gid,'left');q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$uid]);
+ gsys($gid,'left');q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$uid]);q('UPDATE gcall_p p JOIN gcalls c ON c.id=p.call_id SET p.left_t=UNIX_TIMESTAMP() WHERE c.group_id=? AND p.user_id=? AND p.left_t=0',[$gid,$uid]);
  if(!q('SELECT 1 FROM gmembers WHERE group_id=? AND role=1',[$gid])->fetch())q('UPDATE gmembers SET role=1 WHERE group_id=? ORDER BY joined LIMIT 1',[$gid]);
  if(!q('SELECT 1 FROM gmembers WHERE group_id=?',[$gid])->fetch()){q('DELETE FROM gmsgs WHERE group_id=?',[$gid]);q('DELETE FROM ginvites WHERE group_id=?',[$gid]);q('DELETE FROM cgroups WHERE id=?',[$gid]);}
  out(['ok'=>1]);
 case 'g_edit':
+ if(!$post)err('POST required',405);
  $gid=gid_of((string)($_POST['gk']??''));if(!$gid)err('Group not found',404);if(!gadmin($gid))err('Only admins can change this',403);
  $name=mb_substr(trim((string)($_POST['name']??'')),0,40);if($name!==''){q('UPDATE cgroups SET name=? WHERE id=?',[$name,$gid]);gsys($gid,'renamed the group to "'.$name.'"');}
  $f=$_FILES['img']??null;
- if($f&&!$f['error']&&$f['size']<=6000000){$im=@imagecreatefromstring(file_get_contents($f['tmp_name']));
+ if($f&&($f['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE){$im=mv_decode_image($f,6000000);
   if($im){$w0=imagesx($im);$h0=imagesy($im);$s0=min($w0,$h0);$o=imagecreatetruecolor(320,320);imagecopyresampled($o,$im,0,0,($w0-$s0)>>1,($h0-$s0)>>1,320,320,$s0,$s0);$img='g'.bin2hex(random_bytes(8)).'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$img,85);q('UPDATE cgroups SET img=? WHERE id=?',[$img,$gid]);}}
  out(['ok'=>1]);
 case 'g_role':
@@ -498,14 +561,14 @@ case 'g_role':
 case 'g_kick':
  $gid=gid_of((string)($in['gk']??''));if(!$gid||!gadmin($gid))err('Only admins can do this',403);
  $t=(int)($in['id']??0);if($t===$uid||$t===(int)q('SELECT owner FROM cgroups WHERE id=?',[$gid])->fetchColumn())err("You can't remove this member",403);
- q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$t]);gsys($gid,'removed '.q('SELECT name FROM users WHERE id=?',[$t])->fetchColumn());out(['ok'=>1]);
+ q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$t]);q('UPDATE gcall_p p JOIN gcalls c ON c.id=p.call_id SET p.left_t=UNIX_TIMESTAMP() WHERE c.group_id=? AND p.user_id=? AND p.left_t=0',[$gid,$t]);gsys($gid,'removed '.q('SELECT name FROM users WHERE id=?',[$t])->fetchColumn());out(['ok'=>1]);
 case 'gc_start':
  rl('gcs:'.$uid,20,600);gc_sweep();
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $c=q('SELECT * FROM gcalls WHERE group_id=? AND active=1',[$gid])->fetch();$new=!$c;
  if($new){q('INSERT INTO gcalls(group_id,started_by,video,t0) VALUES(?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,!empty($in['video'])?1:0]);$cid=(int)$db->lastInsertId();$vid=!empty($in['video'])?1:0;}
  else{$cid=(int)$c['id'];$vid=(int)$c['video'];}
- $live=q('SELECT user_id FROM gcall_p WHERE call_id=? AND left_t=0 AND hb>UNIX_TIMESTAMP()-20',[$cid])->fetchAll(PDO::FETCH_COLUMN);
+ $live=q('SELECT p.user_id FROM gcall_p p JOIN gcalls c ON c.id=p.call_id JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=p.user_id WHERE p.call_id=? AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20',[$cid])->fetchAll(PDO::FETCH_COLUMN);
  if(count($live)>=($vid?4:8)&&!in_array((string)$uid,array_map('strval',$live),true))err('This call is full');
  q('INSERT INTO gcall_p(call_id,user_id,joined,hb) VALUES(?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE left_t=0,hb=UNIX_TIMESTAMP(),joined=UNIX_TIMESTAMP()',[$cid,$uid]);
  $peers=array_values(array_map('intval',array_diff(array_map('intval',$live),[$uid])));
@@ -513,13 +576,13 @@ case 'gc_start':
  out(['id'=>$cid,'video'=>$vid,'peers'=>$peers]);
 case 'gc_poll':
  $cid=(int)($_GET['id']??0);$c=q('SELECT * FROM gcalls WHERE id=?',[$cid])->fetch();
- if(!$c||!q('SELECT 1 FROM gmembers WHERE group_id=? AND user_id=?',[$c['group_id'],$uid])->fetch())out(['ended'=>1]);
+ if(!$c||!$c['active']||!q('SELECT 1 FROM gmembers m JOIN gcall_p p ON p.user_id=m.user_id AND p.call_id=? AND p.left_t=0 WHERE m.group_id=? AND m.user_id=?',[$cid,$c['group_id'],$uid])->fetch())out(['ended'=>1]);
  q('UPDATE gcall_p SET hb=UNIX_TIMESTAMP() WHERE call_id=? AND user_id=? AND left_t=0',[$cid,$uid]);
- out(['ended'=>(int)!$c['active'],'peers'=>q('SELECT u.id,u.username,u.name,u.avatar FROM gcall_p p JOIN users u ON u.id=p.user_id WHERE p.call_id=? AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20 AND p.user_id<>?',[$cid,$uid])->fetchAll(),'sigs'=>q('SELECT id,from_u,kind,data FROM gsig WHERE call_id=? AND to_u=? AND id>? ORDER BY id LIMIT 60',[$cid,$uid,(int)($_GET['since']??0)])->fetchAll()]);
+ out(['ended'=>(int)!$c['active'],'peers'=>q('SELECT u.id,u.username,u.name,u.avatar FROM gcall_p p JOIN gcalls c ON c.id=p.call_id JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=p.user_id JOIN users u ON u.id=p.user_id WHERE p.call_id=? AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20 AND p.user_id<>?',[$cid,$uid])->fetchAll(),'sigs'=>q('SELECT s.id,s.from_u,s.kind,s.data FROM gsig s JOIN gcalls c ON c.id=s.call_id JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=s.from_u WHERE s.call_id=? AND s.to_u=? AND s.id>? ORDER BY s.id LIMIT 60',[$cid,$uid,(int)($_GET['since']??0)])->fetchAll()]);
 case 'gc_sig':
  $cid=(int)($in['id']??0);$to=(int)($in['to']??0);$k=(string)($in['kind']??'');$d=(string)($in['data']??'');
  if(!in_array($k,['offer','answer','ice'],true)||strlen($d)>30000)err('Bad signal');
- if((int)q('SELECT COUNT(*) FROM gcall_p WHERE call_id=? AND user_id IN(?,?) AND left_t=0',[$cid,$uid,$to])->fetchColumn()!==2)err('Not in this call');
+ if((int)q('SELECT COUNT(*) FROM gcall_p p JOIN gcalls c ON c.id=p.call_id AND c.active=1 JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=p.user_id WHERE p.call_id=? AND p.user_id IN(?,?) AND p.left_t=0',[$cid,$uid,$to])->fetchColumn()!==2)err('Not in this call');
  q('INSERT INTO gsig(call_id,from_u,to_u,kind,data) VALUES(?,?,?,?,?)',[$cid,$uid,$to,$k,$d]);out(['ok'=>1]);
 case 'gc_leave':
  $cid=(int)($in['id']??0);q('UPDATE gcall_p SET left_t=UNIX_TIMESTAMP() WHERE call_id=? AND user_id=?',[$cid,$uid]);gc_sweep();
@@ -559,9 +622,11 @@ case 'messages': // chat is addressed by a random token, never by a user number
  if($bf)out(['msgs'=>$r,'more'=>$more]);
  out(['peer'=>$p,'msgs'=>$r,'more'=>$more,'seen'=>seen($w),'seen_t'=>seen_t($w),'now'=>time(),'can'=>msg_gate($w),'unread'=>unread()]);
 case 'send':
+ if(!$post)err('POST required',405);
  rl('s:'.$uid,40,10);
  $w=(int)($in['to']??0);$b=trim((string)($in['body']??''));
- if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
+ if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');mv_media_reference_guard($b);
+ if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
  if(!may_send($w,$why))err($why,403);
  q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$b,rtv($w,$in['reply_to']??0)]);
@@ -600,19 +665,20 @@ case 'push_unsub':
 case 'push_test':out(['result'=>push_to($uid)]);
 case 'notif':
  try{q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]);}catch(Throwable $e){}
- $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
+ $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
  if($cl&&chat_locked($uid,(int)$cl['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'Incoming call','private'=>1,'h'=>'#/home']);
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
  $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages z WHERE z.receiver_id=? AND z.read_at IS NULL AND z.hid_r=0 AND z.deleted=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs ap WHERE ap.user_id=z.receiver_id AND ap.peer_id=z.sender_id AND ap.archived=1)) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
 
  if($r)$r['h']='#/dm/'.$r['username'];
+ if($r&&strpos($r['body'],'[[post:')===0)$r['body']='Shared post';
  if($r&&strpos($r['body'],'[[gif:')===0)$r['body']='GIF';
  if($r&&strpos($r['body'],'[[voice:')===0)$r['body']='🎙 Voice message';
  if($r)$r['body']=preg_match('/^\[\[img:/',$r['body'])?'📷 Photo':(preg_match('/^\[\[fx:/',$r['body'])?'✨ Sent you a surprise':mb_substr($r['body'],0,120));
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
   if($gm)out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}
- {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1)) ORDER BY n.created DESC LIMIT 1',[$uid])->fetch();
-  if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
+ {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))'.legacy_notif_where($uid).p_notif_where($uid).' ORDER BY n.created DESC LIMIT 1',[$uid])->fetch();
+  if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(in_array($n['type'],['plike','pcomment','preply','pmention','pcmention','pquote','pcollab'],true))out(['n'=>1,'name'=>'Mayuric','body'=>'New post activity','h'=>'#/p/'.$n['data'],'tag'=>'post-'.$n['data']]);if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
    out(['n'=>1,'id'=>0,'h'=>'#/alerts','name'=>$n['name']?:'Mayuric','body'=>$tx]);}}
  if($r&&chat_locked($uid,(int)$r['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);if($r)$r['tag']='chat-'.$r['id'];out($r?:['n'=>0]);
 case 'away':q('UPDATE users SET last_seen=NOW()-INTERVAL 2 MINUTE WHERE id=?',[$uid]);out(['ok'=>1]);
@@ -620,43 +686,40 @@ case 'voice_upload':
  if(!$post)err('POST required',405);rl('voice:'.$uid,12,60);
  $w=(int)($_POST['to']??0);$f=$_FILES['voice']??null;$sec=max(1,min(120,(int)($_POST['duration']??1)));
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
- if(!$f||$f['error']||$f['size']<1||$f['size']>6000000||!is_uploaded_file($f['tmp_name']))err('Voice note must be under 6 MB');
- $fi=new finfo(FILEINFO_MIME_TYPE);$mt=$fi->file($f['tmp_name']);$formats=['audio/webm'=>'webm','video/webm'=>'webm','audio/mp4'=>'m4a','video/mp4'=>'m4a','audio/x-m4a'=>'m4a','audio/ogg'=>'ogg','application/ogg'=>'ogg'];
+ $mt=mv_upload_check($f,6000000);$formats=['audio/webm'=>'webm','video/webm'=>'webm','audio/mp4'=>'m4a','video/mp4'=>'m4a','audio/x-m4a'=>'m4a','audio/ogg'=>'ogg','application/ogg'=>'ogg'];
  if(!isset($formats[$mt]))err('Unsupported recording format');
  if(!may_send($w,$why))err($why,403);
- $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';if(!is_dir($dir)&&!@mkdir($dir,0700,true))err('Voice storage is not configured',503);
+ $dir=mv_voice_dir(true);
  $n=bin2hex(random_bytes(16)).'.'.$formats[$mt];if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$n))err('Could not save recording',500);
  $body="[[voice:$n:$sec]]";try{q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(?,?,?)',[$uid,$w,$body]);$id=(int)$db->lastInsertId();}catch(Throwable $e){@unlink($dir.'/'.$n);throw $e;}
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
  finish(['id'=>$id,'body'=>$body]);set_time_limit(20);try{chat_push($w,$uid);}catch(Throwable $e){}exit;
 case 'voice_get':
- $n=(string)($_GET['f']??'');if(!preg_match('/^[a-f0-9]{32}\\.(webm|m4a|ogg)$/D',$n))err('Not found',404);
+ if($post)err('GET required',405);rl('chatmedia:'.$uid,360,60);$n=is_string($_GET['f']??null)?$_GET['f']:'';if(!preg_match('/^[a-f0-9]{32}\\.(webm|m4a|ogg)$/D',$n))err('Not found',404);
  if(!chat_media_access('[[voice:'.$n.':%'))err('Not found',404);
- $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';$path=$dir.'/'.$n;if(!is_file($path))err('Not found',404);
- $size=filesize($path);$start=0;$end=$size-1;$range=$_SERVER['HTTP_RANGE']??'';
- header('Content-Type: '.['webm'=>'audio/webm','m4a'=>'audio/mp4','ogg'=>'audio/ogg'][pathinfo($n,PATHINFO_EXTENSION)]);header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');
- if($range){if(!preg_match('/^bytes=(\\d*)-(\\d*)$/D',$range,$m)||($m[1]===''&&$m[2]==='')){header("Content-Range: bytes */$size");http_response_code(416);exit;}if($m[1]==='')$start=max(0,$size-(int)$m[2]);else{$start=(int)$m[1];if($m[2]!=='')$end=min($end,(int)$m[2]);}if($start>$end||$start>=$size){header("Content-Range: bytes */$size");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$size");}
- header('Content-Length: '.($end-$start+1));$fh=fopen($path,'rb');fseek($fh,$start);$left=$end-$start+1;while($left>0&&!feof($fh)){ $b=fread($fh,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($fh);exit;
+ $dir=mv_voice_dir();$path=$dir.'/'.$n;
+ mv_stream_media($path,['webm'=>'audio/webm','m4a'=>'audio/mp4','ogg'=>'audio/ogg'][pathinfo($n,PATHINFO_EXTENSION)]);
 case 'upload':
+ if(!$post)err('POST required',405);
  rl('u:'.$uid,20,60);
  $w=(int)($_POST['to']??0);$f=$_FILES['photo']??null;
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
- if(!$f||$f['error']||$f['size']>8000000)err('Photo too large (max 8 MB)');
- $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+ $im=mv_decode_image($f,8000000);
  $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1280/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
  $o=imagecreatetruecolor($nw,$nh);imagefill($o,0,0,imagecolorallocate($o,255,255,255));imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
  @mkdir(__DIR__.'/uploads/chat',0755,true);
- $n=bin2hex(random_bytes(10)).'.jpg';imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82);
+ $n=bin2hex(random_bytes(10)).'.jpg';if(!imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82))err('Could not save photo',500);
  $body="[[img:$n:{$nw}x{$nh}]]";
+ $stored=false;register_shutdown_function(function()use($n,&$stored){if(!$stored)@unlink(__DIR__.'/uploads/chat/'.$n);});
  if(!may_send($w,$why))err($why,403);
- q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$body,rtv($w,$_POST['reply_to']??0)]);
+ q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$body,rtv($w,$_POST['reply_to']??0)]);$stored=true;
  $id=(int)$db->lastInsertId();
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
  done($w,['id'=>$id,'body'=>$body]);
-case 'img': // photos are private: only the two people in the chat can open them
- $n=basename($_GET['f']??'');
- if(!preg_match('/^[a-f0-9]{20}\.jpg$/',$n)||!(chat_media_access("[[img:$n%")||q('SELECT 1 FROM gmsgs x JOIN gmembers m ON m.group_id=x.group_id AND m.user_id=? WHERE x.body LIKE ? AND x.deleted=0 LIMIT 1',[$uid,"[[img:$n%"])->fetch())||!is_file(__DIR__.'/uploads/chat/'.$n))err('Not found',404);
- header('Content-Type: image/jpeg');header('Cache-Control: private, no-store');readfile(__DIR__.'/uploads/chat/'.$n);exit;
+case 'img':
+ if($post)err('GET required',405);rl('chatmedia:'.$uid,360,60);$n=$_GET['f']??null;
+ if(!is_string($n)||!preg_match('/^[a-f0-9]{20}\.jpg$/D',$n)||!(chat_media_access('[[img:'.$n.':%','[[img:'.$n.']]')||mv_group_media_allowed($n,$uid)))err('Not found',404);
+ mv_stream_media(__DIR__.'/uploads/chat/'.$n,'image/jpeg');
 case 'react':
  $mid=(int)($in['id']??0);chat_message_access($mid);$e=(string)($in['emoji']??'');
  if(!in_array($e,EMOJI,true))err('Bad reaction');
@@ -670,8 +733,13 @@ case 'hide':
  $mid=(int)($in['id']??0);chat_message_access($mid);
  q('UPDATE messages SET hid_s=1 WHERE id=? AND sender_id=?',[$mid,$uid]);q('UPDATE messages SET hid_r=1 WHERE id=? AND receiver_id=?',[$mid,$uid]);out(['ok'=>1]);
 case 'forward':
- chat_message_access((int)($in['id']??0));$m=q('SELECT body FROM messages WHERE id=? AND deleted=0 AND (sender_id=? OR receiver_id=?)',[(int)($in['id']??0),$uid,$uid])->fetch();
+ if(!$post)err('POST required',405);
+ chat_message_access((int)($in['id']??0));$m=q('SELECT body FROM messages WHERE id=? AND deleted=0 AND (sender_id=? OR receiver_id=?) AND NOT(sender_id=? AND hid_s=1) AND NOT(receiver_id=? AND hid_r=1)',[(int)($in['id']??0),$uid,$uid,$uid,$uid])->fetch();
  if(!$m)err('Message not found');
+ if(strpos($m['body'],'[[img:')===0&&!preg_match('/^\[\[img:([a-f0-9]{20}\.jpg)(?::\d+x\d+)?\]\]$/D',$m['body']))err('Invalid media reference',404);
+ if(strpos($m['body'],'[[voice:')===0&&!preg_match('/^\[\[voice:([a-f0-9]{32}\.(?:webm|m4a|ogg)):\d{1,3}\]\]$/D',$m['body']))err('Invalid media reference',404);
+ if(strpos($m['body'],'[[img:')===0&&preg_match('/^\[\[img:([a-f0-9]{20}\.jpg)/',$m['body'],$mm)&&!chat_media_access('[[img:'.$mm[1].':%','[[img:'.$mm[1].']]'))err('Not found',404);
+ if(strpos($m['body'],'[[voice:')===0&&preg_match('/^\[\[voice:([a-f0-9]{32}\.(?:webm|m4a|ogg)):/',$m['body'],$mm)&&!chat_media_access('[[voice:'.$mm[1].':%'))err('Not found',404);
  $go=[];
  foreach(array_slice(array_unique(array_map('intval',(array)($in['to']??[]))),0,5) as $w){
   if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch()||!may_send($w,$why))continue;
@@ -691,17 +759,17 @@ case 'call_start':
  q('INSERT INTO calls(caller,callee,offer,t0,hb) VALUES(?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$uid,$w,(string)($in['offer']??'')]);
  done($w,['id'=>(int)$db->lastInsertId()]);
 case 'call_answer':
- $c=q('SELECT caller FROM calls WHERE id=? AND callee=?',[(int)($in['id']??0),$uid])->fetchColumn();if($c)chat_require((int)$c);
+ $c=q('SELECT caller FROM calls WHERE id=? AND callee=?',[(int)($in['id']??0),$uid])->fetchColumn();if($c&&!live_call_allowed((int)$c))err('Call unavailable',403);
  if(!q('UPDATE calls SET state="live",answer=?,t2=UNIX_TIMESTAMP(),hb=UNIX_TIMESTAMP() WHERE id=? AND callee=? AND state="ring"',[(string)($in['answer']??''),(int)($in['id']??0),$uid])->rowCount())err('Call is no longer available');
  out(['ok'=>1]);
 case 'call_ice':
- $c=q('SELECT id FROM calls WHERE id=? AND state IN("ring","live") AND (caller=? OR callee=?)',[(int)($in['id']??0),$uid,$uid])->fetch();$cd=(string)($in['cand']??'');
+ $c=q('SELECT id,caller,callee FROM calls WHERE id=? AND state IN("ring","live") AND (caller=? OR callee=?)',[(int)($in['id']??0),$uid,$uid])->fetch();if($c&&!live_call_allowed($c['caller']==$uid?$c['callee']:$c['caller']))err('Call unavailable',403);$cd=(string)($in['cand']??'');
  if($c&&strlen($cd)<2000)q('INSERT INTO call_ice(call_id,from_u,cand) VALUES(?,?,?)',[$c['id'],$uid,$cd]);
  out(['ok'=>1]);
 case 'call_poll':
  $id=(int)($_GET['id']??0);
  $c=q('SELECT * FROM calls WHERE id=? AND (caller=? OR callee=?)',[$id,$uid,$uid])->fetch();
- if(!$c)out(['state'=>'ended','cand'=>[]]);chat_require((int)($c['caller']==$uid?$c['callee']:$c['caller']));
+ if(!$c)out(['state'=>'ended','cand'=>[]]);if(!live_call_allowed($c['caller']==$uid?$c['callee']:$c['caller']))out(['state'=>'ended','cand'=>[]]);
  if(mt_rand(1,6)===1)call_sweep();
  q('UPDATE calls SET hb=UNIX_TIMESTAMP() WHERE id=? AND state IN("ring","live")',[$id]);
  $c=q('SELECT * FROM calls WHERE id=?',[$id])->fetch();$mc=$c['caller']==$uid;
@@ -718,19 +786,18 @@ case 'profile_save':
  if($nm===''||mb_strlen($nm)>40||mb_strlen($bio)>150)err('Name: 1-40 characters. Bio: up to 150 characters');
  q('UPDATE users SET name=?,bio=? WHERE id=?',[$nm,$bio,$uid]);out(['ok'=>1]);
 case 'avatar':
+ if(!$post)err('POST required',405);
  $f=$_FILES['avatar']??null;
- if(!$f||$f['error']||$f['size']>3000000)err('Photo must be under 3 MB');
- $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));
- if(!$im)err('That file is not a valid image');
+ $im=mv_decode_image($f,3000000);
  $w=imagesx($im);$h=imagesy($im);$s=min($w,$h);$o=imagecreatetruecolor(256,256);
  imagecopyresampled($o,$im,0,0,($w-$s)>>1,($h-$s)>>1,256,256,$s,$s);
  $n='u'.$uid.'_'.time().'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$n,85);
  q('UPDATE users SET avatar=? WHERE id=?',[$n,$uid]);out(['avatar'=>$n]);
 case 'password':
- if(!password_verify((string)($in['old']??''),q('SELECT pass FROM users WHERE id=?',[$uid])->fetchColumn()))err('Current password is wrong');
- if(strlen((string)($in['new']??''))<8)err('New password must be at least 8 characters');
- q('UPDATE users SET pass=? WHERE id=?',[password_hash($in['new'],PASSWORD_DEFAULT),$uid]);
- try{q('DELETE FROM tokens WHERE user_id=?',[$uid]);}catch(Throwable $e){}
- remember($uid);out(['ok'=>1]);
+ rl('password:'.$uid,5,600);
+ $token=mv_auth_change_password($uid,$in['old']??null,$in['new']??null,$_SESSION['device_hash']??null);
+ mv_auth_bind($uid,$token);mv_auth_cookie('mv_chat_grant','',1,true);
+ try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$uid]);}catch(Throwable $e){}
+ out(['ok'=>1]);
 default:err('Unknown action',404);
 }

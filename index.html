@@ -272,7 +272,7 @@ body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] n
 .lock-panel{inset:auto 0 auto 0;top:var(--top,0);height:var(--vh,100dvh);align-items:flex-end}.lock-panel .sp{max-height:100%;overflow-y:auto;overscroll-behavior:contain}.lock-panel [hidden]{display:none!important}.lock-title{font-size:21px;font-weight:800;padding:5px 8px}.lock-hint{font-size:13px;color:var(--mut);text-align:center;padding:8px 10px}.lock-choice{display:flex;align-items:center;gap:14px;text-align:left;border:1px solid var(--bd);background:var(--bg);padding:15px;border-radius:16px;width:100%;margin:8px 0}.lock-choice svg{width:27px;height:27px;color:var(--ac)}.lock-choice small{display:block;color:var(--mut);margin-top:4px}.lock-choice:disabled{opacity:.45}.lock-dots{display:flex;align-items:center;justify-content:center;gap:9px;min-height:34px;padding:8px}.lock-dots i{width:11px;height:11px;border-radius:50%;border:1px solid var(--mut)}.lock-dots i.on{background:var(--ac);border-color:var(--ac)}.lock-keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:8px auto;width:min(100%,320px)}.lock-keypad button{border:0;border-radius:15px;background:var(--bg);font-size:21px;height:44px;touch-action:manipulation}.lock-keypad button:active{background:var(--ac);color:white}.lock-grid{width:min(65vw,218px);aspect-ratio:1;display:block;position:relative;touch-action:none;user-select:none;-webkit-touch-callout:none}.lock-grid svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.lock-grid .pattern-dot{position:absolute;transform:translate(-50%,-50%);width:49px;height:49px;background:none;border:0;display:grid;place-items:center;touch-action:none}.lock-grid .pattern-dot::after{width:17px;height:17px}.lock-grid .pattern-dot.on::after{box-shadow:0 0 0 7px #8374ff44}.lock-grid .pattern-dot:focus-visible{outline:2px solid var(--ac)}
 .rp button{width:36px;height:36px;display:grid;place-items:center;flex:none;border:0;border-radius:50%;background:none;color:var(--mut);touch-action:manipulation}.rp button svg{width:19px;height:19px}.am{bottom:var(--attach-bottom,74px);transform-origin:bottom left}.am.on{animation:attach-in .19s cubic-bezier(.2,.8,.2,1)}@keyframes attach-in{from{opacity:0;transform:translateY(9px) scale(.98)}to{opacity:1;transform:none}}
 .gif-dock{will-change:height}.gif-dock.slide-in{transition:height .25s cubic-bezier(.2,.75,.2,1)}.gif-dock.returning{pointer-events:none}.gif-dock.returning>*{animation:gif-drop .19s ease both}@keyframes gif-drop{to{opacity:0;transform:translateY(12px)}}.gif-dock .gif-head,.gif-dock .gif-scroll,.gif-dock #gifcats,.gif-dock #gifcredit{animation:gif-rise .24s cubic-bezier(.2,.8,.2,1) both}@keyframes gif-rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}@media(prefers-reduced-motion:reduce){.gif-dock.slide-in{transition:none}.gif-dock *{animation:none!important}}
-</style></head><body><div id="app"></div><div id="toast"></div>
+</style><link rel="stylesheet" href="posts.css?v=18"><script src="posts.js?v=30" defer></script></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ic=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
@@ -302,7 +302,7 @@ async function chkPush(){
 const L={fol:'Squad',ing:'Faves',add:'Join squad',on:'In squad'};
 const GIFR=/^\[\[gif:(local|giphy):([A-Za-z0-9_-]{1,64})\]\]$/;
 const VO=/^\[\[voice:([a-f0-9]{32}\.(?:webm|m4a|ogg)):(\d{1,3})\]\]$/;
-const IM=/^\[\[img:([a-f0-9]{20}\.jpg)(?::(\d+)x(\d+))?\]\]$/,pv=b=>GIFR.test(b)?'GIF':VO.test(b)?'🎙 Voice message':/^\[\[img:/.test(b)?'📷 Photo':/^\[\[fx:/.test(b)?'✨ Celebration':/^\[\[call:/.test(b)?'📞 Call':b;
+const IM=/^\[\[img:([a-f0-9]{20}\.jpg)(?::(\d+)x(\d+))?\]\]$/,pv=b=>/^\[\[post:[A-Za-z0-9]{11}\]\]$/.test(b)?'Shared post':GIFR.test(b)?'GIF':VO.test(b)?'🎙 Voice message':/^\[\[img:/.test(b)?'📷 Photo':/^\[\[fx:/.test(b)?'✨ Celebration':/^\[\[call:/.test(b)?'📞 Call':b;
 const ago2=t=>{const d=Date.now()/1000-t;return d<45?'just now':d<3600?Math.max(1,Math.round(d/60))+' min ago':d<86400?Math.round(d/3600)+' h ago':new Date(t*1000).toLocaleDateString([],{day:'numeric',month:'short'})};
 const EM=['❤️','😂','😮','😢','🔥','👍'];
 function emojiOnly(v){
@@ -310,6 +310,7 @@ function emojiOnly(v){
  try{const a=typeof Intl.Segmenter==='function'?[...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(s)].map(x=>x.segment):[s];return a.length===1&&/^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3)/u.test(s)&&!/\p{Letter}/u.test(s)&&/^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200D|\uFE0F|\u20E3|[0-9#*]|[\u{E0020}-\u{E007F}])+$/u.test(s)}catch{return false}}
 function emojiArt(s){return '<span class="emoji-art '+(/^[❤💖💗💕💓💝💞💘]/u.test(s)?'heart':/^[😂🤣]/u.test(s)?'laugh':'')+'">'+E(s)+'</span>'}
 function bh(m){
+ if(!m.d){const post=window.MVPosts?.chatToken(m.body);if(post)return post;}
  if(!m.d&&GIFR.test(m.body))return gifBubble(m.body);
  if(m.d)return '<i class="un">🚫 Message unsent</i>';
  const cm=CALLR.exec(m.body);if(cm){const mine=m.s==me.id,k=cm[1],v=cm[3]?'video':'voice',e=cm[3]?'📹':'📞';return k==='ok'?e+' '+(v==='video'?'Video':'Voice')+' call · '+mmss((+cm[2]||0)*1000):k==='missed'?(mine?e+' No answer':'📵 Missed '+v+' call'):(mine?'📵 Call declined':'📵 Declined call')}
@@ -319,7 +320,7 @@ function bh(m){
  const fm=FXR.exec(m.body);if(fm){const k=fm[1];return f+q+`<div class="fxc" data-fx="${k}" data-m="${fm[2]?1:''}"><span class="fe">${FXS[k][0]}</span><div><b>${FXS[k][1]}${fm[2]?' · over chat':''}</b><em>Tap to play ▶</em></div></div>`}
  if(m.pre||x){const u=m.pre||'api.php?a=img&f='+x[1];return f+q+`<img class="pic" data-z="${E(u)}" src="${E(u)}" ${x&&x[2]?`width="${x[2]}" height="${x[3]}"`:''} alt="Photo">`}
  return f+q+(emojiOnly(m.body)?emojiArt(m.body):E(m.body).replace(/\n/g,'<br>'))}
-function rxh(m){if(m.d||!m.rx||!m.rx.length)return'';const g={};m.rx.forEach(r=>(g[r.e]=g[r.e]||[]).push(r.u));
+function rxh(m){if(m.d||!m.rx||!m.rx.length)return'';const g=Object.create(null);m.rx.forEach(r=>{if(EM.includes(r.e))(g[r.e]=g[r.e]||[]).push(r.u)});
  return '<div class="rxs">'+Object.entries(g).map(([e,u])=>`<i class="${u.includes(me.id)?'my':''}">${e}${u.length>1?' '+u.length:''}</i>`).join('')+'</div>'}
 const hue=s=>{let h=0;for(const c of String(s))h=(h*31+c.charCodeAt(0))%360;return h};
 const tm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
@@ -327,11 +328,15 @@ const ago=t=>new Date(t*1000).toDateString()===new Date().toDateString()?tm(t):n
 const av=(u,c='')=>u.avatar?`<img class="av ${c}${u.live?' live':''}" src="uploads/${E(u.avatar)}" alt="">`:`<div class="av ${c}${u.live?' live':''}" style="--h:${hue(u.username||u.name)}">${E((u.name||'?')[0]).toUpperCase()}</div>`;
 const sk=n=>Array(n).fill('<div class="row sk"><div class="av"></div><div class="mid"><b></b><small></small></div></div>').join('');
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),2800)}
+let authGeneration=0,logoutBusy=false;
 async function api(a,d,f){
- const o={headers:{'X-Req':1}};
+ const account=me?.id,stamp=authGeneration,action=a.split('&')[0];
+ const o={headers:{'X-Req':1},credentials:'same-origin',cache:'no-store'};
+ if(account&&!['me','login','signup'].includes(action))o.headers['X-Mayuric-Account']=String(account);
  if(d||f){o.method='POST';if(f)o.body=f;else{o.headers['Content-Type']='application/json';o.body=JSON.stringify(d)}}
  let r,j;try{r=await fetch('api.php?a='+a,o);j=await r.json()}catch{throw new Error('No connection. Check your internet.')}
- if(!r.ok){if(r.status===401&&me){me=null;boot()}throw new Error(j.error||'Something went wrong')}
+ if(stamp!==authGeneration||account!==me?.id)throw new Error('Account changed');
+ if(!r.ok){if(me&&(r.status===401||(r.status===409&&j.error==='Account changed. Refresh and try again.'))){authGeneration++;window.MVPosts?.logout();me=null;location.reload()}throw new Error(j.error||'Something went wrong')}
  return j}
 async function boot(){
  try{const r=await api('me');me=r.me;if(me){lastId=r.last_id;unread=r.unread;nu=r.nu||0;mr=r.mr||0}}catch{me=null}
@@ -352,16 +357,17 @@ function authView(mode='login'){
 function shell(){
  $('#app').innerHTML='<div class="shell"><nav id="nav"></nav><section class="list" id="list"></section><section class="pane" id="pane"></section></div>';
  if(!location.hash)history.replaceState(null,'','#/home');
- route();poll();chkPush()}
+ route();poll();chkPush();window.MVPosts?.start()}
 function renderNav(tab=curTab){
  curTab=tab;document.title=(unread+nu?`(${unread+nu}) `:'')+'Mayuric';
- $('#nav').innerHTML='<div class="brand">G</div>'+[['home','Home',HOME,0],['chats','Chats',C,unread],['search','Search',S,0],['alerts','Alerts',BELL,nu],['me','Profile',P,0]].map(([k,l,p,b])=>`<a href="#/${k}" class="${tab===k?'on':''}">${ic(p)}<span>${l}</span>${b?`<i class="bdg">${b>99?'99+':b}</i>`:''}</a>`).join('')}
+ $('#nav').innerHTML='<div class="brand">G</div>'+[['home','Home',HOME,0],['chats','Chats',C,unread],['search','Search',S,0],['alerts','Alerts',BELL,nu],['me','Profile',P,0]].map(([k,l,p,b])=>`<a href="#/${k}" class="${tab===k?'on':''}"${tab===k?' aria-current="page"':''}>${ic(p)}<span>${l}</span>${b?`<i class="bdg">${b>99?'99+':b}</i>`:''}</a>`).join('');window.MVPosts?.nav()}
 let inboxMode='normal',chatPrivateRoute=false,chatMenuHoldUntil=0,typingIds=new Set();
 function route(){
- cancelNativeHold();const [,v,x,y]=(location.hash||'#/home').split('/');
+ window.MVPosts?.leave();cancelNativeHold();const [,v,x,y]=(location.hash||'#/home').split('/');
  const wasPrivate=chatPrivateRoute;chatPrivateRoute=v==='locked'||v==='locked-chat';if(wasPrivate&&!chatPrivateRoute)api('chat_relock',{}).catch(()=>{});const mode=chatPrivateRoute?'locked':v==='archived'?'archived':'normal';if(mode!==inboxMode){inbox=[];inbSig='';inboxMode=mode}if(wasPrivate&&!chatPrivateRoute)msgs=[];
  if(v==='chat'&&/^\d+$/.test(x||'')){location.replace(x==='0'?'#/alerts':'#/chats');return}
  stopTyping();voiceCancel();closeGifDock(false);rt++;peer=null;gStop();
+ if(['p','tag','explore'].includes(v)&&window.MVPosts){lm='posts';document.body.dataset.v='pane';document.body.dataset.nv='0';renderNav(v==='explore'?'search':'home');window.MVPosts.route(v,x,y);return}
  const tab=v==='home'?'home':v==='alerts'?'alerts':v==='search'?'search':v==='lists'?curTab:v==='u'?(curTab==='alerts'?'alerts':'search'):v==='me'||v==='edit'||v==='blocked'?'me':'chats';
  document.body.dataset.v=['chat','locked-chat','dm','g','ginfo','join','u','me','edit','lists','blocked'].includes(v)?'pane':'list';
  document.body.dataset.nv=v==='chat'||v==='locked-chat'||v==='dm'||v==='g'||v==='edit'?'1':'';
@@ -383,7 +389,7 @@ function drawInbox(){
  $('#list').innerHTML=(inboxMode==='locked'?'<div class="ah"><h2>Locked chats</h2><a class="btn ghost sm" href="#/home">Lock</a></div>':INBH+'<div class="chat-mode"><a href="#/chats" class="'+(inboxMode==='normal'?'on':'')+'">Inbox</a><a href="#/archived" class="'+(inboxMode==='archived'?'on':'')+'">Archived</a></div>'+nb()+mrb())+(inbox.length?inbox.map(c=>`<button type="button" class="row ${peer&&peer.id==c.id?'on':''}" data-chat-route="#/${c.g?'g':inboxMode==='locked'?'locked-chat':'chat'}/${E(c.tk)}" data-chat-key="${E(c.tk)}" ${c.g?'':'data-direct="1"'}>${av({...c,live:c.online})}<div class="mid"><b>${E(c.name)}${c.blk?' <i class="blkt">Blocked</i>':''}</b><small class="${c.unread?'un':''}">${c.typing?'<span class="typing-preview">typing…</span>':`${c.sender_id==me.id?'You: ':''}${E(c.d?'Message unsent':pv(c.body))}${c.sender_id==me.id&&!c.d?` · <span class="ist${c.rd?' sn':''}">${c.rd?'Seen '+ago2(c.rts||c.t):'Sent '+ago2(c.t)}</span>`:''}`}</small></div><div class="end"><small>${ago(c.t)}</small>${c.unread?`<i class="bdg">${c.unread}</i>`:''}</div></button>`).join(''):'<div class="empty sm">No chats yet.<br>Use Search to find people.</div>');list.scrollTop=oldScroll}
 function searchList(){
  $('#list').innerHTML=`<h2>Search</h2><div class="sb">${ic(S)}<input id="si" placeholder="Search name or username" value="${E(sq)}" autocomplete="off" autocapitalize="none"></div><div id="sr"></div>`;
- drawSearch();
+ drawSearch();window.MVPosts?.search();
  $('#si').oninput=e=>{sq=e.target.value.trim();clearTimeout(stm);stm=setTimeout(doSearch,200)}}
 async function doSearch(){
  if(!sq){sres=[];return drawSearch()}
@@ -394,7 +400,7 @@ function drawSearch(){
 document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-f]');if(!b)return;
  e.preventDefault();if(b.disabled)return;b.disabled=1;const id=+b.dataset.f;
- try{const r=await api('follow',{id});
+ try{const r=await api('follow',{id,on:!(b.classList.contains('on')||b.classList.contains('ghost'))});
   sres.forEach(u=>{if(u.id==id)u.rel=r.rel});notifs.forEach(n=>{if(n.actor==id)n.rel=r.rel});
   document.querySelectorAll('[data-f="'+id+'"]').forEach(x=>{x.textContent=fl(r.rel);x.classList.toggle(x.classList.contains('btn')?'ghost':'on',!!r.rel);x.disabled=0});
   if(location.hash.startsWith('#/u/'))profile(location.hash.slice(4),1)}catch(x){toast(x.message);b.disabled=0}});
@@ -410,7 +416,7 @@ async function profile(un,quiet){
   :u.blocked?`<p class="mut">You blocked this account.</p><button class="btn ghost" data-ub="${u.id}">Unblock</button>`
   :(u.req_in?`<div class="reqb"><span><b>${E(u.name)}</b> wants to join your squad</span><div><button class="fb" data-ok="${u.id}">Accept</button><button class="fb on" data-no="${u.id}">Decline</button></div></div>`:'')
    +`<div class="acts"><button class="btn ${u.rel?'ghost':''}" data-f="${u.id}">${fl(u.rel)}</button>${ml?`<a class="btn ghost" href="#/dm/${E(u.username)}">${ml}</a>`:''}<button class="btn ghost mo" data-bk="${u.id}" data-nm="${E(u.name)}" aria-label="More">⋯</button></div>`;
- P_.innerHTML=`<header class="ch"><a class="back" href="${self?'#/chats':'#/search'}" ${self?'':'data-hb'}>${ic(BK)}</a><b>@${E(u.username)}${u.priv?' 🔒':''}</b>${self?`<button class="cb" id="stg" aria-label="Settings">${ic('<circle cx="5" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/>')}</button>`:''}</header><div class="pf"><div class="cov" style="--h:${hue(u.username)}"></div><div class="pb">${u.story?`<span class="story-avatar" role="button" tabindex="0" aria-label="Open story; hold to view profile photo">${av({...u,live:false},'xl up')}</span>`:av({...u,live:u.online},'xl up')}<h1>${E(u.name)}</h1>${u.ago!=null&&agoT(u.ago)||u.online?`<span class="pres${u.online?' on':''}">${u.online?'Active now':'Active '+agoT(u.ago)}</span>`:''}<span class="mut">@${E(u.username)} · joined ${j}</span><p class="bio">${E(u.bio)||'<span class="mut">No bio yet</span>'}</p><div class="stats">${cnt(u.followers,L.fol,'followers')}${cnt(u.following,L.ing,'following')}</div>${act}${!ok&&!u.blocked?`<div class="lockc">🔒<b>This account is private</b><span>Join ${E(u.name)}'s squad to see their ${L.fol} and ${L.ing}.</span></div>`:''}</div></div>`}
+ P_.innerHTML=`<header class="ch"><a class="back" href="${self?'#/chats':'#/search'}" ${self?'':'data-hb'}>${ic(BK)}</a><b>@${E(u.username)}${u.priv?' 🔒':''}</b>${self?`<button class="cb" id="stg" aria-label="Settings">${ic('<circle cx="5" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/>')}</button>`:''}</header><div class="pf"><div class="cov" style="--h:${hue(u.username)}"></div><div class="pb">${u.story?`<span class="story-avatar" role="button" tabindex="0" aria-label="Open story; hold to view profile photo">${av({...u,live:false},'xl up')}</span>`:av({...u,live:u.online},'xl up')}<h1>${E(u.name)}</h1>${u.ago!=null&&agoT(u.ago)||u.online?`<span class="pres${u.online?' on':''}">${u.online?'Active now':'Active '+agoT(u.ago)}</span>`:''}<span class="mut">@${E(u.username)} · joined ${j}</span><p class="bio">${E(u.bio)||'<span class="mut">No bio yet</span>'}</p><div class="stats">${cnt(u.followers,L.fol,'followers')}${cnt(u.following,L.ing,'following')}</div>${act}${!ok&&!u.blocked?`<div class="lockc">🔒<b>This account is private</b><span>Join ${E(u.name)}'s squad to see their ${L.fol} and ${L.ing}.</span></div>`:''}</div></div>`;window.MVPosts?.profile(u)}
 function myProfile(){
  $('#pane').innerHTML=`<header class="ch"><a class="back" href="#/me">${ic(BK)}</a><b>Edit profile</b></header><div class="prof">
  <label class="avu">${av(me,'xl')}<input type="file" id="pf" accept="image/*" hidden><span class="btn ghost sm">Change photo</span></label>
@@ -425,7 +431,14 @@ function myProfile(){
  const pb=$('#pb'),pc=$('#pc'),fit2=()=>{pb.style.height='auto';pb.style.height=Math.max(112,pb.scrollHeight+2)+'px';pc.textContent=pb.value.length+'/150'};pb.oninput=fit2;fit2();
  $('#pw').onclick=async()=>{try{await api('password',{old:$('#o').value,new:$('#n').value});$('#o').value=$('#n').value='';toast('Password updated')}catch(x){toast(x.message)}};
  }
-async function logout(){voiceCancel();typingIds.clear();try{await api('chat_relock',{})}catch{}try{const g=await navigator.serviceWorker.getRegistration(),sb=g&&await g.pushManager.getSubscription();if(sb)await api('push_unsub',{endpoint:sb.endpoint})}catch{}try{await api('logout',{})}catch{}me=peer=null;inbox=[];msgs=[];clearTimeout(pt);history.replaceState(null,'',location.pathname);boot()}
+async function logout(){
+ if(logoutBusy)return;logoutBusy=true;const button=$('#lo');if(button)button.disabled=true;
+ let reg=null,sb=null;try{if('serviceWorker'in navigator){reg=await navigator.serviceWorker.getRegistration();sb=await reg?.pushManager.getSubscription()}}catch{}
+ try{await api('logout',sb?{endpoint:sb.endpoint}:{})}catch(e){logoutBusy=false;if(button)button.disabled=false;toast('Log out failed. '+e.message);return}
+ authGeneration++;window.MVPosts?.logout();voiceCancel();typingIds.clear();me=peer=null;inbox=[];msgs=[];clearTimeout(pt);
+ try{reg?.active?.postMessage({type:'clear-private-notifications'});(await reg?.getNotifications())?.forEach(n=>n.close());await sb?.unsubscribe()}catch{}
+ history.replaceState(null,'',location.pathname);location.reload()
+}
 document.addEventListener('click',e=>{if(e.target.closest('#lo'))logout();else if(e.target.closest('#nbtn'))enablePush();else if(e.target.closest('#nt'))testPush();else if(e.target.closest('#nx')){try{localStorage.nbx=1}catch{}nst='';inbSig='';drawInbox()}});
 async function openChat(tok){
  const k=rt,P_=$('#pane');P_.innerHTML='<div class="empty"><div class="spin"></div></div>';
@@ -472,7 +485,7 @@ function drawMsgs(mode=0){
    m.el.className='b '+(m.s==me.id?'me':'th')+(m.tmp?' pend':'')+(m.fail?' fail':'')+(m.in?' in':'')+(!m.d&&(m.pre||IM.test(m.body))?' imgb':'')+(m.d?' dl':'')+(!m.d&&FXR.test(m.body)?' fxb':'')+(CALLR.test(m.body)?' callb':'')+(!m.d&&!m.pre&&emojiOnly(m.body)?' emoji-only':'')+(!m.d&&GIFR.test(m.body)?' gif-msg':'');
    if(m.fail)m.el.dataset.r=i;else delete m.el.dataset.r;
    m.el.innerHTML=bh(m)+(last?`<small>${m.fail?'Not sent · tap to retry':m.tmp?'Sending…':tm(m.t)}</small>`:'')+rxh(m)}});
- hydrateGifs(M);drawSeen();
+ hydrateGifs(M);window.MVPosts?.hydrateChat(M);drawSeen();
  if(near)M.scrollTo({top:M.scrollHeight,behavior:mode===1?'auto':'smooth'});
  else if(added)$('#nm').classList.add('on')}
 function send(){
@@ -802,14 +815,15 @@ async function loadAlerts(){
  if(notifs.some(n=>!n.r)){clearTimeout(mt);mt=setTimeout(async()=>{try{await api('notif_read',{});notifs.forEach(n=>n.r=1);nu=0;renderNav()}catch{}},2500)}}
 function drawAlerts(){
  if(lm!=='alerts')return;
- const sg=JSON.stringify(notifs.map(n=>[n.id,n.type,n.r,n.new,n.rel]));if(sg===alSig)return;alSig=sg;
- const now=Date.now()/1000,reqs=notifs.filter(n=>n.type==='freq'),rest=notifs.filter(n=>n.type!=='freq'),un=notifs.some(n=>n.new||!n.r);
+ const sg=JSON.stringify(notifs.map(n=>[n.id,n.type,n.r,n.new,n.rel,n.mpOthers,n.comment_id]));if(sg===alSig)return;alSig=sg;
+ const now=Date.now()/1000,reqs=notifs.filter(n=>n.type==='freq'),rest=window.MVPosts?.groupNotifs(notifs.filter(n=>n.type!=='freq'))??notifs.filter(n=>n.type!=='freq'),un=notifs.some(n=>n.new||!n.r);
  const G=[['New',rest.filter(n=>n.new)],['Today',rest.filter(n=>!n.new&&now-n.t<86400)],['This week',rest.filter(n=>!n.new&&now-n.t>=86400&&now-n.t<604800)],['Earlier',rest.filter(n=>!n.new&&now-n.t>=604800)]];
  $('#list').innerHTML='<div class="ah"><h2>Alerts</h2>'+(un?'<button id="mar">Mark all read</button>':'')+'</div>'
   +(reqs.length?`<div class="sec">Squad requests · ${reqs.length}</div>`+reqs.map(nrow).join(''):'')
   +G.filter(g=>g[1].length).map(g=>`<div class="sec">${g[0]}</div>`+g[1].map(nrow).join('')).join('')
   +(notifs.length?'':'<div class="empty sm">🔔<br>You are all caught up</div>')}
 function nrow(n){
+ const postRow=window.MVPosts?.notif(n);if(postRow)return postRow;
  const u={name:n.name,username:n.username,avatar:n.avatar},c=n.new?' unr':'';
  if(n.type==='welcome')return `<div class="ncard${c}"><span class="em">👋</span><div><b>Welcome to Mayuric, ${E(me.name)}!</b><span>Make it yours: add a photo and a bio, then find your people.</span><div class="nact"><a class="fb on" href="#/edit">Edit profile</a><a class="fb" href="#/search">Find people</a></div></div></div>`;
  if(n.type==='milestone')return `<div class="ncard m${c}"><span class="em">🏆</span><div><b>${E(n.data)} ${+n.data===1?'person is':'people are'} in your squad!</b><span>Congratulations, your squad keeps growing.</span><div class="nact"><button class="fb on" data-cel="1">🎉 Celebrate</button></div></div></div>`;
@@ -822,7 +836,7 @@ async function loadReqs(){
  const box=$('#list'),hd='<div class="ah"><a class="back2" href="#/chats">'+ic(BK)+'</a><h2>Message requests</h2></div>';
  box.innerHTML=hd+sk(3);
  try{const r=await api('reqs');if(lm!=='reqs')return;mr=r.length;renderNav();
-  box.innerHTML=hd+(r.length?r.map(u=>`<a class="row" href="#/chat/${u.tk}">${av(u)}<div class="mid"><b>${E(u.name)}</b><small>${E(pv(u.body||''))}</small></div><div class="end"><small>${ago(u.t)}</small></div></a>`).join(''):'<div class="empty sm">No message requests</div>')}catch(e){toast(e.message)}}
+  box.innerHTML=hd+(r.length?r.map(u=>`<a class="row" href="#/chat/${E(u.tk)}">${av(u)}<div class="mid"><b>${E(u.name)}</b><small>${E(pv(u.body||''))}</small></div><div class="end"><small>${ago(u.t)}</small></div></a>`).join(''):'<div class="empty sm">No message requests</div>')}catch(e){toast(e.message)}}
 const urow=u=>`<a class="row" href="#/u/${E(u.username)}">${av(u)}<div class="mid"><b>${E(u.username)}</b><small>${E(u.name)}</small></div>${u.id==me.id?'':`<button class="fb ${u.rel?'on':''}" data-f="${u.id}">${fl(u.rel)}</button>`}</a>`;
 async function listsView(un,t){
  const k=rt,P_=$('#pane');t=t==='following'?'following':'followers';
@@ -959,22 +973,22 @@ function vibePlay(id){ // original synthesized loops (no copyrighted audio)
   if(v.kick&&k%2===0)kick(next);
   next+=sp;step++}};
  tick();vib={ac,mg,tm:setInterval(tick,120)}}
-function musicPlay(mid){musicStop();if(!mid)return;if(mid[0]==='v')vibePlay(mid);else{const a=new Audio(mid[0]==='l'?'music/'+mid.slice(2):'uploads/stories/'+mid.slice(2));a.loop=true;a.play().catch(()=>{});mus=a}}
+function musicPlay(mid){musicStop();if(!mid)return;if(mid[0]==='v')vibePlay(mid);else{const a=new Audio(mid[0]==='l'?'music/'+mid.slice(2):'api.php?a=s_media&f='+mid.slice(2));a.loop=true;a.play().catch(()=>{});mus=a}}
 function musicStop(){vibeStop();if(mus){mus.pause();mus=null}}
 const musTitle=s=>{const v=VIBES.find(x=>x.id===s.music);return v?v.t:(s.mt||'Original audio')};
-async function loadTray(){try{tray=await api('s_tray')}catch{}if(lm==='home')drawHome()}
+async function loadTray(){const id=me?.id,stamp=authGeneration;try{const rows=await api('s_tray');if(id!==me?.id||stamp!==authGeneration)return;tray=rows}catch{}if(id===me?.id&&stamp===authGeneration&&lm==='home')drawHome()}
 let homeSig='';
 function loadHome(){homeSig='';if(tray.length)drawHome();else $('#list').innerHTML='<div class="hh"><button type="button" class="logo2" aria-label="Mayuric, hold for locked chats">Mayuric</button></div>'+sk(2);loadTray()}
 function drawHome(){
  if(lm!=='home')return;
  try{
   const sg=JSON.stringify([tray.map(t=>[t.id,t.unseen,t.n,t.latest,t.avatar]),me.avatar]);if(sg===homeSig)return;homeSig=sg;
-  const mine=tray.find(t=>t.id==me.id),others=tray.filter(t=>t.id!=me.id);
+  const savedPosts=window.MVPosts?.detachHome();const mine=tray.find(t=>t.id==me.id),others=tray.filter(t=>t.id!=me.id);
   const rg=(u,c)=>`<div class="rg ${c}"><div class="rgi">${av(u)}</div></div>`;
   const tile=u=>`<button class="tl" data-st="${E(u.username)}">${rg(u,u.unseen>0?'un':'sn')}<span>${E(u.username)}</span></button>`;
   $('#list').innerHTML=`<div class="hh"><button type="button" class="logo2" aria-label="Mayuric, hold for locked chats">Mayuric</button><button class="cb" data-add="1" aria-label="Add story">${ic(CAM)}</button></div>
   <div class="tray"><button class="tl" data-st="${E(me.username)}" data-own="1">${rg(me,mine?(mine.unseen>0?'un':'sn'):'no')}<i class="plus" data-add="1">+</i><span>Your story</span></button>${others.map(tile).join('')}</div>
-  ${others.length?'':'<div class="hint">✨ Tap <b>+</b> on <b>Your story</b> to share a photo, video or text. Stories from people in your squad show up here.</div>'}`
+  ${others.length?'':'<div class="hint">✨ Tap <b>+</b> on <b>Your story</b> to share a photo, video or text. Stories from people in your squad show up here.</div>'}`;window.MVPosts?.home(savedPosts)
  }catch(e){$('#list').innerHTML='<div class="hh"><button type="button" class="logo2" aria-label="Mayuric, hold for locked chats">Mayuric</button></div><div class="empty sm">Could not load stories.<br><button class="fb" style="margin-top:10px" data-retry="1">Try again</button></div>'}}
 async function openStory(un,src){
  if($('#sv'))return;
@@ -1001,7 +1015,7 @@ async function openStory(un,src){
   old.style.transform=`translateX(${-d*100}%) rotateY(${d*60}deg)`;ly.style.transform='none';
   setTimeout(()=>{old.remove();ly.style.transition='';busy=false},440)};
  const fetchU=async n=>cache[n]||(cache[n]=await api('s_user&u='+encodeURIComponent(n)));
- const prefetch=()=>{const n=order[ui+1];if(n)fetchU(n).then(r=>{const s=r.stories.find(x=>!x.seen)||r.stories[0];if(s&&s.kind==='img')new Image().src='uploads/stories/'+s.file}).catch(()=>{})};
+ const prefetch=()=>{const n=order[ui+1];if(n)fetchU(n).then(r=>{const s=r.stories.find(x=>!x.seen)||r.stories[0];if(s&&s.kind==='img')new Image().src='api.php?a=s_media&f='+s.file}).catch(()=>{})};
  const loadUser=async mode=>{try{U=await fetchU(order[ui]);list=U.stories;if(!list.length){if(ui<order.length-1){ui++;return loadUser(mode)}return close()}i=Math.max(0,list.findIndex(s=>!s.seen));show(mode);prefetch()}catch(e){toast(e.message);close()}};
  const nextUser=()=>{if(ui<order.length-1){ui++;loadUser('next')}else close()};
  const prevUser=()=>{if(ui>0){ui--;loadUser('prev')}else show('none')};
@@ -1009,7 +1023,7 @@ async function openStory(un,src){
  const prev=()=>{if(el>1500||(i===0&&ui===0)){show('none')}else if(i>0){i--;show('fade')}else prevUser()};
  function show(mode){
   const s=list[i],u=U.user,own=mine(),ly=document.createElement('div');ly.className='sl';
-  const media=s.kind==='img'?`<img src="uploads/stories/${E(s.file)}" alt="">`:s.kind==='vid'?`<video src="uploads/stories/${E(s.file)}" playsinline autoplay ${s.music?'muted':''}></video>`:`<div class="stxt" style="background:${BGS[s.bg]||BGS[0]}">${E(s.text).replace(/\n/g,'<br>')}</div>`;
+  const media=s.kind==='img'?`<img src="api.php?a=s_media&f=${E(s.file)}" alt="">`:s.kind==='vid'?`<video src="api.php?a=s_media&f=${E(s.file)}" playsinline autoplay ${s.music?'muted':''}></video>`:`<div class="stxt" style="background:${BGS[s.bg]||BGS[0]}">${E(s.text).replace(/\n/g,'<br>')}</div>`;
   ly.innerHTML=`<div class="smed">${media}${s.kind!=='txt'&&s.text?`<div class="sov">${E(s.text).replace(/\n/g,'<br>')}</div>`:''}</div>
   <div class="sbars">${list.map((_,k)=>`<i><b id="pb${k}" style="width:${k<i?100:0}%"></b></i>`).join('')}</div>
   <div class="shead">${av(u)}<div class="sti"><b>${E(u.name)}</b><span>${rtm(s.created)}</span></div>${s.music?`<button class="smus${s.mm?' off':''}" id="smus">🎵 <span>${E(musTitle(s))}</span></button>`:''}<button class="vb" id="sx" aria-label="Close">${ic('<path d="M18 6 6 18M6 6l12 12"/>')}</button></div>
@@ -1025,7 +1039,7 @@ async function openStory(un,src){
   swap(ly,mode);
   if(!s.seen&&!own){s.seen=1;api('s_view',{id:s.id}).catch(()=>{})}
   musicPlay(s.mm?'':s.music);
-  const nx=list[i+1];if(nx&&nx.kind==='img')new Image().src='uploads/stories/'+nx.file;
+  const nx=list[i+1];if(nx&&nx.kind==='img')new Image().src='api.php?a=s_media&f='+nx.file;
   begin();
   $$('#sx').onclick=close;
   const sm=$$('#smus');if(sm)sm.onclick=e=>{e.stopPropagation();s.mm=!s.mm;sm.classList.toggle('off',s.mm);s.mm?musicStop():musicPlay(s.music)};
@@ -1040,9 +1054,9 @@ async function openStory(un,src){
    $$('#ssd').onclick=()=>{const t=inp.value.trim();if(t)send('↩️ Replied to your story: '+t,1)};
    inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$$('#ssd').click()}};
    ly.querySelectorAll('[data-qe]').forEach(b=>{b.onmousedown=e=>e.preventDefault();b.onclick=()=>send(b.dataset.qe+' reacted to your story',1)});
-   $$('#slk').onclick=async e=>{const b=e.currentTarget;try{const r=await api('s_like',{id:s.id});s.liked=r.liked;b.classList.toggle('on',!!r.liked)}catch(x){toast(x.message)}}}
+   $$('#slk').onclick=async e=>{const b=e.currentTarget;if(b.disabled)return;b.disabled=true;try{const r=await api('s_like',{id:s.id,on:!s.liked});s.liked=r.liked;b.classList.toggle('on',!!r.liked)}catch(x){toast(x.message)}finally{b.disabled=false}}}
   // tap left / right, hold to pause, swipe down to close, swipe sideways = next / previous person
-  const md=$$('.smed');let g=null;
+  window.MVPosts?.storyCard(s,ly,pk=>{close();location.hash='#/p/'+pk});const md=$$('.smed');let g=null;
   md.onpointerdown=e=>{if(busy||cur!==ly)return;g={x:e.clientX,y:e.clientY,h:setTimeout(()=>{setHold(true);g&&(g.held=1)},230)}};
   md.onpointerup=md.onpointercancel=e=>{if(!g)return;clearTimeout(g.h);const d=g;g=null;if(d.held){setHold(false);return}
    const dx=e.clientX-d.x,dy=e.clientY-d.y;
@@ -1127,6 +1141,7 @@ const gStop=()=>{clearTimeout(gtm);gtm=null;gcur=null};
 const gOf=(G,id)=>G.mem.find(x=>x.id==id)||{name:'Member',username:''},gHue=id=>hue('u'+id);
 function gsysText(m){const t=/^\[\[gcall:(v|a):(\d+)\]\]$/.exec(m.body);if(t)return `${t[1]==='v'?'📹 Group video call':'📞 Group voice call'} · ${mmss(+t[2]*1000)}`;return `<b>${E(m.sn||'')}</b> ${E(m.body)}`}
 function gbody(G,m){
+ if(!m.d&&!m.sys){const post=window.MVPosts?.chatToken(m.body);if(post)return post;}
  if(m.sys)return gsysText(m);
  if(m.d)return '<i class="un">🚫 Message unsent</i>';
  const q=m.rt?`<div class="qt"><b>${m.rs==me.id?'You':E(gOf(G,m.rs).name)}</b><span>${E(pv(m.rb||'')||'Message unsent')}</span></div>`:'',x=IM.exec(m.body);
@@ -1142,7 +1157,7 @@ function gdraw(mode=0){
   if(m.sig!==sig){m.sig=sig;
    m.el.className='b '+(m.sys?'callb':mine?'me':'th')+(m.tmp?' pend':'')+(m.fail?' fail':'')+(m.in?' in':'')+(!m.d&&!m.sys&&(m.pre||IM.test(m.body))?' imgb':'')+(!m.d&&!m.sys&&!m.pre&&emojiOnly(m.body)?' emoji-only':'');
    m.el.innerHTML=(first&&!mine&&!m.sys?`<div class="gn" style="color:hsl(${gHue(m.s)} 75% 62%)">${E(m.sn||gOf(G,m.s).name)}</div>`:'')+gbody(G,m)+(last&&!m.sys?`<small>${m.fail?'Not sent · tap to retry':m.tmp?'Sending…':tm(m.t)}</small>`:'')}});
- gSeen();
+ window.MVPosts?.hydrateChat(M);gSeen();
  if(near)M.scrollTo({top:M.scrollHeight,behavior:mode===1?'auto':'smooth'})}
 function gSeen(){
  const G=gcur,st=$('#gsst');if(!G||!st)return;
@@ -1214,7 +1229,7 @@ async function openGroup(gk){
  if(k!==rt)return;
  const G=gcur={gk,name:r.g.name,img:r.g.img,code:r.g.code,role:r.role,mem:r.members,pend:r.pending,msgs:r.msgs,more:r.more,gcall:r.gcall,gcs:JSON.stringify(r.gcall||null),loading:false};
  unread=r.unread;renderNav('chats');
- P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><a class="who" href="#/ginfo/${gk}">${av({avatar:G.img,name:G.name})}<div><b id="gnm">${E(G.name)}</b><small id="gsub"></small></div></a><button class="cb" id="gcv" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="gcvv" aria-label="Video call">${ic(VID)}</button></header><div class="gcb" id="gcb"></div><div class="msgs" id="gms"><div class="olds" id="golds"></div></div><div class="sst" id="gsst"></div><div class="rp" id="grp"></div><div class="comp"><button class="att" id="gat" aria-label="Photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="tx" id="gtx" contenteditable="plaintext-only" role="textbox" aria-label="Message" data-ph="Message…"></div><button class="send" id="gsd" aria-label="Send">${ic(SD)}</button></div><input type="file" id="gfi" accept="image/*" multiple hidden>`;
+ P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><a class="who" href="#/ginfo/${E(gk)}">${av({avatar:G.img,name:G.name})}<div><b id="gnm">${E(G.name)}</b><small id="gsub"></small></div></a><button class="cb" id="gcv" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="gcvv" aria-label="Video call">${ic(VID)}</button></header><div class="gcb" id="gcb"></div><div class="msgs" id="gms"><div class="olds" id="golds"></div></div><div class="sst" id="gsst"></div><div class="rp" id="grp"></div><div class="comp"><button class="att" id="gat" aria-label="Photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="tx" id="gtx" contenteditable="plaintext-only" role="textbox" aria-label="Message" data-ph="Message…"></div><button class="send" id="gsd" aria-label="Send">${ic(SD)}</button></div><input type="file" id="gfi" accept="image/*" multiple hidden>`;
  gSub();gBanner();gdraw(1);
  setTimeout(()=>{const M0=$('#gms');if(M0&&G.more&&M0.scrollHeight<=M0.clientHeight+20)gOlder()},80);
  const tx=$('#gtx'),M=$('#gms');
@@ -1293,7 +1308,7 @@ async function groupInfo(gk){
 async function joinView(code){
  const k=rt,P_=$('#pane');P_.innerHTML='<div class="empty"><div class="spin"></div></div>';
  try{const r=await api('g_preview&code='+encodeURIComponent(code));if(k!==rt)return;
-  P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><b>Group invite</b></header><div class="pf"><div class="pb" style="padding-top:40px">${av({avatar:r.img,name:r.name},'xl')}<h1>${E(r.name)}</h1><span class="mut">${r.n} member${r.n>1?'s':''}</span>${r.gk?`<a class="btn" href="#/g/${r.gk}">Open group</a>`:r.ok?`<button class="btn" data-gj="${E(code)}">Join group</button>`:'<div class="lockc">🔒<b>You cannot join yet</b><span>Only people connected with a group admin can join. Ask an admin to invite you.</span></div>'}</div></div>`}
+  P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><b>Group invite</b></header><div class="pf"><div class="pb" style="padding-top:40px">${av({avatar:r.img,name:r.name},'xl')}<h1>${E(r.name)}</h1><span class="mut">${r.n} member${r.n>1?'s':''}</span>${r.gk?`<a class="btn" href="#/g/${E(r.gk)}">Open group</a>`:r.ok?`<button class="btn" data-gj="${E(code)}">Join group</button>`:'<div class="lockc">🔒<b>You cannot join yet</b><span>Only people connected with a group admin can join. Ask an admin to invite you.</span></div>'}</div></div>`}
  catch(e){if(k===rt)P_.innerHTML=`<div class="empty">${E(e.message)}<br><a class="btn ghost" style="margin-top:14px" href="#/chats">Back to chats</a></div>`}}
 async function joinGo(b){b.disabled=true;try{const r=await api('g_join',{code:b.dataset.gj});location.hash='#/g/'+r.gk}catch(e){toast(e.message);b.disabled=false}}
 async function ginv(b,ok){
@@ -1569,7 +1584,8 @@ function fit(k){const height=vv?vv.height:innerHeight;if(!gifDockOpen&&!gifRetur
 if(vv){vv.addEventListener('resize',()=>fit(1));vv.addEventListener('scroll',()=>fit())}addEventListener('resize',()=>fit(1));fit();
 const kbd=on=>{document.documentElement.classList.toggle('kb',on);[0,120,350,700].forEach(t=>setTimeout(()=>fit(1),t))};
 document.addEventListener('focusin',e=>{if(['tx','gtx','gifquery'].includes(e.target.id))kbd(1)});document.addEventListener('focusout',e=>{if(['tx','gtx','gifquery'].includes(e.target.id))kbd(0)});addEventListener('orientationchange',()=>{fullViewport=0;lastKeyboardHeight=300;closeGifDock(false);setTimeout(()=>fit(1),350)});
-if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js?v=12').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.go)location.hash=e.data.go})}
+function safePushRoute(h){return typeof h==='string'&&/^#\/(?:home|alerts|chats|dm\/[a-z0-9_.]{3,20}|g\/[a-f0-9]{16}|p\/[A-Za-z0-9]{11})$/.test(h)?h:'#/home'}
+if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js?v=13').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.source!==navigator.serviceWorker.controller||!me||!e.data?.go)return;location.hash=safePushRoute(e.data.go)})}
 setInterval(()=>{if(peer)drawSeen()},15000);
 setInterval(()=>{if(me&&!document.hidden){if(lm==='home')loadTray();else if(lm==='inbox')loadInbox()}},30000);
 document.addEventListener('click',e=>{

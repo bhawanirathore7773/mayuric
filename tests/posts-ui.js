@@ -1,0 +1,64 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
+const src=fs.readFileSync(path.join(__dirname,'..','posts.js'),'utf8');
+const css=fs.readFileSync(path.join(__dirname,'..','posts.css'),'utf8');
+const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert(i>=0&&j>i);return src.slice(i,j)};
+const sandbox=vm.createContext({assert,console,Event});
+vm.runInContext("\nclass El {\n constructor(tag,cls,text){this.tag=tag;this.className=cls||'';this.textContent=text??'';this.children=[];this.attrs={};this.dataset={};this.style={};this.listeners={};this.clientWidth=300;this.scrollLeft=0;this.isConnected=true;this.hidden=false;this.classList={add:x=>{this.className+=' '+x},remove:x=>{this.className=this.className.split(' ').filter(v=>v!==x).join(' ')},contains:x=>this.className.split(' ').includes(x)}}\n append(...els){for(const el of els){el.parent=this;this.children.push(el)}}\n setAttribute(k,v){this.attrs[k]=String(v)}\n removeAttribute(k){delete this.attrs[k]}\n addEventListener(k,fn){(this.listeners[k]??=[]).push(fn)}\n dispatchEvent(e){for(const fn of this.listeners[e.type]||[])fn(e)}\n scrollTo(o){this.scrollLeft=o.left;this.dispatchEvent({type:'scroll'})}\n focus(){this.focused=true}\n remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);this.isConnected=false}\n showModal(){this.open=true}\n close(){this.open=false}\n}\nconst node=(t,c,v)=>new El(t,c,v),btn=(t,f,c)=>{const b=node('button',c,t);b.onclick=f;return b};\nconst all=r=>r.children.flatMap(x=>[x,...all(x)]);\nconst A=(s,r)=>all(r).filter(x=>s==='[data-src],[data-poster]'?x.dataset.src||x.dataset.poster:false);\nlet active=null,dialog=null,pauses=0,reduce=false;\nconst matchMedia=()=>({matches:reduce}),media=(p,s,v='feed')=>'private:'+s.pos+':'+v;\nconst opener=node('button'),d={activeElement:opener,body:node('body')};\nfunction pause(){pauses++}\n"+section('let sheetSequence=0;','function ask(')+section('function slideMotion()','\nlet queueBusy')+section('function skeleton(','\nfunction mount(')+"\nconst p={sensitive:1,media:[{kind:0,pos:0,w:100,h:100,alt:'photo'},{kind:1,pos:1,w:300,h:200}]};\nconst w=mediaView(p),r=w.children[0],ctrl=w.children[1],reveal=w.children[2],photo=r.children[0].children[0],video=r.children[1].children[0];\nassert(r.inert&&r.attrs['aria-hidden']==='true'&&r.tabIndex===-1&&ctrl.hidden);\nassert(!photo.attrs.src&&!video.attrs.src&&!video.attrs.poster);\nreveal.onclick();assert(!r.inert&&!r.attrs['aria-hidden']&&!ctrl.hidden&&r.focused);\nassert.equal(photo.attrs.src,'private:0:feed');assert.equal(video.attrs.poster,'private:1:full');\nassert.equal(photo.dataset.src,undefined);\nconsole.log('PASS sensitive media requires explicit reveal before loading or focus');\nconst prev=ctrl.children[0],next=ctrl.children[3];assert(prev.disabled&&!next.disabled);\nnext.onclick();assert.equal(w._mpMediaIndex(),1);assert(next.disabled&&!prev.disabled);\nprev.onclick();assert.equal(w._mpMediaIndex(),0);\nlet prevented=0;r.onkeydown({key:'End',target:video,preventDefault:()=>prevented++});assert.equal(prevented,0);\nr.onkeydown({key:'End',target:r,preventDefault:()=>prevented++});assert.equal(w._mpMediaIndex(),1);assert.equal(prevented,1);\nassert.equal(mediaIndex(-200,300,3),0);assert.equal(mediaIndex(1200,300,3),2);reduce=true;assert.equal(slideMotion(),'auto');\nconsole.log('PASS carousel navigation clamps indices and preserves native video keys');\nconst tap={id:1,x:10,y:20,t:100};assert(isMediaTap(tap,{pointerId:1,clientX:12,clientY:22,timeStamp:180}));\nassert(!isMediaTap(tap,{pointerId:1,clientX:80,clientY:20,timeStamp:180}));\nassert(!isMediaTap(tap,{pointerId:1,clientX:10,clientY:20,timeStamp:700}));\nassert(!isMediaTap(tap,{pointerId:2,clientX:10,clientY:20,timeStamp:180}));\nconsole.log('PASS swipe, long press and other pointer are not media taps');\nlet saved=0;const m=sheet('Create post',el=>el.addEventListener('mp-close',()=>saved++));\nassert.equal(m.attrs['aria-labelledby'],m.children[0].children[0].id);\nassert.equal(m.children[0].children[1].attrs['aria-label'],'Close Create post');\nclose();assert.equal(saved,1);assert.equal(dialog,null);assert(opener.focused);\nconsole.log('PASS direct dialog close dispatches draft-save event and restores focus');\nconst sk=skeleton(),grid=skeleton(true);assert.equal(sk.children.length,2);assert.equal(grid.children.length,6);assert.equal(sk.attrs['aria-hidden'],'true');\nconsole.log('PASS skeleton placeholders are hidden from assistive technology');\n",sandbox);
+assert(css.includes('grid-template-areas:"media detail"')&&css.includes('@media(prefers-reduced-motion:reduce)'));
+console.log('PASS responsive split-view and reduced-motion style contracts');
+const perf=vm.createContext({assert,console,navigator:{connection:{effectiveType:'4g',downlink:0.9,rtt:150}}});
+vm.runInContext(section('function constrainedNetwork()','\nfunction record(')+section('function visibleWindow(','\nfunction mount(')+section('function ensureVideoPoster(','\nfunction observe(')+`
+assert(constrainedNetwork());
+navigator.connection={effectiveType:'4g',downlink:8,rtt:60};assert(!constrainedNetwork());
+navigator.connection={saveData:true};assert(constrainedNetwork());
+delete navigator.connection;assert(!constrainedNetwork());
+console.log('PASS constrained-network detection includes slow 4G and supports missing Network Information API');
+let reads=0;const slots=Array.from({length:10000},(_,i)=>({slot:{getBoundingClientRect(){reads++;return {top:i*450,bottom:i*450+450}}}}));
+const range=visibleWindow(slots,2250000-1000,2250000+1800);
+assert(range[0]<5000&&range[1]>5000&&range[1]-range[0]<=40&&reads<50);
+console.log('BENCH feed-window slots=10000 geometry_reads='+reads+' old_scan_lower_bound=10000');
+console.log('PASS bounded window search geometry work on 10000 synthetic slots');
+const v={dataset:{lazyPoster:'private-poster'}};ensureVideoPoster(v);assert.equal(v.poster,'private-poster');assert(!v.dataset.lazyPoster);
+console.log('PASS video poster is activated only by visibility handler');
+`,perf);
+const queueContext=vm.createContext({console,assert,CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts.detail}}});
+vm.runInContext(`
+let me={id:1},accountGeneration=1,cfg={enabled:true},n=0,notices=[],writes=[],failure=null;
+const storage=new Map(),localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},navigator={onLine:false},window={addEventListener(){},dispatchEvent(){}},Q=()=>null;
+const key=()=>String(++n).padStart(32,'0'),valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),toast=s=>notices.push(s);
+async function write(a,d){writes.push([a,d]);if(failure)throw failure;return {ok:1}}
+`+section('let queueBusy=false;','\nfunction card(')+`
+(async()=>{
+ const pk='AaBbCcDd123',d={pk,body:'Queued comment',parent:0,client_key:key()};
+ assert((await writeOrQueue('p_cmt_add',d)).queued);
+ assert(enqueue('p_cmt_add',d));assert.equal(readQueue(1).length,1);
+ assert(enqueue('p_cmt_add',{...d,client_key:key()}));assert.equal(readQueue(1).length,2);
+ assert(enqueue('p_poll_vote',{pk,pos:0}));assert(enqueue('p_poll_vote',{pk,pos:1}));assert.equal(readQueue(1).length,3);
+ assert(!enqueue('send',{pk,body:'Do not retry chat'}));assert(!enqueue('p_cmt_add',{pk,body:'No stable key',parent:0}));
+ assert.deepEqual(readQueue(2),[]);me={id:2};assert.deepEqual(readQueue(1),[]);me={id:1};
+ for(let i=0;i<77;i++)assert(enqueue('p_share',{pk,client_key:key()}));
+ assert.equal(readQueue(1).length,80);assert(!enqueue('p_share',{pk,client_key:key()}));assert.equal(readQueue(1).length,80);
+ console.log('PASS queue validates idempotency, deduplicates attempts, isolates accounts and refuses overflow');
+ navigator.onLine=true;failure=Object.assign(Error('Rate limited'),{status:429});await syncQueue();assert.equal(readQueue(1).length,80);
+ failure=null;await syncQueue();assert.equal(readQueue(1).length,0);assert.equal(writes.filter(x=>x[0]==='p_cmt_add').length,3);
+ console.log('PASS reconnect preserves rate-limited actions then drains stable queue entries');
+ navigator.onLine=false;const edit={pk,comment:12,body:'Edited',expected_body:'Original',expected_edited_at:0};assert(!enqueue('p_cmt_edit',{pk,comment:12,body:'Blind overwrite'}));assert((await writeOrQueue('p_cmt_edit',edit)).queued);assert(enqueue('p_cmt_del',{pk,comment:13}));assert(enqueue('p_col_item',{pk,collection:'CcBbAaDd123',on:true}));assert(enqueue('p_col_item',{pk,collection:'CcBbAaDd123',on:false}));assert.equal(readQueue(1).length,3);assert.equal(readQueue(1)[2].data.on,false);navigator.onLine=true;await syncQueue();assert.equal(readQueue(1).length,0);console.log('PASS conditional comment edit, deletion and collection desired-state queue');
+ const locks=[];navigator.locks={request:async(name,fn)=>{locks.push(name);return fn()}};navigator.onLine=false;assert(await enqueueLocked('p_save',{pk,on:true}));navigator.onLine=true;await syncQueue();assert.deepEqual(locks,['mayuric-post-mutate:1','mayuric-post-replay:1','mayuric-post-mutate:1']);assert.equal(readQueue(1).length,0);console.log('PASS account-scoped cross-tab replay and mutation lock contracts');
+})()
+`,queueContext).catch(e=>{console.error(e);process.exitCode=1});
+vm.runInContext(`
+const img=node('div'),tiny='data:image/png;base64,AAAA';
+mediaPlaceholder(img,{sensitive:0},{lqip:tiny});assert(img.style.backgroundImage.includes(tiny));
+const hidden=node('div');mediaPlaceholder(hidden,{sensitive:1},{lqip:tiny});assert(!hidden.style.backgroundImage);
+const unsafe=node('div');mediaPlaceholder(unsafe,{sensitive:0},{lqip:'data:image/svg+xml,<svg>'});assert(!unsafe.style.backgroundImage);
+console.log('PASS placeholder renderer accepts only bounded PNG and suppresses sensitive previews');
+`,sandbox);
+const noticeContext=vm.createContext({console,assert});
+vm.runInContext(`const valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),E=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');`+section('function groupNotifs(','\nwindow.MVPosts=')+`
+const pk='AaBbCcDd123',rows=[{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:1,mpOthers:1}];
+assert.equal(groupNotifs(rows).length,2);assert.equal(groupNotifs(rows)[0].mpOthers,83);
+assert(notif({type:'pcomment',data:pk,comment_id:'42',name:'<img>'}).includes('#/p/'+pk+'/42'));
+assert(!notif({type:'pcomment',data:pk,comment_id:'42" onclick="bad',name:'A'}).includes('onclick'));
+console.log('PASS aggregation retains server actor count and comment deep links reject injection');
+`,noticeContext);

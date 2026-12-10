@@ -1,0 +1,32 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
+const html=read('index.html'),sw=read('sw.js');
+const rx=html.slice(html.indexOf('function rxh('),html.indexOf('const hue='));
+assert(rx.startsWith('function rxh('));
+const context=vm.createContext({EM:['❤️','😂','😮','😢','🔥','👍'],me:{id:2}});
+vm.runInContext(rx,context);
+const rendered=context.rxh({rx:[{e:'<img src=x onerror=alert(1)>',u:2},{e:'__proto__',u:2},{e:'❤️',u:2}]});
+assert(rendered.includes('❤️'));assert(!rendered.includes('onerror'));assert(!rendered.includes('__proto__'));
+console.log('PASS reaction renderer allows only known emoji');
+const routeLine=html.split('\n').find(l=>l.startsWith('function safePushRoute('));assert(routeLine);
+vm.runInContext(routeLine,context);
+for(const h of ['https://evil.invalid','javascript:alert(1)','#/dm/<script>','#/p/short',null])assert.equal(context.safePushRoute(h),'#/home');
+assert.equal(context.safePushRoute('#/dm/alice'),'#/dm/alice');assert.equal(context.safePushRoute('#/p/AbCdEf12345'),'#/p/AbCdEf12345');
+console.log('PASS browser notification route allowlist');
+const handlers={},scope='https://example.test/app/',shown=[];let closed=0,fetchReply={ok:false,status:401},focused=0,opened=null,message=null;
+const registration={scope,showNotification:async(t,o)=>shown.push({t,o}),getNotifications:async()=>[{close:()=>closed++}]};
+const sandbox=vm.createContext({URL,AbortController,setTimeout,clearTimeout,fetch:async()=>fetchReply,self:{location:{origin:'https://example.test'},registration,addEventListener:(k,f)=>handlers[k]=f},clients:{matchAll:async()=>[{url:'https://example.test/other/',focus:()=>{throw Error('wrong client')}},{url:scope,focus:()=>{focused++},postMessage:m=>{message=m}}],openWindow:async u=>{opened=u}}});
+vm.runInContext(sw,sandbox);
+assert(!handlers.fetch,'Push worker must not intercept or cache authenticated fetches');
+async function dispatch(name,props={}){let work;handlers[name]({...props,waitUntil:p=>{work=p}});await work;}
+(async()=>{
+ await dispatch('push');assert.equal(shown.length,0);
+ fetchReply={ok:true,json:async()=>({n:1,name:'Mayuric',body:'New activity',h:'https://evil.invalid'})};
+ await dispatch('push');assert.equal(shown.length,1);assert.equal(shown[0].o.data.h,'#/home');
+ await dispatch('notificationclick',{notification:{close(){},data:{h:'#/dm/alice'}}});
+ assert.equal(focused,1);assert.equal(message.go,'#/dm/alice');assert.equal(opened,null);
+ await dispatch('message',{source:{url:'https://evil.invalid/'},data:{type:'clear-private-notifications'}});assert.equal(closed,0);
+ await dispatch('message',{source:{url:scope},data:{type:'clear-private-notifications'}});assert.equal(closed,1);
+ console.log('PASS worker suppresses unauthenticated pushes, scopes clients and clears notifications');
+})().catch(e=>{console.error(e);process.exitCode=1});

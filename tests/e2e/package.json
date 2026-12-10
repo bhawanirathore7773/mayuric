@@ -1,0 +1,9 @@
+{
+  "name": "mayuric-disposable-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "devDependencies": {
+    "@playwright/test": "1.56.1",
+    "axe-core": "4.10.3"
+  }
+}

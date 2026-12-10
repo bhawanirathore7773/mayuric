@@ -1,0 +1,82 @@
+# Mayuric final acceptance matrix and release inventory
+
+Source baseline: user's Mayuric Posts Module Master Prompt (sections 5–16). Status below is a source review plus documented CI coverage, not certification that every requirement is complete. MUST means required; a partial MUST is a release blocker unless the user explicitly accepts a revised scope. No merge/deploy.
+
+## 1. Requirement traceability
+
+| Original requirement | Current implementation / evidence | Remaining acceptance or gap |
+|---|---|---|
+| 6A composer | posts.js composer/details, canvas editor, image/video gallery, poll, crop/filter, draft, optimistic pending card; posts.php p_up/p_create/chunks; browser recovery tests | MUST: styled text backgrounds, full per-file retry/backoff and multi-slide failure/long backgrounding, session expiry/resume, physical camera and keyboard behavior not fully demonstrated |
+| 6B media | GD MIME/dimension/memory guard, EXIF, variants, MP4 mvhd validation, gated media/ranges, GC queue; smoke/HTTP cases | V14 stores bounded 12x12 server-reencoded PNG LQIP for new media; old media retains lazy fallback, no sensitive preview bytes. MUST: real MP4/HEIC/EXIF/panorama/10MB+ and codec tests pending; no transcoding guarantee |
+| 6C feed | SQL visibility, following/For You/close feed, keyset, windowing, pull refresh, anchor restoration, polling and empty states; benchmark | MUST: exact restored multi-page history and unseen divider/actual cold-start suggestions not complete; no 5k-follow/100k-post acceptance |
+| 6D card/viewer | responsive split viewer, swipe, sensitive reveal, carousel, alt, single video, reaction/menu; browser viewport tests | One visible plain-text root comment preview and one followed liker on public non-sensitive posts, gated by blocks/hidden counts. MUST: broader card parity, sticky media preference/real autoplay and haptic behavior need complete testing |
+| 6E engagement | reactions/save/poll, threaded comments with top/newest, mentions/GIF, shares, story cards, view dedup, collections; offline desired-state/attempt-key queue for reactions/saves, poll, comment create/like, Story share and share count; visible reply counts/creator-replied badge | MUST: all interactions offline/optimistic not implemented; comment edit/delete/pin, collection operations, voice recording persistence and chat/group share retry semantics incomplete |
+| 6F profiles | 3-col grid, private gate, own saved/management, pin/reorder | SHOULD: dedicated Tagged and Repost/Remix tabs missing; grid and counts on all private-profile routes need device acceptance |
+| 6G discovery | search/explore/tag and Unicode suggestions, deterministic ranked candidate snapshots | SHOULD: top/recent tag modes, cached trending and caption search not complete; Unicode normalization optional intl |
+| 6H notifications | current visibility/actor gates, authorized reaction grouping before list limit, current visible comment deep links, mention/comment/quote/collab and push-safe routes | MUST: exact historical comment event IDs, all requested event types and broader aggregation beyond reactions not implemented; actual push not verified; per-type preferences SHOULD |
+| 6I creator | edit caption/settings/music, counts, public-only consent quotes and coauthors, reorder | SHOULD: media alt editing, audience insights split/charts, broader attribution and quote removal UX incomplete |
+| 6J safety | privacy, block, mute/hide, report post/comment/account, moderator queue/audit, hidden words, rate limits, scheduled GC and tested deleted-user Posts operator cascade | MUST: automatic account lifecycle cascade remains incomplete (no legacy deletion contract); account sanctions require separate operator review; auto-hide threshold intentionally not implemented (brigading risk; explicit moderator quarantine instead); duplicate-caption/new-account heuristic coverage incomplete |
+| 6K differentiators | vibe text, licensed local music reference, quotes, expiration, memories/prompts, voice comments, wellbeing, suggestions, selected keyboard shortcuts | SHOULD: vibe filter, photo dump/per-slide captions, full music playback/edit parity and all shortcuts incomplete. Empty licensed music catalog blocks real song acceptance. DELIGHT: richer algorithm controls, memories/hashtag personalization optional |
+| 7 UI and accessibility | responsive CSS, selected axe rules, keyboard carousel, reduced motion and browser viewport coverage | MUST: WCAG contrast/screen reader/full focus and touch paths, light/dark visual review, physical iOS keyboard, 60fps and layout shift acceptance pending |
+| 8–12 data/API/security/performance | V14 schema, actual dispatcher, privacy and auth guards, moderation, retries, rate limits, measured synthetic 3k post benchmark, migration rehearsal | MUST: 100k posts/10k users p95, 1M EXPLAIN/no filesort, 500-post scroll stability, real 4G first paint not established. No comprehensive independent penetration test. Some legacy GETs perform maintenance/presence side effects; no global no-write-GET certification |
+| 13–16 tests/delivery | PR diff, cumulative SQL, delivery notes, PHP/HTTP/Playwright tests, runbook, inventory tool | MUST: full edge-case matrix and current API reference for every action still incomplete. Original production installer/schema unavailable; no full production migration or backup acceptance |
+
+Runtime remains PHP/PDO, vanilla JS/CSS, no production npm/framework dependency. Playwright/axe npm is test-only tooling (explicit exception to original no-npm runtime constraint). Cron optional; opportunistic cleanup remains. No licensed assets supplied or invented. Do not promise "zero glitches" or Instagram parity.
+
+## 2. Security sign-off scope
+
+CI/source evidence: every Posts dispatch goes through authentication, request method/header and account checks; p_vis/p_available/p_owner/media checks; prepared statements; server output escaping and text nodes; MIME/size/pixel limits; account/attempt locks; bounded rate policies; private no-store; root deny rules; moderation public-review gate; additive migration and file GC. Review current code in posts.php, api.php, auth_security.php, legacy_media.php, rate_limit.php, db_retry.php and tests. No claim these checks exhaust legacy attack surface. Remaining: real host TLS/CSP/proxy/cache, original schema and DB grants, cross-device concurrency/large uploads, dependency/release review, independent application security and privacy assessment, account lifecycle. No automatic approval for unresolved MUSTs.
+
+## 3. Exact deploy delta (tracked runtime changes against original main)
+
+Transfer all together after staging approval and freeze; never copy partial API/helper versions. Runtime new/modified files:
+- .htaccess
+- api.php
+- auth_security.php
+- chat_privacy.php
+- db_retry.php
+- index.html
+- legacy_media.php
+- posts-schema.sql
+- posts.css
+- posts.js
+- posts.php
+- rate_limit.php
+- sw.js
+- uploads/posts/.htaccess
+
+Unchanged required runtime files include manifest.json, icon-192.png, icon-512.png, apple-touch-icon.png, gifs/catalog.json, music/tracks.json and existing catalog media. Use the inventory generator for exact complete allowlist and SHA-256 of each tracked runtime blob from the chosen immutable commit:
+    bash tools/release-inventory.sh FULL_40_CHARACTER_COMMIT_SHA
+An unclassified tracked path fails validation; review rather than automatically publishing it. Keep existing production config.php, users, database, existing uploads, catalog media and private storage, and hosting-provided files (.well-known/assetlinks.json or ACME where configured) untouched. Validate actual installed catalog files and licenses. Never sync --delete. Keep documentation, tools, tests, workflows, git history, config backups and dumps out of public_html. The operator tools go in a private non-webroot directory. This is inventory, not an executed deployment or packaged APK.
+
+## 4. Staging acceptance checklist (record actual evidence, owner, date, result)
+
+- [ ] Approve scope changes or implement all partial MUSTs above; no claim of complete original specification otherwise.
+- [ ] Verify exact chosen commit push/PR CI; record inventory hashes and transfer verification.
+- [ ] Confirm sanitized installed legacy schema and markers, supported PHP/MySQL/MariaDB versions, grants, CLI/web-SAPI limits, document roots, private paths, quotas.
+- [ ] Freeze all writes, stop maintenance, back up DB/config/app/legacy uploads/private posts+voice; test matching restore into separate staging with counts/hash/media reads and measure recovery time.
+- [ ] Run release preflight, manual V14 migration, installed-schema checks with Posts disabled. Test wrong database refusal and no schema drift.
+- [ ] TLS with valid certificate, canonical host, no redirect loop, Secure/HttpOnly/SameSite, CSP/HSTS/nosniff/CORP and no-store on actual Hostinger. Verify denial of raw private paths and old Story gated URL, authenticated 206/416, proxy/CDN cache exclusions.
+- [ ] Disable Posts; verify login, account switches, profile/search, follows, chat/group/Story/push/calls (real media), notifications and PWA update. No Posts reads/writes or old shared-media leaks.
+- [ ] Enable only on staging; A/B/C/D private/follower/close-friend/block, all post forms and actions, media revocation, moderation, scheduled/expired/restored posts, lost acknowledgements, account isolation, draft and offline retry.
+- [ ] Test Android Chrome/PWA, iPhone Safari/PWA, desktop Chrome/Firefox/Safari, light/dark, reduced motion, keyboard/screen reader, slow 3G/4G, offline/reconnect, rotation, virtual keyboard, low-memory/storage pressure. Test camera/mic, large MP4/voice codecs, true WebRTC calls, push delivery and install/update.
+- [ ] Load realistic 100k posts/10k users and 5k follows, 1k comments/100 replies, concurrent writes and cleanup; capture p95/EXPLAIN, payload, first paint, scroll frames/memory, disk/DB capacity and queue metrics. Compare original budgets, not synthetic claims.
+- [ ] Verify bounded maintenance on correct target, cleanup retries and orphan lifecycle. Test deletion and backup retention policy. Confirm no production cron is configured until approval.
+- [ ] Rehearse disabled rollback with exact approved security-hardened bundle; verify legacy smoke, no private reads and no writes; forward recovery restores existing post/receipt/media. Do not enable older bundle with known fixed defects.
+- [ ] Document all failures and sign-off from release operator/owner; keep PR draft if gates fail. Deployment is separate explicit approval.
+
+## 5. Rollback acceptance
+
+Pinned prior hardened code d866c33 is used only for disabled-state compatibility rehearsal on disposable Chromium fixture, with candidate V14 database and existing private bytes. Current fixes are absent in the prior version, so it must never be treated as safe enabled rollback. Candidate restore and re-enable in CI is forward recovery, not database downgrade. Verify actual prior and candidate asset files, flag transition, private media denial, legacy reads, and receipt/media preservation. Original main is not a security-compatible rollback floor. Production exact bundle, PHP opcache/atomic switch, drain and recovery of DB/files at realistic scale remain staging gates. See RELEASE-HOSTINGER.md for procedures.
+
+## 6. V14 iteration scope
+
+New preview metadata is keyed by the generated thumbnail, created in the same database transaction as upload, exposed only under current post visibility and never for sensitive posts, removed with durable file GC. Existing media has no backfill; old images retain normal loading. Payload overhead is bounded at 600 bytes per slide but worst-case full carousel page size still needs production-like benchmarking. Account reporting is available from profiles with anonymous deduplicated cases; account decisions are dismissal/reopen only, not a ban or quarantine. The explicit CLI cascade operates only after the legacy user row is gone and does not implement an application-wide deletion workflow. Queue items are account-local, bounded at 80 with explicit overflow rejection; rejected comments can be retried/discarded, logout clears queue. Comments may have committed before a failed acknowledgement, so discarding a pending retry is not server-side deletion. No blind retry of legacy chat sends. Cross-tab queue races, session-expiry preservation, all remaining actions, exact historical notification event targets, and other MUST/acceptance gaps remain blockers. No scope waiver or production certification.
+
+## 7. Conditional comment and collection membership iteration
+
+Loaded comment threads support queued edits and deletions; edits carry the original body and edited timestamp, reject stale state, and recognize a matching desired body without rewriting metadata. The server's 15-minute edit window still applies to new changes. Authorized deletion retries recognize existing tombstones without recounting twice. Collection membership queues desired state; collection create/rename/delete, pin, voice persistence, chat/group receipts, exact notification event tracking, cross-tab serialization and session-expiry recovery remain MUST gaps. Offline comments require a previously loaded thread; rejected changes require refresh/discard; no claim of durable offline read cache or full conflict resolution. Existing explicit logout cleanup remains unchanged. No migration required for this iteration; staging/device acceptance and both CI runs still required.
+
+### Cross-tab replay scope
+
+When the Web Locks API is present, account-scoped exclusive replay and mutation locks serialize cooperating tabs' queue operations. A stale snapshot entry is checked before replay; storage changes invalidate matching visible cards and comment sheets in other online tabs. Unsupported browsers retain the prior single-tab behavior, and direct online actions and explicit logout/session expiry still require comprehensive cross-tab acceptance. Added a real-browser offline edit/delete reconciliation test and unit lock-contract coverage; no claim that multi-tab browser tests or full collection CRUD are complete.

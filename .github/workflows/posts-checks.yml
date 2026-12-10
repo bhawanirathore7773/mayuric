@@ -1,0 +1,168 @@
+name: Mayuric Posts checks
+on:
+  push:
+    branches: [feature/posts-module-v1]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: posts-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_disposable_only
+          MYSQL_DATABASE: mayuric_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci_disposable_only"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check PHP extensions
+        run: |
+          php -r 'foreach(["PDO","pdo_mysql","mbstring"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
+      - name: Validate immutable runtime release inventory
+        run: bash tools/release-inventory.sh "$(git rev-parse HEAD)"
+      - name: Lint PHP
+        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
+      - name: Parse JavaScript
+        run: |
+          node --check posts.js
+          node --check sw.js
+          node tests/client-security.js
+          node tests/publish-client.js
+          node tests/posts-ui.js
+          node -e 'const h=require("fs").readFileSync("index.html","utf8");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(m[1]);console.log("Inline scripts parsed")'
+      - name: Disposable MySQL migration and visibility checks
+        env:
+          MV_STAGING_CONFIRM: 'YES'
+          MV_TEST_DSN: mysql:host=127.0.0.1;port=3306;dbname=mayuric_ci;charset=utf8mb4
+          MV_TEST_DB_USER: root
+          MV_TEST_DB_PASS: ci_disposable_only
+        run: |
+          php tests/posts-db-smoke.php
+          php tests/posts-performance.php
+          php tests/posts-migration.php --upgrade
+          umask 077
+          dump="$RUNNER_TEMP/mayuric-rehearsal.sql"
+          docker exec -e MYSQL_PWD=ci_disposable_only ${{ job.services.mysql.id }} mysqldump -uroot --single-transaction --no-tablespaces --set-gtid-purged=OFF mayuric_rehearsal > "$dump"
+          test -s "$dump"
+          docker exec -e MYSQL_PWD=ci_disposable_only ${{ job.services.mysql.id }} mysql -uroot -e 'CREATE DATABASE mayuric_rehearsal_restore CHARACTER SET utf8mb4'
+          docker exec -i -e MYSQL_PWD=ci_disposable_only ${{ job.services.mysql.id }} mysql -uroot mayuric_rehearsal_restore < "$dump"
+          php tests/posts-migration.php --verify-restore
+          mkdir -m 700 "$RUNNER_TEMP/mv-backup-media" "$RUNNER_TEMP/mv-restored-media"
+          printf 'synthetic media fixture' > "$RUNNER_TEMP/mv-backup-media/cccccccccccccccccccccccccccccccc.jpg"
+          tar -C "$RUNNER_TEMP/mv-backup-media" -czf "$RUNNER_TEMP/mv-media.tar.gz" .
+          tar -C "$RUNNER_TEMP/mv-restored-media" -xzf "$RUNNER_TEMP/mv-media.tar.gz"
+          cmp "$RUNNER_TEMP/mv-backup-media/cccccccccccccccccccccccccccccccc.jpg" "$RUNNER_TEMP/mv-restored-media/cccccccccccccccccccccccccccccccc.jpg"
+          echo 'PASS private media backup bytes restored'
+          rm -f "$dump" "$RUNNER_TEMP/mv-media.tar.gz"
+      - name: Actual Apache release rule rehearsal
+        env:
+          MV_APACHE_REHEARSAL: 'YES'
+        run: |
+          if ! command -v apache2 >/dev/null; then sudo apt-get update && sudo apt-get install -y apache2; fi
+          bash tests/apache-release.sh
+  browser-e2e:
+    # Playwright 1.56 supports Ubuntu 24.04; ubuntu-latest moved to 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: chromium
+            engine: chromium
+          - project: firefox
+            engine: firefox
+          - project: webkit
+            engine: webkit
+          - project: android
+            engine: chromium
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_disposable_only
+          MYSQL_DATABASE: mayuric_e2e
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci_disposable_only"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      MV_E2E_CONFIRM: DISPOSABLE_CI
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: PHP extensions
+        run: |
+          if ! php -r 'exit(extension_loaded("gd")?0:1);'; then sudo apt-get update && sudo apt-get install -y "php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-gd"; fi
+          if ! php -r 'exit(extension_loaded("curl")?0:1);'; then sudo apt-get update && sudo apt-get install -y "php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-curl"; fi
+          php -r 'foreach(["PDO","pdo_mysql","mbstring","gd","fileinfo","curl","openssl"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
+      - name: Install browser and test packages
+        working-directory: tests/e2e
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright install --with-deps ${{ matrix.engine }}
+      - name: Start isolated application
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/mayuric-web/uploads/stories" "$RUNNER_TEMP/mayuric-web/uploads/chat" "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice" "$RUNNER_TEMP/mayuric-sessions"
+          rsync -a --exclude=.git --exclude=tests --exclude=tools --exclude=config.php --exclude=node_modules --exclude=uploads ./ "$RUNNER_TEMP/mayuric-web/"
+          cat > "$RUNNER_TEMP/mayuric-web/config.php" <<'PHP'
+          <?php
+          define('DB_HOST','127.0.0.1');
+          define('DB_NAME','mayuric_e2e');
+          define('DB_USER','root');
+          define('DB_PASS','ci_disposable_only');
+          define('POST_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/posts');
+          define('VOICE_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/voice');
+          define('POST_MANUAL_MIGRATION',true);
+          PHP
+          chmod 700 "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice"
+          php tests/e2e/fixture.php seed
+          PHP_CLI_SERVER_WORKERS=4 php -d session.save_path="$RUNNER_TEMP/mayuric-sessions" -d upload_max_filesize=32M -d post_max_size=40M -d memory_limit=256M -S 127.0.0.1:8765 -t "$RUNNER_TEMP/mayuric-web" "$GITHUB_WORKSPACE/tests/e2e/router.php" > "$RUNNER_TEMP/mayuric-http.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/mayuric-http.pid"
+          for i in $(seq 1 30); do if curl -fsS 'http://127.0.0.1:8765/api.php?a=me' >/dev/null; then break; fi; sleep 1; done
+          curl -fsS -c "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{"username":"e2e_owner","password":"Disposable!123"}' 'http://127.0.0.1:8765/api.php?a=login'
+          curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" 'http://127.0.0.1:8765/api.php?a=p_config' | php -r '$r=json_decode(stream_get_contents(STDIN),true);if(($r["enabled"]??null)!==false)exit(1);'
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --preflight mayuric_e2e "$RUNNER_TEMP/mayuric-web"
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected migration readiness'; exit 1; fi
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --migrate mayuric_e2e "$RUNNER_TEMP/mayuric-web" --confirm-maintenance
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --preflight wrong_db "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected target acceptance'; exit 1; fi
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=wrong_db php tools/posts-maintenance.php --run-cleanup 1; then echo 'Unexpected maintenance target acceptance'; exit 1; fi
+          php tests/e2e/fixture.php enable
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --migrate mayuric_e2e "$RUNNER_TEMP/mayuric-web" --confirm-maintenance; then echo 'Unexpected enabled migration acceptance'; exit 1; fi
+          curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{}' 'http://127.0.0.1:8765/api.php?a=logout'
+      - name: Real browser tests
+        working-directory: tests/e2e
+        run: npx --no-install playwright test --project=${{ matrix.project }}
+      - name: Disabled rollback and forward recovery rehearsal
+        if: matrix.project == 'chromium'
+        run: bash tests/e2e/rollback.sh
+      - name: Server diagnostics on failure
+        if: failure()
+        run: tail -n 100 "$RUNNER_TEMP/mayuric-http.log" || true
+      - name: Stop test server
+        if: always()
+        run: if test -f "$RUNNER_TEMP/mayuric-http.pid"; then kill "$(cat "$RUNNER_TEMP/mayuric-http.pid")" || true; fi

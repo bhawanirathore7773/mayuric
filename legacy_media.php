@@ -1,0 +1,82 @@
+<?php
+if(!defined('MAYURIC_MEDIA')){http_response_code(404);exit;}
+function mv_story_visible($uid){
+ $u=(int)$uid;
+ return "s.exp>UNIX_TIMESTAMP() AND EXISTS(SELECT 1 FROM users a WHERE a.id=s.user_id)
+ AND (s.user_id=$u OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=s.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=$u))
+ AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=s.user_id) OR (b.blocker=s.user_id AND b.blocked=$u))";
+}
+function mv_story_name($name){
+ return is_string($name)&&preg_match('/^(?:[a-f0-9]{32}\.(?:jpg|mp4|mov|webm|m4v)|a[a-f0-9]{24}\.(?:mp3|m4a|aac|ogg|wav))$/D',$name);
+}
+function mv_story_media_allowed($name,$uid){
+ if(!mv_story_name($name))return false;
+ return (bool)q('SELECT 1 FROM stories s WHERE (s.file=? OR s.music=?) AND '.mv_story_visible($uid).' LIMIT 1',[$name,'u:'.$name])->fetchColumn();
+}
+function mv_story_path($name){
+ if(!mv_story_name($name))err('Not found',404);
+ return __DIR__.'/uploads/stories/'.$name;
+}
+function mv_story_unlink($name){if(mv_story_name($name)){ $path=mv_story_path($name);if(!is_link($path)&&is_file($path))@unlink($path);}}
+function mv_media_reference_guard($body){
+ if(strpos($body,'[[img:')===0||strpos($body,'[[voice:')===0)err('Use the media uploader or forward an existing message',400);
+}
+function mv_group_media_allowed($name,$uid){
+ if(!is_string($name)||!preg_match('/^[a-f0-9]{20}\.jpg$/D',$name))return false;
+ return (bool)q('SELECT 1 FROM gmsgs x JOIN gmembers m ON m.group_id=x.group_id AND m.user_id=? WHERE x.deleted=0 AND (x.body=? OR x.body LIKE ?) LIMIT 1',[$uid,'[[img:'.$name.']]','[[img:'.$name.':%'])->fetchColumn();
+}
+function mv_upload_check($f,$limit){
+ if(!is_array($f)||($f['error']??1)!==UPLOAD_ERR_OK||!is_string($f['tmp_name']??null)||!is_uploaded_file($f['tmp_name']))err('Invalid upload',400);
+ $n=filesize($f['tmp_name']);if(!$n||$n>$limit)err('File is empty or exceeds upload limit',413);
+ return (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
+}
+function mv_image_dimensions($w,$h,$available){
+ return $w>0&&$h>0&&$w<=16000&&$h<=16000&&$w*$h<=20000000&&$w*$h*8+16000000<=$available;
+}
+function mv_decode_image($f,$limit){
+ $mime=mv_upload_check($f,$limit);
+ if(!in_array($mime,['image/jpeg','image/png','image/webp','image/gif','image/bmp'],true))err('Unsupported image format');
+ if(!function_exists('imagecreatefromstring'))err('Image processing unavailable',503);
+ $sz=@getimagesize($f['tmp_name']);$mem=p_size(ini_get('memory_limit'));
+ if(!$sz||!mv_image_dimensions($sz[0],$sz[1],max(0,(int)($mem*.65)-memory_get_usage(true))))err('Image too large; resize it first',413);
+ $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('Invalid image');return $im;
+}
+function mv_voice_dir($create=false){
+ $d=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';
+ if($create&&!is_dir($d)&&!@mkdir($d,0700,true)&&!is_dir($d))err('Voice storage unavailable',503);
+ $real=realpath($d);if(!$real)err('Voice storage unavailable',503);
+ foreach([__DIR__,$_SERVER['DOCUMENT_ROOT']??''] as $root){
+   if($root==='')continue;$root=realpath($root);
+   if(!$root||$real===$root||strpos($real,rtrim($root,DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)===0)err('Voice storage unavailable',503);
+ }
+ return $real;
+}
+function mv_media_range($range,$size){
+ if($size<1)return null;if($range==='')return [0,$size-1];
+ if(!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$m)||($m[1]===''&&$m[2]===''))return null;
+ $start=$m[1]===''?max(0,$size-(int)$m[2]):(int)$m[1];$end=$m[1]===''||$m[2]===''?$size-1:min($size-1,(int)$m[2]);
+ return $start<=$end&&$start<$size?[$start,$end]:null;
+}
+function mv_stream_media($path,$mime){
+ if(is_link($path))err('Not found',404);
+ $f=@fopen($path,'rb');if(!$f)err('Not found',404);
+ $stat=fstat($f);$size=$stat['size']??0;if($size<1||($stat['mode']&0170000)!==0100000){fclose($f);err('Not found',404);}
+ $range=$_SERVER['HTTP_RANGE']??'';$span=mv_media_range($range,$size);
+ header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');header('Cross-Origin-Resource-Policy: same-origin');
+ if(!$span){fclose($f);header("Content-Range: bytes */$size");http_response_code(416);exit;}
+ [$start,$end]=$span;header('Content-Type: '.$mime);header('Accept-Ranges: bytes');header('Content-Disposition: inline');
+ if($range!==''){http_response_code(206);header("Content-Range: bytes $start-$end/$size");}
+ header('Content-Length: '.($end-$start+1));fseek($f,$start);$left=$end-$start+1;
+ while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
+}
+function mv_story_mime($ext,$audio){
+ $types=$audio?['mp3'=>['audio/mpeg'],'m4a'=>['audio/mp4','audio/x-m4a','video/mp4'],'aac'=>['audio/aac','audio/x-aac'],'ogg'=>['audio/ogg','application/ogg'],'wav'=>['audio/wav','audio/x-wav','audio/vnd.wave']]:['mp4'=>['video/mp4'],'mov'=>['video/quicktime'],'webm'=>['video/webm'],'m4v'=>['video/mp4','video/x-m4v']];
+ return $types[$ext]??[];
+}
+function mv_story_stream($name,$uid){
+ if(!mv_story_media_allowed($name,$uid))err('Not found',404);
+ $ext=pathinfo($name,PATHINFO_EXTENSION);$audio=strlen(explode('.',$name)[0])===25;
+ $types=$ext==='jpg'?['image/jpeg']:mv_story_mime($ext,$audio);
+ if(!$types)err('Not found',404);
+ mv_stream_media(mv_story_path($name),$types[0]);
+}

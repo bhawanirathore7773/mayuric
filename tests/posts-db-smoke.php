@@ -1,0 +1,366 @@
+<?php
+if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
+$dsn=getenv('MV_TEST_DSN');if(getenv('MV_STAGING_CONFIRM')!=='YES'||!$dsn||!preg_match('/(?:^|;)dbname=mayuric_ci(?:;|$)/',$dsn))throw new RuntimeException('Use a disposable database named mayuric_ci');
+$db=new PDO($dsn,getenv('MV_TEST_DB_USER')?:'root',getenv('MV_TEST_DB_PASS')?:'',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
+function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
+function check($v,$label){if(!$v)throw new RuntimeException($label);echo "PASS $label\n";}
+function err($m,$code=400){throw new RuntimeException($m,$code);}
+function denies($fn,$status,$label){try{$fn();}catch(RuntimeException $e){check($e->getCode()===$status,$label);return;}throw new RuntimeException($label.' unexpectedly allowed');}
+define('POST_MODERATOR_IDS',[3]);
+define('MAYURIC_POSTS',true);require __DIR__.'/../posts.php';
+define('MAYURIC_RATE_LIMIT',true);require __DIR__.'/../rate_limit.php';
+define('MAYURIC_AUTH',true);require __DIR__.'/../auth_security.php';
+define('MAYURIC_MEDIA',true);require __DIR__.'/../legacy_media.php';
+define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/../chat_privacy.php';
+
+// CLI subprocess invokes the actual Posts dispatcher. No live auth or HTTP transport.
+if(($argv[1]??'')==='--action'){
+ $req=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);
+ $uid=(int)$req['uid'];$_GET=$req['query']??[];$_POST=[];
+ if($dir=getenv('MV_CI_PRIVATE_DIR'))define('POST_PRIVATE_DIR',$dir);
+ if(isset($req['range']))$_SERVER['HTTP_RANGE']=$req['range'];
+ if($req['action']==='--rate'){try{out(['retry'=>mv_rate_take($req['body']['key'],3,60)]);}catch(Throwable $e){out(['error'=>$e->getMessage()],500);}}
+ try{posts_action($req['action'],$req['body']??[],(bool)$req['post']);throw new RuntimeException('Handler returned without response');}
+ catch(Throwable $e){if($db->inTransaction())$db->rollBack();$code=$e instanceof PDOException?500:(int)$e->getCode();if($code<400||$code>599)$code=500;echo json_encode(['status'=>$code,'data'=>['error'=>$e->getMessage()]],JSON_THROW_ON_ERROR);exit;}
+}
+function out($data,$status=200){echo json_encode(['status'=>$status,'data'=>$data],JSON_THROW_ON_ERROR);exit;}
+function finish($data){echo json_encode(['status'=>200,'data'=>$data],JSON_THROW_ON_ERROR);}
+function push_to($uid){/* No external notification delivery in disposable test. */}
+function is_blocked($x,$y){return (bool)q('SELECT 1 FROM blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?)',[$x,$y,$y,$x])->fetchColumn();}
+function notify($to,$type,$actor,$data){q('DELETE FROM notifs WHERE user_id=? AND type=? AND actor=? AND data=?',[$to,$type,$actor,$data]);q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$to,$type,$actor,$data]);}
+function start_action($uid,$action,$body=null,$query=[],$range=null){
+ $proc=proc_open([PHP_BINARY,__FILE__,'--action'],[['pipe','r'],['pipe','w'],['pipe','w']],$pipes);
+ if(!is_resource($proc))throw new RuntimeException('Could not start handler subprocess');
+ fwrite($pipes[0],json_encode(['uid'=>$uid,'action'=>$action,'body'=>$body??[],'query'=>$query,'post'=>$body!==null,'range'=>$range],JSON_THROW_ON_ERROR));fclose($pipes[0]);return [$proc,$pipes,$action];
+}
+function collect_action($task,$expected=200,$raw=false){[$proc,$pipes,$action]=$task;$output=stream_get_contents($pipes[1]);fclose($pipes[1]);$stderr=stream_get_contents($pipes[2]);fclose($pipes[2]);$exit=proc_close($proc);
+ if($exit!==0||$stderr!=='')throw new RuntimeException("$action subprocess failed: ".$stderr);
+ if($raw)return $output;
+ $r=json_decode($output,true,512,JSON_THROW_ON_ERROR);
+ if($r['status']!==$expected)throw new RuntimeException("$action expected $expected got ".$r['status'].' '.json_encode($r['data']));
+ return $r['data'];
+}
+function action($uid,$action,$body=null,$query=[],$expected=200){return collect_action(start_action($uid,$action,$body,$query),$expected);}
+
+$rateKey='ci:'.bin2hex(random_bytes(12));$rateJobs=[];
+for($i=0;$i<8;$i++)$rateJobs[]=start_action(1,'--rate',['key'=>$rateKey]);
+$rateResults=array_map(fn($job)=>collect_action($job)['retry'],$rateJobs);
+check(count(array_filter($rateResults,fn($retry)=>$retry===0))===3,'parallel sliding-window limiter admits exactly three');
+$bucket=hash('sha256','60:'.$rateKey);
+check(count(json_decode(q('SELECT events FROM mv_rate_windows WHERE bucket=?',[$bucket])->fetchColumn(),true))===3,'rejected limiter calls do not grow bucket');
+denies(fn()=>rl($rateKey,3,60),429,'actual rate limiter returns 429');
+q('UPDATE mv_rate_windows SET events=?,expires=UNIX_TIMESTAMP()-1 WHERE bucket=?',[json_encode([time()-61]),$bucket]);
+check(mv_rate_take($rateKey,3,60)===0,'expired window accepts first request');
+q('UPDATE mv_rate_windows SET expires=UNIX_TIMESTAMP()-1 WHERE bucket=?',[$bucket]);mv_rate_prune();
+check(!q('SELECT 1 FROM mv_rate_windows WHERE bucket=?',[$bucket])->fetchColumn(),'expired limiter buckets pruned');
+q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS users(id BIGINT UNSIGNED PRIMARY KEY,username VARCHAR(20),name VARCHAR(80),avatar VARCHAR(255),priv TINYINT NOT NULL DEFAULT 0,pass VARCHAR(255) NOT NULL DEFAULT \'\') ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS follows(follower_id BIGINT UNSIGNED,followee_id BIGINT UNSIGNED,status TINYINT,PRIMARY KEY(follower_id,followee_id)) ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS blocks(blocker BIGINT UNSIGNED,blocked BIGINT UNSIGNED,PRIMARY KEY(blocker,blocked)) ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS notifs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,type VARCHAR(12),actor BIGINT UNSIGNED,data VARCHAR(40),created INT UNSIGNED,read_at INT UNSIGNED NULL) ENGINE=InnoDB');
+posts_init();posts_init();check(!p_enabled(),'disabled by default');
+q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");check(p_enabled(),'migration and enable marker');
+check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=36,'schema table count');
+check(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()==='1','file queue migration v11');
+check(q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn()==='1','publish receipt migration v12');
+foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
+q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
+$retries=0;
+$retryResult=mv_db_transaction(function()use(&$retries){
+ $retries++;q("INSERT INTO settings VALUES('retry_probe','1')");
+ if($retries===1){$e=new PDOException('simulated rolled-back deadlock');$e->errorInfo=['40001',1213,'Deadlock'];throw $e;}
+ return 42;
+});
+check($retries===2&&$retryResult===42&&(int)q("SELECT COUNT(*) FROM settings WHERE k='retry_probe'")->fetchColumn()===1,'contention retry rolls back first attempt and commits exactly once');
+$tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;q("INSERT INTO settings VALUES('no_retry_probe','1')");throw new RuntimeException('unrelated failure');});throw new LogicException('unexpected success');}catch(RuntimeException $e){check($e->getMessage()==='unrelated failure'&&$tries===1&&!q("SELECT 1 FROM settings WHERE k='no_retry_probe'")->fetchColumn(),'unrelated failure rolls back without replay');}
+$tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;$e=new PDOException('lock wait timeout');$e->errorInfo=['HY000',1205,'timeout'];throw $e;},2);throw new LogicException('unexpected success');}catch(PDOException $e){check($tries===2&&!$db->inTransaction(),'contention retry is bounded');}
+mv_db_transaction(fn()=>mv_lock_accounts(2,1,2));check(true,'deterministic account lock accepts existing distinct actors');
+denies(fn()=>mv_db_transaction(fn()=>mv_lock_accounts(999)),404,'deleted actor cannot enter locked write');
+q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED) ENGINE=InnoDB');
+q('CREATE TABLE story_mentions(story_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
+q('CREATE TABLE messages(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,sender_id BIGINT UNSIGNED,receiver_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0,hid_s TINYINT DEFAULT 0,hid_r TINYINT DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE gmsgs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE gmembers(group_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(group_id,user_id)) ENGINE=InnoDB');
+chat_prefs_init();
+$storyFile=str_repeat('a',32).'.jpg';$audioFile='a'.str_repeat('b',24).'.m4a';
+q('INSERT INTO stories(user_id,file,music,exp) VALUES(1,?,?,UNIX_TIMESTAMP()+600)',[$storyFile,'u:'.$audioFile]);$storyId=$db->lastInsertId();
+check(mv_story_media_allowed($storyFile,1)&&mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($storyFile,3)&&!mv_story_media_allowed($storyFile,4),'story photo owner and accepted follower only');
+q('INSERT INTO story_mentions VALUES(?,3),(?,4)',[$storyId,$storyId]);
+check(mv_story_media_allowed($audioFile,3)&&!mv_story_media_allowed($audioFile,4),'story mention permits audio but cannot override block');
+q('DELETE FROM story_mentions WHERE story_id=? AND user_id=3',[$storyId]);q('DELETE FROM follows WHERE follower_id=2 AND followee_id=1');
+check(!mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($audioFile,3),'story follow and mention revocation');
+q('INSERT INTO follows VALUES(2,1,1)');q('UPDATE stories SET exp=UNIX_TIMESTAMP()-1 WHERE id=?',[$storyId]);
+check(!mv_story_media_allowed($storyFile,1)&&!mv_story_media_allowed($audioFile,2),'expired story bytes denied even to owner');
+q('DELETE FROM stories WHERE id=?',[$storyId]);check(!mv_story_media_allowed($storyFile,1),'deleted story denied');
+check(!mv_story_name('../config.php')&&!mv_story_name([$storyFile])&&!mv_story_name(str_repeat('a',32).'.php'),'story filename traversal and unexpected types rejected');
+$chatFile=str_repeat('c',20).'.jpg';$voiceFile=str_repeat('d',32).'.webm';$pattern='[[img:'.$chatFile.':%';$exact='[[img:'.$chatFile.']]';
+q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(1,2,?),(1,2,?)',[$exact,'[[voice:'.$voiceFile.':3]]']);
+$uid=2;check(chat_media_access($pattern,$exact)&&chat_media_access('[[voice:'.$voiceFile.':%'),'direct photo and voice accessible to recipient');
+$uid=3;check(!chat_media_access($pattern,$exact)&&!chat_media_access('[[voice:'.$voiceFile.':%'),'direct media denied to outsider');
+$uid=2;q('INSERT INTO mv_chat_prefs(user_id,peer_id,locked) VALUES(2,1,1)');check(!chat_media_access($pattern,$exact),'locked chat media requires grant');
+q('DELETE FROM mv_chat_prefs WHERE user_id=2 AND peer_id=1');q('INSERT INTO blocks VALUES(2,1)');check(!chat_media_access($pattern,$exact),'blocked direct chat media revoked');q('DELETE FROM blocks WHERE blocker=2 AND blocked=1');
+q('UPDATE messages SET hid_r=1 WHERE receiver_id=2');check(!chat_media_access($pattern,$exact),'cleared chat media revoked');q('UPDATE messages SET hid_r=0,deleted=1 WHERE receiver_id=2');check(!chat_media_access('[[voice:'.$voiceFile.':%'),'unsent voice media revoked');
+q('INSERT INTO gmsgs(group_id,body) VALUES(10,?)',['[[img:'.$chatFile.':20x20]]']);q('INSERT INTO gmembers VALUES(10,2)');
+check(mv_group_media_allowed($chatFile,2)&&!mv_group_media_allowed($chatFile,3),'group photo current membership only');
+q('DELETE FROM gmembers WHERE group_id=10 AND user_id=2');check(!mv_group_media_allowed($chatFile,2),'group removal revokes photo');
+q('INSERT INTO gmembers VALUES(10,2)');q('UPDATE gmsgs SET deleted=1 WHERE group_id=10');check(!mv_group_media_allowed($chatFile,2),'group unsend revokes photo');
+denies(fn()=>mv_media_reference_guard($exact),400,'forged image token rejected');
+denies(fn()=>mv_media_reference_guard('[[voice:'.$voiceFile.':3]]'),400,'forged voice token rejected');
+mv_media_reference_guard('Normal chat text');mv_media_reference_guard('[[post:AbCdEf12345]]');
+check(mv_media_range('bytes=2-4',10)===[2,4]&&mv_media_range('bytes=-3',10)===[7,9]&&mv_media_range('bytes=10-',10)===null&&mv_media_range('bytes=0-1,3-4',10)===null,'legacy range parser rejects unsatisfiable and multipart ranges');
+check(mv_image_dimensions(1000,1000,64000000)&&!mv_image_dimensions(20000,1000,640000000)&&!mv_image_dimensions(1000,1000,1000000),'image pixel and memory bounds');
+denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_OK,'tmp_name'=>__FILE__],10000000),400,'non-HTTP upload rejected');
+check(in_array('video/quicktime',mv_story_mime('mov',false),true)&&!in_array('text/html',mv_story_mime('mp4',false),true),'story MIME extension allowlist');
+mv_auth_guard('login','POST','1','same-origin');mv_auth_guard('me','GET','','');
+denies(fn()=>mv_auth_guard('logout','GET','','same-origin'),405,'GET logout denied');
+denies(fn()=>mv_auth_guard('login','GET','','same-origin'),405,'GET login denied');
+denies(fn()=>mv_auth_guard('signup','POST','0','same-origin'),403,'signup rejects wrong CSRF header');
+denies(fn()=>mv_auth_guard('password','POST','1','cross-site'),403,'cross-site password change denied');
+denies(fn()=>mv_auth_password(str_repeat('a',73),true),400,'new bcrypt password byte limit');
+denies(fn()=>mv_auth_password('abc'.chr(0).'defghi'),400,'password NUL rejected');
+check(mv_auth_token_hash([])===null&&mv_auth_token_hash('short')===null,'malformed device cookies rejected');
+mv_auth_tokens_init();$oldPass='Disposable-password-1';$newPass='Disposable-password-2';
+q('UPDATE users SET pass=? WHERE id=2',[password_hash($oldPass,PASSWORD_DEFAULT)]);
+$deviceA=mv_auth_issue(2);$deviceB=mv_auth_issue(2);$foreign=mv_auth_issue(3);$hashA=mv_auth_token_hash($deviceA);$hashB=mv_auth_token_hash($deviceB);
+check(mv_auth_resolve([], $deviceA)===['uid'=>2,'hash'=>$hashA,'regenerate'=>true],'remember restoration requires session regeneration');
+check(mv_auth_resolve(['uid'=>2],$deviceA)['regenerate']===true&&mv_auth_resolve(['uid'=>2],null)===null,'legacy session must prove existing device token');
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>$hashA],$deviceA)['regenerate']===false,'valid bound session retained');
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>$hashA],$foreign)===null,'mismatched device cookie denied');
+mv_auth_revoke_device(2,$hashB,$deviceB);
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>$hashB],$deviceB)===null&&mv_auth_token_user($hashA)===2,'device logout revokes bound session but preserves other device');
+$deviceB=mv_auth_issue(2);$hashB=mv_auth_token_hash($deviceB);
+denies(fn()=>mv_auth_change_password(2,'incorrect',$newPass,$hashA),400,'wrong password change denied');
+check(mv_auth_token_user($hashA)===2&&mv_auth_token_user($hashB)===2,'failed password change preserves valid devices');
+$replacement=mv_auth_change_password(2,$oldPass,$newPass,$hashA);
+check(password_verify($newPass,q('SELECT pass FROM users WHERE id=2')->fetchColumn())&&mv_auth_token_user($hashA)===0&&mv_auth_token_user($hashB)===0&&mv_auth_token_user(mv_auth_token_hash($replacement))===2,'password change atomically revokes all old device sessions');
+check(mv_auth_token_user(mv_auth_token_hash($foreign))===3,'password change preserves another account device');
+q('UPDATE tokens SET exp=UNIX_TIMESTAMP()-1 WHERE h=?',[mv_auth_token_hash($replacement)]);
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>mv_auth_token_hash($replacement)],$replacement)===null,'expired token invalidates bound session');
+p_request_guard('GET','','same-origin');p_request_guard('POST','1','');p_account_guard('2',2);p_account_guard(null,2);
+check(true,'valid HTTP guard inputs and legacy account header compatibility');
+denies(fn()=>p_request_guard('POST','','same-origin'),403,'missing CSRF header denied');
+denies(fn()=>p_request_guard('POST','0','same-origin'),403,'incorrect CSRF header denied');
+denies(fn()=>p_request_guard('POST','1','cross-site'),403,'cross-site mutation denied');
+denies(fn()=>p_request_guard('GET','','same-site'),403,'cross-origin same-site read denied');
+denies(fn()=>p_request_guard('PUT','1','same-origin'),405,'unsupported method denied');
+denies(fn()=>p_account_guard('1',2),409,'stale account header denied');
+action(999,'p_config',null,[],401);check(true,'deleted or missing session account denied');
+action(2,'p_feed',[],[],405);action(2,'p_create',null,[],405);check(true,'read and mutation method separation');
+$privateTestDir=sys_get_temp_dir().'/mayuric-ci-private-'.bin2hex(random_bytes(8));mkdir($privateTestDir,0700);define('POST_PRIVATE_DIR',$privateTestDir);
+$docRoot=$_SERVER['DOCUMENT_ROOT']??null;
+try{
+ $_SERVER['DOCUMENT_ROOT']=$privateTestDir;try{p_dir();throw new LogicException('Document root storage unexpectedly allowed');}catch(RuntimeException $e){check(str_contains($e->getMessage(),'outside the web root'),'actual document root storage denied');}
+ $_SERVER['DOCUMENT_ROOT']='';check(p_dir()===realpath($privateTestDir),'outside root storage allowed');
+ $file=bin2hex(random_bytes(16)).'.jpg';symlink(__FILE__,$privateTestDir.'/'.$file);
+ try{p_path($file);throw new LogicException('Symlink unexpectedly allowed');}catch(RuntimeException $e){check(str_contains($e->getMessage(),'symlink denied'),'stored media symlink denied');}
+}finally{if(isset($file)&&is_link($privateTestDir.'/'.$file))unlink($privateTestDir.'/'.$file);rmdir($privateTestDir);if($docRoot===null)unset($_SERVER['DOCUMENT_ROOT']);else $_SERVER['DOCUMENT_ROOT']=$docRoot;}
+$pk=p_pk();q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,1,?,\'Fixture\',UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$pk,bin2hex(random_bytes(16))]);$id=$db->lastInsertId();
+$visible=fn($u)=>(bool)q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($u),[$id])->fetchColumn();
+check($visible(1)&&$visible(2)&&$visible(3)&&!$visible(4),'public and block visibility');
+q('UPDATE mv_posts SET audience=1 WHERE id=?',[$id]);check($visible(1)&&$visible(2)&&!$visible(3),'followers visibility');
+q('UPDATE mv_posts SET audience=2 WHERE id=?',[$id]);check(!$visible(2),'close friend denied');q('INSERT INTO mv_post_cf VALUES(1,2)');check($visible(2),'close friend accepted');
+q('UPDATE mv_posts SET audience=0 WHERE id=?',[$id]);
+p_review_enqueue(0,$id);q('UPDATE mv_post_review SET state=2 WHERE target_type=0 AND target_id=?',[$id]);check(!$visible(1)&&!$visible(2),'quarantine gate');q('UPDATE mv_post_review SET state=0 WHERE target_type=0 AND target_id=?',[$id]);check($visible(2),'restored gate');
+q('INSERT INTO mv_post_mentions VALUES(?,2)',[$id]);q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(2,\'pmention\',1,?,UNIX_TIMESTAMP())',[$pk]);
+check((bool)q('SELECT 1 FROM notifs n WHERE n.user_id=2'.p_notif_where(2))->fetchColumn(),'mention visible');q('DELETE FROM mv_post_mentions WHERE post_id=?',[$id]);check(!q('SELECT 1 FROM notifs n WHERE n.user_id=2'.p_notif_where(2))->fetchColumn(),'mention revoked');
+
+q('INSERT INTO mv_post_comments(post_id,user_id,client_key,body,created) VALUES(?,2,?,\'@carol\',UNIX_TIMESTAMP())',[$id,bin2hex(random_bytes(16))]);$cid=$db->lastInsertId();
+q('INSERT INTO mv_post_comment_mentions VALUES(?,3)',[$cid]);q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(3,\'pcmention\',2,?,UNIX_TIMESTAMP())',[$pk]);
+check((bool)q('SELECT 1 FROM notifs n WHERE n.user_id=3'.p_notif_where(3))->fetchColumn(),'comment mention visible');
+q('UPDATE mv_post_comments SET hidden=1 WHERE id=?',[$cid]);check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3'.p_notif_where(3))->fetchColumn(),'hidden comment mention revoked');
+q('UPDATE mv_post_comments SET hidden=0 WHERE id=?',[$cid]);q('INSERT INTO blocks VALUES(3,2)');check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3'.p_notif_where(3))->fetchColumn(),'blocked comment mention revoked');q('DELETE FROM blocks WHERE blocker=3 AND blocked=2');
+q('DELETE FROM mv_post_comment_mentions WHERE comment_id=?',[$cid]);check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3'.p_notif_where(3))->fetchColumn(),'removed comment mention revoked');
+
+$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=?',[$id])->fetchAll();$cards=p_cards($rows,2);check(count($cards)===1&&$cards[0]['pk']===$pk&&!isset($cards[0]['id']),'card response');
+foreach([1,2,3,4] as $u){$plan=q('EXPLAIN SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' ORDER BY p.publish_at DESC,p.id DESC LIMIT 13')->fetchAll();echo 'Visibility query plan viewer '.$u.': '.json_encode($plan)."\n";}
+
+$create=['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Real handler @bob #परीक्षा','media'=>[],'poll'=>[],'audience'=>0,'comments_mode'=>0,'hide_likes'=>false];
+$jobs=[start_action(1,'p_create',$create),start_action(1,'p_create',$create)];$created=array_map(fn($job)=>collect_action($job)['pk'],$jobs);$real=$created[0];
+check($real===$created[1]&&action(1,'p_create',$create)['pk']===$real&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=1 AND client_key=?',[$create['client_key']])->fetchColumn()===1,'parallel create and replay return same post');
+$receipt=action(1,'p_publish_status',null,['client_key'=>$create['client_key']]);check($receipt['committed']&&$receipt['pk']===$real&&$receipt['state']==='published','lost publish response can be reconciled by owner attempt');
+$foreignReceipt=action(3,'p_publish_status',null,['client_key'=>$create['client_key']]);check(!$foreignReceipt['committed']&&$foreignReceipt['pk']===null,'publish status does not disclose foreign attempt');
+action(1,'p_publish_status',null,['client_key'=>['bad']],400);action(1,'p_publish_status',['client_key'=>$create['client_key']],[],405);
+$otherAccount=action(3,'p_create',$create)['pk'];check($otherAccount!==$real,'same attempt key isolated by account');
+check(action(3,'p_publish_status',null,['client_key'=>$create['client_key']])['pk']===$otherAccount,'same attempt receipt scoped to current account');
+check(action(1,'p_publish_cancel',['client_key'=>$create['client_key']])['pk']===$real,'cancel after commit returns receipt without deleting post');
+$cancelData=array_replace($create,['client_key'=>bin2hex(random_bytes(16))]);$cancelKey=$cancelData['client_key'];
+check(action(1,'p_publish_cancel',['client_key'=>$cancelKey])['state']==='cancelled'&&action(1,'p_publish_cancel',['client_key'=>$cancelKey])['state']==='cancelled','cancellation fence is idempotent');
+action(1,'p_create',$cancelData,[],409);check(action(1,'p_publish_status',null,['client_key'=>$cancelKey])['state']==='cancelled','cancelled attempt cannot publish');
+$foreignPk=action(3,'p_create',$cancelData)['pk'];check(action(3,'p_publish_status',null,['client_key'=>$cancelKey])['pk']===$foreignPk,'cancel fence does not affect other account');action(3,'p_del',['pk'=>$foreignPk]);action(3,'p_purge',['pk'=>$foreignPk]);
+$raceData=array_replace($create,['client_key'=>bin2hex(random_bytes(16))]);$raceKey=$raceData['client_key'];$jobs=[start_action(1,'p_create',$raceData),start_action(1,'p_publish_cancel',['client_key'=>$raceKey])];$createResult=json_decode(collect_action($jobs[0],200,true),true,512,JSON_THROW_ON_ERROR);$cancelResult=collect_action($jobs[1]);$raceReceipt=action(1,'p_publish_status',null,['client_key'=>$raceKey]);
+check(($createResult['status']===200&&$raceReceipt['committed']&&$cancelResult['committed'])||($createResult['status']===409&&$raceReceipt['state']==='cancelled'&&$cancelResult['state']==='cancelled'),'concurrent publish and cancel have one authoritative outcome');if($raceReceipt['committed']){action(1,'p_del',['pk'=>$raceReceipt['pk']]);action(1,'p_purge',['pk'=>$raceReceipt['pk']]);}
+$scheduled=array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'publish_at'=>time()+3600]);
+$scheduledPk=action(1,'p_create',$scheduled)['pk'];check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='scheduled','scheduled receipt distinct from public feed');
+action(2,'p_get',null,['pk'=>$scheduledPk],404);
+action(1,'p_del',['pk'=>$scheduledPk]);check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='deleted','deleted attempt is not republished on retry');action(1,'p_purge',['pk'=>$scheduledPk]);
+check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='removed'&&action(1,'p_create',$scheduled)['pk']===$scheduledPk&&!q('SELECT 1 FROM mv_posts WHERE pk=?',[$scheduledPk])->fetchColumn(),'hard purge receipt prevents late duplicate publish');
+
+action(3,'p_del',['pk'=>$otherAccount]);action(3,'p_purge',['pk'=>$otherAccount]);
+check(action(2,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'real get');
+action(2,'p_insights',null,['pk'=>$real],404);action(2,'p_insights',null,['pk'=>[$real]],404);
+action(2,'p_edit',['pk'=>$real,'caption'=>'Unauthorized'],[],404);
+check(action(1,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'owner endpoints reject foreign and malformed post identifiers');
+action(2,'p_view',['keys'=>[[],null,$real,$real]]);action(2,'p_view',['keys'=>[$real]]);
+check((int)action(1,'p_insights',null,['pk'=>$real])['view_c']===1,'malformed view entries ignored and valid view deduplicated');
+action(4,'p_get',null,['pk'=>$real],404);
+$jobs=[start_action(2,'p_react',['pk'=>$real,'emoji'=>1]),start_action(2,'p_react',['pk'=>$real,'emoji'=>1])];foreach($jobs as $job)check(collect_action($job)['like_c']===1,'parallel reaction stays at one');
+check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction idempotency');
+check((bool)q("SELECT 1 FROM notifs n WHERE n.user_id=1 AND n.type='plike' AND n.data=?".p_notif_where(1),[$real])->fetchColumn(),'active reaction notification visible');
+action(2,'p_react',['pk'=>$real,'emoji'=>0]);check(action(1,'p_get',null,['pk'=>$real])['like_c']==0,'real unlike');
+check(!q("SELECT 1 FROM notifs n WHERE n.user_id=1 AND n.type='plike' AND n.data=?".p_notif_where(1),[$real])->fetchColumn(),'unlike revokes notification and unread eligibility');
+$jobs=[start_action(2,'p_save',['pk'=>$real,'on'=>true]),start_action(2,'p_save',['pk'=>$real,'on'=>true])];foreach($jobs as $job)collect_action($job);check(action(1,'p_insights',null,['pk'=>$real])['save_c']==1,'parallel save idempotency');
+$ck=action(2,'p_col_create',['name'=>'Private collection'])['ck'];
+action(3,'p_col_rename',['collection'=>$ck,'name'=>'Hijacked'],[],404);action(3,'p_col_del',['collection'=>$ck],[],404);action(3,'p_saved',null,['collection'=>$ck],404);action(3,'p_col_item',['pk'=>$real,'collection'=>$ck,'on'=>true],[],404);
+check(action(2,'p_collections')['items'][0]['name']==='Private collection'&&count(action(3,'p_collections')['items'])===0,'collection owner isolation');
+$membership=['pk'=>$real,'collection'=>$ck,'on'=>true];$jobs=[start_action(2,'p_col_item',$membership),start_action(2,'p_col_item',$membership)];foreach($jobs as $job)collect_action($job);
+check(count(action(2,'p_saved',null,['collection'=>$ck])['items'])===1&&(int)action(1,'p_insights',null,['pk'=>$real])['save_c']===1,'parallel collection adds preserve one membership and save count');
+action(2,'p_col_del',['collection'=>$ck]);check(count(action(2,'p_saved')['items'])===1,'collection deletion preserves bookmark');
+$draftKey=bin2hex(random_bytes(16));$draftData=['revision'=>null,'client_key'=>$draftKey,'data'=>['caption'=>'Owner-only draft']];
+$revision=action(2,'p_draft_save',$draftData)['revision'];check(action(3,'p_draft_get')['draft']===null,'cloud draft read is account scoped');
+action(3,'p_draft_del',['revision'=>$revision],[],409);
+$draftData['revision']=$revision;$jobs=[start_action(2,'p_draft_save',$draftData),start_action(2,'p_draft_save',$draftData)];$statuses=[];foreach($jobs as $job){$raw=collect_action($job,200,true);$statuses[]=json_decode($raw,true,512,JSON_THROW_ON_ERROR)['status'];}sort($statuses);
+check($statuses===[200,409],'parallel draft revision accepts one writer');
+$latest=action(2,'p_draft_get')['draft'];check($latest['data']['caption']==='Owner-only draft','foreign draft delete did not mutate owner data');
+$token=bin2hex(random_bytes(16));action(2,'p_chunk_start',['token'=>$token,'total'=>1024]);
+action(3,'p_chunk_start',['token'=>$token,'total'=>1024],[],404);action(3,'p_chunk_status',null,['token'=>$token],404);action(3,'p_chunk_cancel',['token'=>$token]);check(action(2,'p_chunk_status',null,['token'=>$token])['total']===1024,'foreign chunk cancellation is non-disclosing and leaves owner session intact');
+action(2,'p_chunk_cancel',['token'=>$token]);action(2,'p_chunk_status',null,['token'=>$token],404);
+$stage=bin2hex(random_bytes(16));$file=bin2hex(random_bytes(16)).'.jpg';$mediaDir=sys_get_temp_dir().'/mayuric-ci-media-'.bin2hex(random_bytes(8));mkdir($mediaDir,0700);file_put_contents($mediaDir.'/'.$file,'ci-fixture-bytes');putenv('MV_CI_PRIVATE_DIR='.$mediaDir);
+try{
+ q('INSERT INTO mv_post_stage VALUES(?,?,0,?,?,?,1,1,16,UNIX_TIMESTAMP())',[$stage,2,$file,$file,$file]);
+ action(3,'p_draft_media',null,['token'=>$stage],404);
+ check(collect_action(start_action(2,'p_draft_media',null,['token'=>$stage]),200,true)==='ci-fixture-bytes','staged media bytes owner only');
+ action(3,'p_draft_save',['revision'=>null,'client_key'=>bin2hex(random_bytes(16)),'data'=>['media'=>[['token'=>$stage]]]],[],409);
+ action(3,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'media'=>[['token'=>$stage]]]),[],409);
+ check((bool)q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=2',[$stage])->fetchColumn(),'foreign publish and draft cannot consume stage');
+ $mediaPost=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'media'=>[['token'=>$stage]]]))['pk'];
+ action(2,'p_draft_media',null,['token'=>$stage],404);$query=['pk'=>$mediaPost,'pos'=>0];
+ check(collect_action(start_action(3,'p_media',null,$query,'bytes=0-1'),200,true)==='ci','authorized published media range bytes');
+ action(3,'p_media',null,array_replace($query,['pos'=>'bad']),404);
+ action(2,'p_edit',['pk'=>$mediaPost,'caption'=>'Private media','audience'=>3,'comments_mode'=>0]);action(3,'p_media',null,$query,404);
+ check(collect_action(start_action(2,'p_media',null,$query),200,true)==='ci-fixture-bytes','media privacy change denies foreign bytes and retains owner access');
+ action(2,'p_edit',['pk'=>$mediaPost,'hide_likes'=>true,'sensitive'=>true,'comments_mode'=>2,'place'=>'Jaipur','vibe'=>'quiet']);
+ action(2,'p_edit',['pk'=>$mediaPost,'caption'=>'Caption-only edit']);
+ $preserved=q('SELECT audience,hide_likes,`sensitive`,comments_mode,place,vibe FROM mv_posts WHERE pk=?',[$mediaPost])->fetch();
+ check((int)$preserved['audience']===3&&(int)$preserved['hide_likes']===1&&(int)$preserved['sensitive']===1&&(int)$preserved['comments_mode']===2&&$preserved['place']==='Jaipur'&&$preserved['vibe']==='quiet','partial edit preserves audience and all omitted privacy settings');
+ action(3,'p_get',null,['pk'=>$mediaPost],404);action(3,'p_media',null,$query,404);
+ action(2,'p_del',['pk'=>$mediaPost]);action(2,'p_purge',['pk'=>$mediaPost]);check(!is_file($mediaDir.'/'.$file)&&!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$file])->fetchColumn(),'purge drains durable file queue');
+}finally{putenv('MV_CI_PRIVATE_DIR');if(is_file($mediaDir.'/'.$file))unlink($mediaDir.'/'.$file);rmdir($mediaDir);}
+action(2,'p_draft_del',['revision'=>$latest['revision']]);
+mkdir($privateTestDir,0700);$gcFile=bin2hex(random_bytes(16)).'.jpg';$gcToken=bin2hex(random_bytes(16));file_put_contents($privateTestDir.'/'.$gcFile,'gc-fixture');
+try{
+ q('INSERT INTO mv_post_stage VALUES(?,?,0,?,?,?,1,1,10,UNIX_TIMESTAMP())',[$gcToken,2,$gcFile,$gcFile,$gcFile]);
+ $rows=[['file'=>$gcFile,'thumb'=>$gcFile,'fullfile'=>$gcFile]];
+ q('INSERT INTO mv_post_lqip VALUES(?,?)',[$gcFile,'data:image/png;base64,AAAA']);
+ $db->beginTransaction();p_queue_files($rows);$db->rollBack();
+ check(!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn()&&is_file($privateTestDir.'/'.$gcFile),'rolled back deletion cannot queue committed media removal');
+ mv_db_transaction(fn()=>p_queue_files($rows));p_gc_files();
+ check(is_file($privateTestDir.'/'.$gcFile)&&q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn(),'cleanup defers referenced file');
+ check(q('SELECT 1 FROM mv_post_lqip WHERE file=?',[$gcFile])->fetchColumn(),'referenced preview retained');
+ mv_db_transaction(function()use($gcToken,$rows){q('DELETE FROM mv_post_stage WHERE token=?',[$gcToken]);p_queue_files($rows);});
+ q('UPDATE mv_post_file_gc SET next_try=0 WHERE file=?',[$gcFile]);p_gc_files();
+ check(!is_file($privateTestDir.'/'.$gcFile)&&!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn(),'deferred orphan removed after last reference disappears');
+ check(!q('SELECT 1 FROM mv_post_lqip WHERE file=?',[$gcFile])->fetchColumn(),'preview deleted with unreferenced media');
+}finally{if(is_file($privateTestDir.'/'.$gcFile))unlink($privateTestDir.'/'.$gcFile);rmdir($privateTestDir);}
+
+$comment=['pk'=>$real,'parent'=>0,'body'=>'Hey @carol','client_key'=>bin2hex(random_bytes(16))];action(2,'p_cmt_add',$comment);action(2,'p_cmt_add',$comment);
+$list=action(3,'p_cmt_list',null,['pk'=>$real]);check(count($list['items'])===1,'real comment idempotency');
+$card=action(3,'p_get',null,['pk'=>$real]);check($card['comment_preview']['body']===$comment['body']&&$card['comment_preview']['username']==='bob','plain text visible comment preview');
+q('INSERT IGNORE INTO follows VALUES(3,2,1)');action(2,'p_react',['pk'=>$real,'emoji'=>1]);
+check(action(3,'p_get',null,['pk'=>$real])['followed_liker']==='bob','followed liker summary visible on public post');
+q('UPDATE mv_posts SET hide_likes=1 WHERE pk=?',[$real]);$hidden=action(3,'p_get',null,['pk'=>$real]);check($hidden['like_c']===null&&$hidden['followed_liker']===null,'hidden counts suppress liker identity');q('UPDATE mv_posts SET hide_likes=0 WHERE pk=?',[$real]);
+q('INSERT INTO blocks VALUES(3,2)');$blockedCard=action(3,'p_get',null,['pk'=>$real]);check($blockedCard['comment_preview']===null&&$blockedCard['followed_liker']===null,'blocked author suppressed in previews and liker summary');q('DELETE FROM blocks WHERE blocker=3 AND blocked=2');action(2,'p_react',['pk'=>$real,'emoji'=>0]);q('DELETE FROM follows WHERE follower_id=3 AND followee_id=2');
+$other=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Other post']))['pk'];
+action(2,'p_cmt_add',array_replace($comment,['pk'=>$other]),[],409);
+check(count(action(2,'p_cmt_list',null,['pk'=>$other])['items'])===0,'cross-post comment attempt conflict without mutation');
+action(1,'p_del',['pk'=>$other]);action(1,'p_purge',['pk'=>$other]);
+check((bool)q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention delivery');
+$cid=$list['items'][0]['id'];$row=q('SELECT user_id,created,UNIX_TIMESTAMP() now_db FROM mv_post_comments WHERE id=?',[$cid])->fetch();check((int)$row['user_id']===2&&abs((int)$row['now_db']-(int)$row['created'])<900,'fresh comment owner and DB clock');action(3,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Denied'],[],403);
+check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()===$comment['body'],'non-owner comment edit denied without mutation');
+$edit=['pk'=>$real,'comment'=>$cid,'body'=>'Edited without mention','expected_body'=>$comment['body'],'expected_edited_at'=>0];action(2,'p_cmt_edit',$edit);$editTime=q('SELECT edited_at FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn();action(2,'p_cmt_edit',$edit);check(q('SELECT edited_at FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()===$editTime,'conditional edit replay does not change timestamp');action(2,'p_cmt_edit',array_replace($edit,['body'=>'Stale overwrite']),[],409);action(3,'p_cmt_edit',$edit,[],403);
+check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()==='Edited without mention','owner comment edit persisted');
+check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention edit revoke');
+q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-901 WHERE id=?',[$cid]);action(2,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Too late'],[],403);check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()==='Edited without mention','expired comment edit denied without mutation');
+action(2,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam'],[],400);
+action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'harassment']);action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam']);
+action(2,'p_review_list',null,[],404);
+$queue=action(3,'p_review_list');$case=array_values(array_filter($queue['items'],fn($x)=>(int)$x['target_type']===1))[0];
+check((int)$case['reports']===1&&$case['preview']==='Edited without mention'&&$case['can_decide']&&!isset($case['target_id'])&&!isset($case['reporter']),'moderator public comment preview and deduplicated anonymous reporting');
+$decision=['case_key'=>$case['case_key'],'state'=>2,'reason'=>'Reviewed test fixture','version'=>$case['version']];
+action(2,'p_review_decide',$decision,[],404);
+$reply=array_replace($comment,['parent'=>$cid,'body'=>'Reply @carol','client_key'=>bin2hex(random_bytes(16))]);action(1,'p_cmt_add',$reply);
+$replyId=action(3,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid])['items'][0]['id'];
+$rootComment=action(3,'p_cmt_list',null,['pk'=>$real])['items'][0];check((int)$rootComment['reply_count']===1&&(int)$rootComment['creator_replied']===1,'visible reply count and creator replied badge');
+$focus=action(3,'p_cmt_list',null,['pk'=>$real,'focus'=>$replyId]);check($focus['focused']&&(int)$focus['parent']===(int)$cid&&count($focus['items'])===1&&(int)$focus['items'][0]['id']===(int)$replyId,'focused reply returns only authorized thread target');
+// Synthetic voice bytes on the reply exercise access revocation, not audio codecs.
+q('INSERT INTO mv_post_voice_policy VALUES(1,1) ON DUPLICATE KEY UPDATE enabled=1');q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$replyId,hash('sha256','voice-fixture'),'audio/webm','voice-fixture']);
+check(collect_action(start_action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId]),200,true)==='voice-fixture','voice reply accessible before moderation');
+q('UPDATE mv_post_voice_policy SET enabled=0 WHERE user_id=1');action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
+q('UPDATE mv_post_voice_policy SET enabled=1 WHERE user_id=1');
+q("UPDATE mv_posts SET audience=3 WHERE pk=?",[$real]);action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
+q("UPDATE mv_posts SET audience=0 WHERE pk=?",[$real]);
+check(collect_action(start_action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId]),200,true)==='voice-fixture','voice reads honor policy and audience revocation');
+check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2,'visible reply included before quarantine');
+$jobs=[start_action(3,'p_review_decide',$decision),start_action(3,'p_review_decide',$decision)];$statuses=[];foreach($jobs as $job)$statuses[]=json_decode(collect_action($job,200,true),true,512,JSON_THROW_ON_ERROR)['status'];sort($statuses);check($statuses===[200,409],'concurrent moderation accepts one versioned decision');
+check(count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===0&&(int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===0,'quarantine suppresses parent and replies and reconciles counter');
+check(action(2,'p_get',null,['pk'=>$real])['comment_preview']===null,'quarantined comment excluded from card preview');
+action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
+action(2,'p_cmt_list',null,['pk'=>$real,'focus'=>$replyId],404);
+action(2,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid],404);action(2,'p_cmt_like',['pk'=>$real,'comment'=>$cid,'on'=>true],[],404);
+action(2,'p_cmt_add',array_replace($reply,['client_key'=>bin2hex(random_bytes(16))]),[],404);
+action(3,'p_report',['pk'=>$real,'comment'=>$replyId,'reason'=>'spam'],[],404);
+check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'quarantined thread mention notification suppressed');
+action(3,'p_review_decide',$decision,[],409);
+check((int)q('SELECT COUNT(*) FROM mv_post_review_log WHERE case_key=?',[$case['case_key']])->fetchColumn()===1,'stale duplicate decision adds no audit event');
+$case=array_values(array_filter(action(3,'p_review_list',null,['state'=>2])['items'],fn($x)=>$x['case_key']===$decision['case_key']))[0];
+action(3,'p_review_decide',['case_key'=>$case['case_key'],'state'=>0,'reason'=>'Restore fixture','version'=>$case['version']]);
+check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2&&count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===1,'restore reconciles thread count and visibility');
+check((int)q('SELECT COUNT(*) FROM mv_post_review_log WHERE case_key=?',[$case['case_key']])->fetchColumn()===2,'audit history records quarantine and restoration exactly once');
+action(1,'p_edit',['pk'=>$real,'caption'=>'Followers only','audience'=>1,'comments_mode'=>0]);
+$privateCase=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['case_key']===$case['case_key']))[0];
+check($privateCase['preview']===null&&$privateCase['pk']===null&&!$privateCase['can_decide'],'private review returns metadata only');
+action(3,'p_review_decide',['case_key'=>$privateCase['case_key'],'state'=>2,'reason'=>'Denied','version'=>$privateCase['version']],[],409);
+$ownReviewPost=action(3,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Moderator own post']))['pk'];action(2,'p_report',['pk'=>$ownReviewPost,'reason'=>'spam']);$ownCase=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['pk']===$ownReviewPost))[0];check(!$ownCase['can_decide'],'moderator cannot decide own content');action(3,'p_review_decide',['case_key'=>$ownCase['case_key'],'state'=>2,'reason'=>'Denied','version'=>$ownCase['version']],[],409);action(3,'p_del',['pk'=>$ownReviewPost]);action(3,'p_purge',['pk'=>$ownReviewPost]);
+action(3,'p_get',null,['pk'=>$real],404);check(action(2,'p_get',null,['pk'=>$real])['caption']==='Followers only','real audience change');
+action(3,'p_react',['pk'=>$real,'emoji'=>1],[],404);action(3,'p_cmt_add',array_replace($comment,['client_key'=>bin2hex(random_bytes(16))]),[],404);
+$deleteTest=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Delete replay fixture']))['pk'];action(2,'p_cmt_add',array_replace($comment,['pk'=>$deleteTest,'body'=>'Delete replay','client_key'=>bin2hex(random_bytes(16))]));$deleteCid=action(2,'p_cmt_list',null,['pk'=>$deleteTest])['items'][0]['id'];$delete=['pk'=>$deleteTest,'comment'=>$deleteCid];action(2,'p_cmt_del',$delete);action(2,'p_cmt_del',$delete);action(3,'p_cmt_del',$delete,[],404);check((int)action(2,'p_insights',null,['pk'=>$deleteTest])['cmt_c']===0,'authorized delete replay does not decrement twice');action(2,'p_del',['pk'=>$deleteTest]);action(2,'p_purge',['pk'=>$deleteTest]);
+// Quote path shares the durable publishing fence with the ordinary composer.
+$source=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Quote source','allow_remix'=>true]))['pk'];
+$quoteKey=bin2hex(random_bytes(16));$quote=['source'=>$source,'client_key'=>$quoteKey,'caption'=>'A quote','audience'=>0];
+action(1,'p_publish_cancel',['client_key'=>$quoteKey]);action(1,'p_quote_create',$quote,[],409);
+check(action(1,'p_publish_status',null,['client_key'=>$quoteKey])['state']==='cancelled','cancelled quote cannot bypass ordinary publishing fence');
+$quote['client_key']=bin2hex(random_bytes(16));$quoted=action(2,'p_quote_create',$quote)['pk'];
+check(action(2,'p_quote_create',$quote)['pk']===$quoted&&action(2,'p_publish_status',null,['client_key'=>$quote['client_key']])['pk']===$quoted,'quote retry returns owner-scoped receipt');
+action(2,'p_del',['pk'=>$quoted]);action(2,'p_purge',['pk'=>$quoted]);
+check(action(2,'p_quote_create',$quote)['pk']===$quoted&&!q('SELECT 1 FROM mv_posts WHERE pk=?',[$quoted])->fetchColumn(),'purged quote cannot be recreated by retry');
+action(2,'p_del',['pk'=>$source]);action(2,'p_purge',['pk'=>$source]);
+action(1,'p_del',['pk'=>$real]);action(2,'p_get',null,['pk'=>$real],404);action(1,'p_purge',['pk'=>$real]);check(!q('SELECT 1 FROM mv_posts WHERE pk=?',[$real])->fetchColumn(),'real hard purge');
+
+// Account reports are anonymous, deduplicated and never grant automatic sanctions.
+q('INSERT INTO users(id,username,name,avatar) VALUES(5,\'reportfixture\',\'Report fixture\',\'\')');
+action(2,'p_account_report',['username'=>'reportfixture','reason'=>'spam']);
+action(2,'p_account_report',['username'=>'reportfixture','reason'=>'other']);
+action(5,'p_account_report',['username'=>'reportfixture','reason'=>'spam'],[],404);
+action(2,'p_account_report',['username'=>'not_found_fixture','reason'=>'spam'],[],404);
+$case=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>(int)$x['target_type']===2))[0];
+check((int)$case['reports']===1&&$case['preview']==='@reportfixture'&&$case['can_decide']&&!isset($case['reporter'])&&!isset($case['target_id']),'account reporting deduplicated and reviewer identities protected');
+action(3,'p_review_decide',['case_key'=>$case['case_key'],'state'=>2,'reason'=>'No automatic sanctions','version'=>$case['version']],[],409);
+q('UPDATE users SET priv=1 WHERE id=5');
+$private=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['case_key']===$case['case_key']))[0];
+check($private['preview']===null&&!$private['can_decide'],'private account review hides identity');
+q('UPDATE users SET priv=0 WHERE id=5');q('INSERT INTO blocks VALUES(5,2)');
+action(2,'p_account_report',['username'=>'reportfixture','reason'=>'spam'],[],404);q('DELETE FROM blocks WHERE blocker=5 AND blocked=2');
+$case=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['case_key']===$case['case_key']))[0];
+action(3,'p_review_decide',['case_key'=>$case['case_key'],'state'=>1,'reason'=>'Reviewed public fixture','version'=>$case['version']]);
+check((int)q('SELECT state FROM mv_post_review WHERE case_key=?',[$case['case_key']])->fetchColumn()===1,'account moderation decision audited without sanction');
+$poll=action(5,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Vote retry fixture','poll'=>['First','Second']]))['pk'];
+check(action(2,'p_poll_vote',['pk'=>$poll,'pos'=>0])['vote']===0,'initial poll vote accepted');
+q('UPDATE mv_post_options SET ends=UNIX_TIMESTAMP()-1 WHERE post_id=(SELECT id FROM mv_posts WHERE pk=?)',[$poll]);
+check(action(2,'p_poll_vote',['pk'=>$poll,'pos'=>0])['vote']===0,'committed vote receipt survives poll expiry');
+action(3,'p_poll_vote',['pk'=>$poll,'pos'=>0],[],409);
+$survivor=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Surviving account fixture']))['pk'];
+action(5,'p_react',['pk'=>$survivor,'emoji'=>1]);action(5,'p_cmt_add',['pk'=>$survivor,'body'=>'Delete fixture','parent'=>0,'client_key'=>bin2hex(random_bytes(16))]);
+try{p_deleted_account_cleanup(5);throw new LogicException('Active account cleanup unexpectedly allowed');}catch(RuntimeException $e){check(str_contains($e->getMessage(),'Account still exists'),'active account cleanup refuses without mutation');}
+q('DELETE FROM users WHERE id=5');p_deleted_account_cleanup(5);p_deleted_account_cleanup(5);
+check(!q('SELECT 1 FROM mv_posts WHERE user_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_reports WHERE target_type=2 AND target_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_review WHERE target_type=2 AND target_id=5')->fetchColumn(),'deleted account cascade removes own posts and account reports idempotently');
+$counts=action(2,'p_insights',null,['pk'=>$survivor]);check((int)$counts['like_c']===0&&(int)$counts['cmt_c']===0&&action(2,'p_get',null,['pk'=>$survivor])['caption']==='Surviving account fixture','deleted account cascade preserves other owner and reconciles counters');
+echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";
