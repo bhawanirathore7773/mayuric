@@ -86,34 +86,66 @@ function p_moderator($uid){
 function p_review_enqueue($type,$id){
  q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) VALUES(?,?,?,0,UNIX_TIMESTAMP())',[$type,$id,bin2hex(random_bytes(16))]);
 }
+function p_review_version($r){
+ $n=q('SELECT COUNT(*) FROM mv_post_reports WHERE target_type=? AND target_id=?',[$r['target_type'],$r['target_id']])->fetchColumn();
+ $last=q('SELECT COALESCE(MAX(id),0) FROM mv_post_review_log WHERE case_key=?',[$r['case_key']])->fetchColumn();
+ return hash('sha256',$r['case_key'].':'.$r['state'].':'.$n.':'.$last);
+}
+// Public review only, including quarantined items. Never expose hidden words,
+// private accounts, blocked parties, raw voice bytes or reporter identities.
+function p_review_public($r,$uid){
+ $u=(int)$uid;$type=(int)$r['target_type'];
+ $base="a.priv=0 AND p.audience=0 AND p.deleted_at IS NULL AND p.archived=0 AND p.publish_at<=UNIX_TIMESTAMP() AND (p.expires IS NULL OR p.expires>UNIX_TIMESTAMP()) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=p.user_id) OR (b.blocker=p.user_id AND b.blocked=$u)) AND NOT EXISTS(SELECT 1 FROM mv_post_collabs co WHERE co.post_id=p.id AND co.status=1 AND EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=co.user_id) OR (b.blocker=co.user_id AND b.blocked=$u)))";
+ if($type===0)return q('SELECT p.pk,p.caption preview,p.user_id owner,p.user_id author FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.$base,[$r['target_id']])->fetch();
+ if($type!==1)return false;
+ return q('SELECT p.pk,IF(EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id),NULL,c.body) preview,p.user_id owner,c.user_id author FROM mv_post_comments c JOIN users cu ON cu.id=c.user_id JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id WHERE c.id=? AND '.$base.' AND '.p_comment_visible('c',$uid,false),[$r['target_id']])->fetch();
+}
 function p_review_actions($a,$in,$uid){
  global $db;
  if(!p_moderator($uid))err('Not available',404);
  if($a==='p_review_list'){
    rl('postreviewread:'.$uid,30,60);$state=p_enum($_GET['state']??0,2);
-   // No special access to private content, identities of reporters, or raw audio.
-   $rows=q('SELECT r.case_key,r.target_type,r.state,r.updated,COUNT(*) reports,MAX(rp.created) latest FROM mv_post_review r JOIN mv_post_reports rp ON rp.target_type=r.target_type AND rp.target_id=r.target_id WHERE r.state=? GROUP BY r.case_key,r.target_type,r.state,r.updated ORDER BY reports DESC,latest DESC LIMIT 50',[$state])->fetchAll();
-   foreach($rows as &$r){$reasons=q('SELECT rp.reason,COUNT(*) count FROM mv_post_reports rp JOIN mv_post_review rev ON rev.target_type=rp.target_type AND rev.target_id=rp.target_id WHERE rev.case_key=? GROUP BY rp.reason',[$r['case_key']])->fetchAll();$r['reasons']=$reasons;
-      // Quarantine is reviewable even after suppression. Public source only, no bypass of account privacy.
-      $r['pk']=q('SELECT p.pk FROM mv_post_review rev JOIN mv_posts p ON rev.target_type=0 AND rev.target_id=p.id JOIN users a ON a.id=p.user_id WHERE rev.case_key=? AND a.priv=0 AND p.audience=0 AND p.deleted_at IS NULL AND p.archived=0 AND p.publish_at<=UNIX_TIMESTAMP() AND (p.expires IS NULL OR p.expires>UNIX_TIMESTAMP()) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=p.user_id) OR (b.blocker=p.user_id AND b.blocked=?))',[$r['case_key'],$uid,$uid])->fetchColumn()?:null;
+   $rows=q('SELECT r.case_key,r.target_type,r.target_id,r.state,r.updated,COUNT(*) reports,MAX(rp.created) latest FROM mv_post_review r JOIN mv_post_reports rp ON rp.target_type=r.target_type AND rp.target_id=r.target_id WHERE r.state=? GROUP BY r.case_key,r.target_type,r.target_id,r.state,r.updated ORDER BY reports DESC,latest DESC LIMIT 50',[$state])->fetchAll();
+   foreach($rows as &$r){
+     $r['reasons']=q('SELECT reason,COUNT(*) count FROM mv_post_reports WHERE target_type=? AND target_id=? GROUP BY reason',[$r['target_type'],$r['target_id']])->fetchAll();
+     $public=p_review_public($r,$uid);$r['pk']=$public['pk']??null;$r['preview']=$public['preview']??null;
+     $r['can_decide']=$public&&(int)$public['owner']!==$uid&&(int)$public['author']!==$uid;
+     $r['version']=p_review_version($r);
+     $r['history']=q('SELECT state,created FROM mv_post_review_log WHERE case_key=? ORDER BY id DESC LIMIT 5',[$r['case_key']])->fetchAll();
+     unset($r['target_id']);
    }unset($r);out(['items'=>$rows]);
  }
  if($a==='p_review_decide'){
+   rl('postreviewwrite:'.$uid,30,60);
    $key=p_key($in['case_key']??'');$state=p_enum($in['state']??0,2);$reason=p_text($in['reason']??'',200);if($reason==='')err('Enter a decision reason');
-   $candidate=q('SELECT target_type,target_id FROM mv_post_review WHERE case_key=?',[$key])->fetch();if(!$candidate)err('Case unavailable',404);$db->beginTransaction();if((int)$candidate['target_type']===0)q('SELECT id FROM mv_posts WHERE id=? FOR UPDATE',[$candidate['target_id']]);$r=q('SELECT target_type,target_id,state FROM mv_post_review WHERE case_key=? FOR UPDATE',[$key])->fetch();if(!$r)err('Case unavailable',404);
-   // Post quarantine only; comment reports are triaged, not automatically censored.
-   if($state===2){if((int)$r['target_type']!==0)err('Comment quarantine is not supported',409);
-      if(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND a.priv=0 AND p.audience=0 AND p.deleted_at IS NULL AND p.archived=0 AND p.publish_at<=UNIX_TIMESTAMP() AND (p.expires IS NULL OR p.expires>UNIX_TIMESTAMP()) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=p.user_id) OR (b.blocker=p.user_id AND b.blocked=?))',[$r['target_id'],$uid,$uid])->fetchColumn())err('Public review unavailable',409);
+   $version=$in['version']??null;if(!is_string($version)||!preg_match('/^[a-f0-9]{64}$/D',$version))err('Reload the review queue',409);
+   $candidate=q('SELECT target_type,target_id FROM mv_post_review WHERE case_key=?',[$key])->fetch();if(!$candidate)err('Case unavailable',404);
+   $db->beginTransaction();
+   $postId=(int)$candidate['target_type']===0?$candidate['target_id']:q('SELECT post_id FROM mv_post_comments WHERE id=?',[$candidate['target_id']])->fetchColumn();
+   if(!$postId||!q('SELECT id FROM mv_posts WHERE id=? FOR UPDATE',[$postId])->fetchColumn())err('Case unavailable',404);
+   $r=q('SELECT case_key,target_type,target_id,state FROM mv_post_review WHERE case_key=? FOR UPDATE',[$key])->fetch();if(!$r)err('Case unavailable',404);
+   if(!hash_equals(p_review_version($r),$version))err('Review changed. Reload the queue.',409);
+   $public=p_review_public($r,$uid);
+   if(!$public||(int)$public['owner']===$uid||(int)$public['author']===$uid)err('Public review unavailable',409);
+   if((int)$r['state']!==$state){
+     q('UPDATE mv_post_review SET state=?,updated=UNIX_TIMESTAMP() WHERE case_key=?',[$state,$key]);
+     q('INSERT INTO mv_post_review_log(case_key,moderator,state,reason,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$key,$uid,$state,$reason]);
+     if((int)$r['target_type']===1)p_recount_comments($postId);
    }
-   if((int)$r['state']!==$state){q('UPDATE mv_post_review SET state=?,updated=UNIX_TIMESTAMP() WHERE case_key=?',[$state,$key]);q('INSERT INTO mv_post_review_log(case_key,moderator,state,reason,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$key,$uid,$state,$reason]);}
    $db->commit();out(['ok'=>1]);
  }
  err('Not available',404);
 }
+function p_comment_mod_gate($alias){
+ return "NOT EXISTS(SELECT 1 FROM mv_post_review cr WHERE cr.target_type=1 AND cr.target_id=$alias.id AND cr.state=2) AND ($alias.parent_id IS NULL OR NOT EXISTS(SELECT 1 FROM mv_post_review pr WHERE pr.target_type=1 AND pr.target_id=$alias.parent_id AND pr.state=2))";
+}
+function p_recount_comments($id){
+ q('UPDATE mv_posts p SET cmt_c=(SELECT COUNT(*) FROM mv_post_comments c WHERE c.post_id=p.id AND c.deleted_at IS NULL AND c.hidden=0 AND '.p_comment_mod_gate('c').') WHERE p.id=?',[$id]);
+}
 // Internal aliases and authenticated numeric IDs only, never user-provided SQL.
-function p_comment_visible($alias,$viewer){
+function p_comment_visible($alias,$viewer,$moderation=true){
  $u=(int)$viewer;
- return "$alias.deleted_at IS NULL AND $alias.hidden=0 AND EXISTS(SELECT 1 FROM users cmu WHERE cmu.id=$alias.user_id)
+ return ($moderation?p_comment_mod_gate($alias).' AND ':'')."$alias.deleted_at IS NULL AND $alias.hidden=0 AND EXISTS(SELECT 1 FROM users cmu WHERE cmu.id=$alias.user_id)
  AND NOT EXISTS(SELECT 1 FROM blocks cmb WHERE (cmb.blocker=$u AND cmb.blocked=$alias.user_id) OR (cmb.blocked=$u AND cmb.blocker=$alias.user_id))
  AND ($alias.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments parent_comment JOIN users cpu ON cpu.id=parent_comment.user_id WHERE parent_comment.id=$alias.parent_id AND parent_comment.post_id=$alias.post_id AND parent_comment.deleted_at IS NULL AND parent_comment.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks cbp WHERE (cbp.blocker=$u AND cbp.blocked=parent_comment.user_id) OR (cbp.blocked=$u AND cbp.blocker=parent_comment.user_id))))";
 }
@@ -732,7 +764,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_cmt_like'){$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);if(!empty($in['on']))q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':
-   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=(int)($in['comment']??0);if($cid&&!q('SELECT 1 FROM mv_post_comments c WHERE id=? AND post_id=? AND deleted_at IS NULL AND hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$cid,$id,$uid,$uid])->fetchColumn())err('Comment unavailable',404);
+   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=(int)($in['comment']??0);if($cid){$author=q('SELECT c.user_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$id])->fetchColumn();if(!$author)err('Comment unavailable',404);if((int)$author===$uid)err('Cannot report your own comment');}
    if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid)q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
  default:err('Unknown posts action',404);
  }
