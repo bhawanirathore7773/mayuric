@@ -59,9 +59,21 @@ q('CREATE TABLE IF NOT EXISTS blocks(blocker BIGINT UNSIGNED,blocked BIGINT UNSI
 q('CREATE TABLE IF NOT EXISTS notifs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,type VARCHAR(12),actor BIGINT UNSIGNED,data VARCHAR(40),created INT UNSIGNED,read_at INT UNSIGNED NULL) ENGINE=InnoDB');
 posts_init();posts_init();check(!p_enabled(),'disabled by default');
 q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");check(p_enabled(),'migration and enable marker');
-check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=35,'schema table count');
+check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=36,'schema table count');
+check(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()==='1','file queue migration v11');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
+$retries=0;
+$retryResult=mv_db_transaction(function()use(&$retries){
+ $retries++;q("INSERT INTO settings VALUES('retry_probe','1')");
+ if($retries===1){$e=new PDOException('simulated rolled-back deadlock');$e->errorInfo=['40001',1213,'Deadlock'];throw $e;}
+ return 42;
+});
+check($retries===2&&$retryResult===42&&(int)q("SELECT COUNT(*) FROM settings WHERE k='retry_probe'")->fetchColumn()===1,'contention retry rolls back first attempt and commits exactly once');
+$tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;q("INSERT INTO settings VALUES('no_retry_probe','1')");throw new RuntimeException('unrelated failure');});throw new LogicException('unexpected success');}catch(RuntimeException $e){check($e->getMessage()==='unrelated failure'&&$tries===1&&!q("SELECT 1 FROM settings WHERE k='no_retry_probe'")->fetchColumn(),'unrelated failure rolls back without replay');}
+$tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;$e=new PDOException('lock wait timeout');$e->errorInfo=['HY000',1205,'timeout'];throw $e;},2);throw new LogicException('unexpected success');}catch(PDOException $e){check($tries===2&&!$db->inTransaction(),'contention retry is bounded');}
+mv_db_transaction(fn()=>mv_lock_accounts(2,1,2));check(true,'deterministic account lock accepts existing distinct actors');
+denies(fn()=>mv_db_transaction(fn()=>mv_lock_accounts(999)),404,'deleted actor cannot enter locked write');
 q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED) ENGINE=InnoDB');
 q('CREATE TABLE story_mentions(story_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
 q('CREATE TABLE messages(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,sender_id BIGINT UNSIGNED,receiver_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0,hid_s TINYINT DEFAULT 0,hid_r TINYINT DEFAULT 0) ENGINE=InnoDB');
@@ -161,7 +173,10 @@ $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WH
 foreach([1,2,3,4] as $u){$plan=q('EXPLAIN SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' ORDER BY p.publish_at DESC,p.id DESC LIMIT 13')->fetchAll();echo 'Visibility query plan viewer '.$u.': '.json_encode($plan)."\n";}
 
 $create=['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Real handler @bob #परीक्षा','media'=>[],'poll'=>[],'audience'=>0,'comments_mode'=>0,'hide_likes'=>false];
-$real=action(1,'p_create',$create)['pk'];check(action(1,'p_create',$create)['pk']===$real,'real create idempotency');
+$jobs=[start_action(1,'p_create',$create),start_action(1,'p_create',$create)];$created=array_map(fn($job)=>collect_action($job)['pk'],$jobs);$real=$created[0];
+check($real===$created[1]&&action(1,'p_create',$create)['pk']===$real&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=1 AND client_key=?',[$create['client_key']])->fetchColumn()===1,'parallel create and replay return same post');
+$otherAccount=action(3,'p_create',$create)['pk'];check($otherAccount!==$real,'same attempt key isolated by account');
+action(3,'p_del',['pk'=>$otherAccount]);action(3,'p_purge',['pk'=>$otherAccount]);
 check(action(2,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'real get');
 action(2,'p_insights',null,['pk'=>$real],404);action(2,'p_insights',null,['pk'=>[$real]],404);
 action(2,'p_edit',['pk'=>$real,'caption'=>'Unauthorized'],[],404);
@@ -169,10 +184,10 @@ check(action(1,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'owne
 action(2,'p_view',['keys'=>[[],null,$real,$real]]);action(2,'p_view',['keys'=>[$real]]);
 check((int)action(1,'p_insights',null,['pk'=>$real])['view_c']===1,'malformed view entries ignored and valid view deduplicated');
 action(4,'p_get',null,['pk'=>$real],404);
-check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction');
+$jobs=[start_action(2,'p_react',['pk'=>$real,'emoji'=>1]),start_action(2,'p_react',['pk'=>$real,'emoji'=>1])];foreach($jobs as $job)check(collect_action($job)['like_c']===1,'parallel reaction stays at one');
 check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction idempotency');
 action(2,'p_react',['pk'=>$real,'emoji'=>0]);check(action(1,'p_get',null,['pk'=>$real])['like_c']==0,'real unlike');
-action(2,'p_save',['pk'=>$real,'on'=>true]);action(2,'p_save',['pk'=>$real,'on'=>true]);check(action(1,'p_insights',null,['pk'=>$real])['save_c']==1,'real save idempotency');
+$jobs=[start_action(2,'p_save',['pk'=>$real,'on'=>true]),start_action(2,'p_save',['pk'=>$real,'on'=>true])];foreach($jobs as $job)collect_action($job);check(action(1,'p_insights',null,['pk'=>$real])['save_c']==1,'parallel save idempotency');
 $ck=action(2,'p_col_create',['name'=>'Private collection'])['ck'];
 action(3,'p_col_rename',['collection'=>$ck,'name'=>'Hijacked'],[],404);action(3,'p_col_del',['collection'=>$ck],[],404);action(3,'p_saved',null,['collection'=>$ck],404);action(3,'p_col_item',['pk'=>$real,'collection'=>$ck,'on'=>true],[],404);
 check(action(2,'p_collections')['items'][0]['name']==='Private collection'&&count(action(3,'p_collections')['items'])===0,'collection owner isolation');
@@ -202,9 +217,22 @@ try{
  action(3,'p_media',null,array_replace($query,['pos'=>'bad']),404);
  action(2,'p_edit',['pk'=>$mediaPost,'caption'=>'Private media','audience'=>3,'comments_mode'=>0]);action(3,'p_media',null,$query,404);
  check(collect_action(start_action(2,'p_media',null,$query),200,true)==='ci-fixture-bytes','media privacy change denies foreign bytes and retains owner access');
- action(2,'p_del',['pk'=>$mediaPost]);action(2,'p_purge',['pk'=>$mediaPost]);
+ action(2,'p_del',['pk'=>$mediaPost]);action(2,'p_purge',['pk'=>$mediaPost]);check(!is_file($mediaDir.'/'.$file)&&!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$file])->fetchColumn(),'purge drains durable file queue');
 }finally{putenv('MV_CI_PRIVATE_DIR');if(is_file($mediaDir.'/'.$file))unlink($mediaDir.'/'.$file);rmdir($mediaDir);}
 action(2,'p_draft_del',['revision'=>$latest['revision']]);
+mkdir($privateTestDir,0700);$gcFile=bin2hex(random_bytes(16)).'.jpg';$gcToken=bin2hex(random_bytes(16));file_put_contents($privateTestDir.'/'.$gcFile,'gc-fixture');
+try{
+ q('INSERT INTO mv_post_stage VALUES(?,?,0,?,?,?,1,1,10,UNIX_TIMESTAMP())',[$gcToken,2,$gcFile,$gcFile,$gcFile]);
+ $rows=[['file'=>$gcFile,'thumb'=>$gcFile,'fullfile'=>$gcFile]];
+ $db->beginTransaction();p_queue_files($rows);$db->rollBack();
+ check(!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn()&&is_file($privateTestDir.'/'.$gcFile),'rolled back deletion cannot queue committed media removal');
+ mv_db_transaction(fn()=>p_queue_files($rows));p_gc_files();
+ check(is_file($privateTestDir.'/'.$gcFile)&&q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn(),'cleanup defers referenced file');
+ mv_db_transaction(function()use($gcToken,$rows){q('DELETE FROM mv_post_stage WHERE token=?',[$gcToken]);p_queue_files($rows);});
+ q('UPDATE mv_post_file_gc SET next_try=0 WHERE file=?',[$gcFile]);p_gc_files();
+ check(!is_file($privateTestDir.'/'.$gcFile)&&!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn(),'deferred orphan removed after last reference disappears');
+}finally{if(is_file($privateTestDir.'/'.$gcFile))unlink($privateTestDir.'/'.$gcFile);rmdir($privateTestDir);}
+
 $comment=['pk'=>$real,'parent'=>0,'body'=>'Hey @carol','client_key'=>bin2hex(random_bytes(16))];action(2,'p_cmt_add',$comment);action(2,'p_cmt_add',$comment);
 $list=action(3,'p_cmt_list',null,['pk'=>$real]);check(count($list['items'])===1,'real comment idempotency');
 $other=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Other post']))['pk'];
