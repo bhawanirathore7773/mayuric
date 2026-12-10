@@ -51,9 +51,10 @@ function call_close($c,$st){ // ends a call once and leaves a line in the chat
  q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(?,?,?)',[$c['caller'],$c['callee'],$b]);}
 function call_sweep(){
  foreach(q('SELECT * FROM calls WHERE (state="ring" AND t0<UNIX_TIMESTAMP()-45) OR (state="live" AND hb<UNIX_TIMESTAMP()-30) LIMIT 20')->fetchAll() as $c)call_close($c,$c['state']==='live'?'ended':'missed');}
+function live_call_allowed($peer){global $uid;return !is_blocked($uid,(int)$peer)&&(!chat_locked($uid,(int)$peer)||chat_granted());}
 function cur_call(){
  global $uid;if(mt_rand(1,8)===1)call_sweep();
- try{return q('SELECT c.id,c.caller fr,u.name,u.username,u.avatar,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 ORDER BY c.id DESC LIMIT 1',[$uid])->fetch()?:null;}catch(Throwable $e){return null;}}
+ try{return q('SELECT c.id,c.caller fr,u.name,u.username,u.avatar,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch()?:null;}catch(Throwable $e){return null;}}
 function connected($a,$b){return (bool)q('SELECT 1 FROM follows WHERE status=1 AND ((follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)) LIMIT 1',[$a,$b,$b,$a])->fetch();}
 function is_blocked($a,$b){return (bool)q('SELECT 1 FROM blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?) LIMIT 1',[$a,$b,$b,$a])->fetch();}
 function notify($to,$type,$actor=0,$data=''){
@@ -275,6 +276,7 @@ case 'block':
  mv_db_transaction(function()use($uid,$b){mv_lock_accounts($uid,$b);
  q('INSERT IGNORE INTO blocks VALUES(?,?)',[$uid,$b]);
  q('DELETE FROM follows WHERE (follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)',[$uid,$b,$b,$uid]);
+ q('UPDATE calls SET state="ended",t1=UNIX_TIMESTAMP() WHERE state IN("ring","live") AND ((caller=? AND callee=?) OR (caller=? AND callee=?))',[$uid,$b,$b,$uid]);
  q('DELETE FROM notifs WHERE (user_id=? AND actor=?) OR (user_id=? AND actor=?)',[$uid,$b,$b,$uid]);});out(['ok'=>1]);
 case 'unblock':
  if(!$post)err('POST required',405);$b=(int)($in['id']??0);
@@ -513,7 +515,7 @@ case 'g_join':
  out(['gk'=>$g['gk']]);
 case 'g_leave':
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
- gsys($gid,'left');q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$uid]);
+ gsys($gid,'left');q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$uid]);q('UPDATE gcall_p p JOIN gcalls c ON c.id=p.call_id SET p.left_t=UNIX_TIMESTAMP() WHERE c.group_id=? AND p.user_id=? AND p.left_t=0',[$gid,$uid]);
  if(!q('SELECT 1 FROM gmembers WHERE group_id=? AND role=1',[$gid])->fetch())q('UPDATE gmembers SET role=1 WHERE group_id=? ORDER BY joined LIMIT 1',[$gid]);
  if(!q('SELECT 1 FROM gmembers WHERE group_id=?',[$gid])->fetch()){q('DELETE FROM gmsgs WHERE group_id=?',[$gid]);q('DELETE FROM ginvites WHERE group_id=?',[$gid]);q('DELETE FROM cgroups WHERE id=?',[$gid]);}
  out(['ok'=>1]);
@@ -531,7 +533,7 @@ case 'g_role':
 case 'g_kick':
  $gid=gid_of((string)($in['gk']??''));if(!$gid||!gadmin($gid))err('Only admins can do this',403);
  $t=(int)($in['id']??0);if($t===$uid||$t===(int)q('SELECT owner FROM cgroups WHERE id=?',[$gid])->fetchColumn())err("You can't remove this member",403);
- q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$t]);gsys($gid,'removed '.q('SELECT name FROM users WHERE id=?',[$t])->fetchColumn());out(['ok'=>1]);
+ q('DELETE FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$t]);q('UPDATE gcall_p p JOIN gcalls c ON c.id=p.call_id SET p.left_t=UNIX_TIMESTAMP() WHERE c.group_id=? AND p.user_id=? AND p.left_t=0',[$gid,$t]);gsys($gid,'removed '.q('SELECT name FROM users WHERE id=?',[$t])->fetchColumn());out(['ok'=>1]);
 case 'gc_start':
  rl('gcs:'.$uid,20,600);gc_sweep();
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
@@ -546,13 +548,13 @@ case 'gc_start':
  out(['id'=>$cid,'video'=>$vid,'peers'=>$peers]);
 case 'gc_poll':
  $cid=(int)($_GET['id']??0);$c=q('SELECT * FROM gcalls WHERE id=?',[$cid])->fetch();
- if(!$c||!q('SELECT 1 FROM gmembers WHERE group_id=? AND user_id=?',[$c['group_id'],$uid])->fetch())out(['ended'=>1]);
+ if(!$c||!$c['active']||!q('SELECT 1 FROM gmembers m JOIN gcall_p p ON p.user_id=m.user_id AND p.call_id=? AND p.left_t=0 WHERE m.group_id=? AND m.user_id=?',[$cid,$c['group_id'],$uid])->fetch())out(['ended'=>1]);
  q('UPDATE gcall_p SET hb=UNIX_TIMESTAMP() WHERE call_id=? AND user_id=? AND left_t=0',[$cid,$uid]);
- out(['ended'=>(int)!$c['active'],'peers'=>q('SELECT u.id,u.username,u.name,u.avatar FROM gcall_p p JOIN users u ON u.id=p.user_id WHERE p.call_id=? AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20 AND p.user_id<>?',[$cid,$uid])->fetchAll(),'sigs'=>q('SELECT id,from_u,kind,data FROM gsig WHERE call_id=? AND to_u=? AND id>? ORDER BY id LIMIT 60',[$cid,$uid,(int)($_GET['since']??0)])->fetchAll()]);
+ out(['ended'=>(int)!$c['active'],'peers'=>q('SELECT u.id,u.username,u.name,u.avatar FROM gcall_p p JOIN gcalls c ON c.id=p.call_id JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=p.user_id JOIN users u ON u.id=p.user_id WHERE p.call_id=? AND p.left_t=0 AND p.hb>UNIX_TIMESTAMP()-20 AND p.user_id<>?',[$cid,$uid])->fetchAll(),'sigs'=>q('SELECT s.id,s.from_u,s.kind,s.data FROM gsig s JOIN gcalls c ON c.id=s.call_id JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=s.from_u WHERE s.call_id=? AND s.to_u=? AND s.id>? ORDER BY s.id LIMIT 60',[$cid,$uid,(int)($_GET['since']??0)])->fetchAll()]);
 case 'gc_sig':
  $cid=(int)($in['id']??0);$to=(int)($in['to']??0);$k=(string)($in['kind']??'');$d=(string)($in['data']??'');
  if(!in_array($k,['offer','answer','ice'],true)||strlen($d)>30000)err('Bad signal');
- if((int)q('SELECT COUNT(*) FROM gcall_p WHERE call_id=? AND user_id IN(?,?) AND left_t=0',[$cid,$uid,$to])->fetchColumn()!==2)err('Not in this call');
+ if((int)q('SELECT COUNT(*) FROM gcall_p p JOIN gcalls c ON c.id=p.call_id AND c.active=1 JOIN gmembers m ON m.group_id=c.group_id AND m.user_id=p.user_id WHERE p.call_id=? AND p.user_id IN(?,?) AND p.left_t=0',[$cid,$uid,$to])->fetchColumn()!==2)err('Not in this call');
  q('INSERT INTO gsig(call_id,from_u,to_u,kind,data) VALUES(?,?,?,?,?)',[$cid,$uid,$to,$k,$d]);out(['ok'=>1]);
 case 'gc_leave':
  $cid=(int)($in['id']??0);q('UPDATE gcall_p SET left_t=UNIX_TIMESTAMP() WHERE call_id=? AND user_id=?',[$cid,$uid]);gc_sweep();
@@ -635,7 +637,7 @@ case 'push_unsub':
 case 'push_test':out(['result'=>push_to($uid)]);
 case 'notif':
  try{q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]);}catch(Throwable $e){}
- $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
+ $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
  if($cl&&chat_locked($uid,(int)$cl['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'Incoming call','private'=>1,'h'=>'#/home']);
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
  $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages z WHERE z.receiver_id=? AND z.read_at IS NULL AND z.hid_r=0 AND z.deleted=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs ap WHERE ap.user_id=z.receiver_id AND ap.peer_id=z.sender_id AND ap.archived=1)) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
@@ -729,17 +731,17 @@ case 'call_start':
  q('INSERT INTO calls(caller,callee,offer,t0,hb) VALUES(?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$uid,$w,(string)($in['offer']??'')]);
  done($w,['id'=>(int)$db->lastInsertId()]);
 case 'call_answer':
- $c=q('SELECT caller FROM calls WHERE id=? AND callee=?',[(int)($in['id']??0),$uid])->fetchColumn();if($c)chat_require((int)$c);
+ $c=q('SELECT caller FROM calls WHERE id=? AND callee=?',[(int)($in['id']??0),$uid])->fetchColumn();if($c&&!live_call_allowed((int)$c))err('Call unavailable',403);
  if(!q('UPDATE calls SET state="live",answer=?,t2=UNIX_TIMESTAMP(),hb=UNIX_TIMESTAMP() WHERE id=? AND callee=? AND state="ring"',[(string)($in['answer']??''),(int)($in['id']??0),$uid])->rowCount())err('Call is no longer available');
  out(['ok'=>1]);
 case 'call_ice':
- $c=q('SELECT id FROM calls WHERE id=? AND state IN("ring","live") AND (caller=? OR callee=?)',[(int)($in['id']??0),$uid,$uid])->fetch();$cd=(string)($in['cand']??'');
+ $c=q('SELECT id,caller,callee FROM calls WHERE id=? AND state IN("ring","live") AND (caller=? OR callee=?)',[(int)($in['id']??0),$uid,$uid])->fetch();if($c&&!live_call_allowed($c['caller']==$uid?$c['callee']:$c['caller']))err('Call unavailable',403);$cd=(string)($in['cand']??'');
  if($c&&strlen($cd)<2000)q('INSERT INTO call_ice(call_id,from_u,cand) VALUES(?,?,?)',[$c['id'],$uid,$cd]);
  out(['ok'=>1]);
 case 'call_poll':
  $id=(int)($_GET['id']??0);
  $c=q('SELECT * FROM calls WHERE id=? AND (caller=? OR callee=?)',[$id,$uid,$uid])->fetch();
- if(!$c)out(['state'=>'ended','cand'=>[]]);chat_require((int)($c['caller']==$uid?$c['callee']:$c['caller']));
+ if(!$c)out(['state'=>'ended','cand'=>[]]);if(!live_call_allowed($c['caller']==$uid?$c['callee']:$c['caller']))out(['state'=>'ended','cand'=>[]]);
  if(mt_rand(1,6)===1)call_sweep();
  q('UPDATE calls SET hb=UNIX_TIMESTAMP() WHERE id=? AND state IN("ring","live")',[$id]);
  $c=q('SELECT * FROM calls WHERE id=?',[$id])->fetch();$mc=$c['caller']==$uid;
