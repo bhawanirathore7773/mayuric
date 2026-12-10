@@ -113,6 +113,8 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
  await page.unroute('**/api.php?a=p_create');
  await page.reload();await expect(pending).toBeVisible();
  await expect(pending).toContainText('Unfinished post');
+ await expect(pending.locator('img.mp-publish-preview')).toBeVisible();
+ await expect.poll(()=>pending.locator('img.mp-publish-preview').evaluate(im=>im.complete&&im.naturalWidth>0)).toBe(true);
  // Real browser offline mode. No request is allowed to complete while offline.
  await ctx.setOffline(true);await pending.getByRole('button',{name:'Retry',exact:true}).click();
  await expect(pending).toContainText('Waiting for connection');
