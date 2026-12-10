@@ -86,14 +86,7 @@ function thread_peer($tk){ // chat token -> the other person, only if I am part 
  $r=q('SELECT a,b FROM threads WHERE tk=?',[$tk])->fetch();
  if(!$r||((int)$r['a']!==$uid&&(int)$r['b']!==$uid))return 0;
  return (int)$r['a']===$uid?(int)$r['b']:(int)$r['a'];}
-function rl($k,$max,$sec){ // sliding-window rate limit
- $k=substr($k,0,64);
- try{
-  q('INSERT INTO rl(k,t) VALUES(?,UNIX_TIMESTAMP())',[$k]);
-  if(mt_rand(1,40)===1)q('DELETE FROM rl WHERE t<UNIX_TIMESTAMP()-3600');
-  $n=(int)q('SELECT COUNT(*) FROM rl WHERE k=? AND t>UNIX_TIMESTAMP()-?',[$k,$sec])->fetchColumn();
- }catch(PDOException $e){q('CREATE TABLE IF NOT EXISTS rl(k VARCHAR(64) NOT NULL,t INT UNSIGNED NOT NULL,KEY(k,t)) ENGINE=InnoDB');return;}
- if($n>$max)err('Too many requests. Please slow down.',429);}
+define('MAYURIC_RATE_LIMIT',true);require __DIR__.'/rate_limit.php';
 function presence($w){ // activity status, only visible when both people keep it switched on
  global $uid;
  $r=q('SELECT u.act,(SELECT act FROM users WHERE id=?) me_act,TIMESTAMPDIFF(SECOND,u.last_seen,NOW()) ago FROM users u WHERE u.id=?',[$uid,$w])->fetch();
