@@ -33,7 +33,7 @@ try{
  $sqlMode=explode(',',(string)q('SELECT @@SESSION.sql_mode')->fetchColumn());
  if(in_array('ANSI_QUOTES',$sqlMode,true))fail('ANSI_QUOTES is incompatible with existing legacy SQL');
  $required=['settings'=>['k','v'],'users'=>['id','username','name','pass','bio','avatar','last_seen'],'follows'=>['follower_id','followee_id'],'messages'=>['id','sender_id','receiver_id','body','created_at']];
- $columns=[];foreach(q('SELECT table_name,column_name FROM information_schema.columns WHERE table_schema=DATABASE()')->fetchAll() as $c)$columns[$c['table_name']][$c['column_name']]=true;
+ $columns=[];foreach(q('SELECT table_name AS table_name,column_name AS column_name FROM information_schema.columns WHERE table_schema=DATABASE()')->fetchAll() as $c)$columns[$c['table_name']][$c['column_name']]=true;
  foreach($required as $table=>$cols)foreach($cols as $col)if(empty($columns[$table][$col]))fail('Missing legacy base column: '.$table.'.'.$col);
  foreach(['settings','users','follows','messages'] as $table)if(strtolower((string)q('SELECT engine FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?',[$table])->fetchColumn())!=='innodb')fail('Legacy table must use InnoDB: '.$table);
  $flag=q("SELECT v FROM settings WHERE k='mv_posts_enabled'")->fetchColumn();
