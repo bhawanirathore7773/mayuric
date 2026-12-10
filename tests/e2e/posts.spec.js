@@ -217,3 +217,19 @@ test('offline poll and comment recovery, account reports and comment notificatio
   }finally{await ctx.setOffline(false)}
  }finally{await owner.close()}
 });
+
+// Exercise the new conditional edit and tombstone replay on a real loaded thread.
+test('loaded comment can be edited and deleted offline then reconciled',async({browser,page})=>{
+ await uiLogin(page);const ctx=page.context(),owner=await account(browser,'e2e_follower');
+ try{
+  const created=await (await req(owner,'p_create',{data:post('Offline mutation '+attempt())})).json();
+  const body='Original '+attempt(),edited='Edited '+attempt();await req(ctx,'p_cmt_add',{data:{pk:created.pk,parent:0,body,client_key:attempt()}});
+  await page.goto('/#/p/'+created.pk);const card=page.locator('.mp-post-viewer .mp-card');await expect(card).toBeVisible();await card.getByRole('button',{name:'Comments',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Comments'}),row=dialog.locator('.mp-comment').filter({hasText:body});await expect(row).toBeVisible();
+  await ctx.setOffline(true);await row.getByRole('button',{name:'Edit',exact:true}).click();await row.locator('textarea').fill(edited);await row.getByRole('button',{name:'Save edit',exact:true}).click();await expect(dialog).toContainText('Edit queued');
+  await ctx.setOffline(false);await expect.poll(async()=>{const x=await (await req(owner,'p_cmt_list',{params:{pk:created.pk}})).json();return x.items.some(v=>v.body===edited)}).toBe(true);
+  const editedRow=dialog.locator('.mp-comment').filter({hasText:edited});await expect(editedRow.getByRole('button',{name:'Delete',exact:true})).toBeVisible();
+  await ctx.setOffline(true);await editedRow.getByRole('button',{name:'Delete',exact:true}).click();await expect(dialog).toContainText('Comment deletion queued');
+  await ctx.setOffline(false);await expect.poll(async()=>{const x=await (await req(owner,'p_cmt_list',{params:{pk:created.pk}})).json();return x.items.length}).toBe(0);await expect(dialog).toContainText('No comments yet');
+ }finally{await ctx.setOffline(false);await owner.close()}
+});
