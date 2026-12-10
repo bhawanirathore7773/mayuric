@@ -108,7 +108,10 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
   console.log('E2E_COMPOSER_STATE '+JSON.stringify(await page.evaluate(()=>({open:!!document.querySelector('dialog[open]'),footer:document.querySelector('.mp-composer-footer')?.innerText,button:document.querySelector('.mp-composer-footer button')?.disabled,home:!!document.querySelector('.mp-home'),online:navigator.onLine,toast:document.querySelector('#toast')?.innerText}))));
   throw e;
  }
- await expect.poll(()=>receipt?.pk).toMatch(/^[A-Za-z0-9]{11}$/);
+ try{await expect.poll(()=>receipt?.pk).toMatch(/^[A-Za-z0-9]{11}$/)}catch(e){
+  console.log('E2E_PUBLISH_STATE '+JSON.stringify(await page.evaluate(()=>({pending:document.querySelector('.mp-publish-state')?.innerText,locks:typeof navigator.locks?.request,online:navigator.onLine}))));
+  throw e;
+ }
  await expect(pending.getByRole('button',{name:'Retry',exact:true})).toBeVisible();
  await page.unroute('**/api.php?a=p_create');
  await page.reload();await expect(pending).toBeVisible();
