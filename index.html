@@ -271,7 +271,7 @@ body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] n
 .native-holding{background:var(--bg2)!important;transform:scale(.985);transition:transform .13s ease,background .13s}.b.native-holding{filter:brightness(1.12)}
 .lock-panel{inset:auto 0 auto 0;top:var(--top,0);height:var(--vh,100dvh);align-items:flex-end}.lock-panel .sp{max-height:100%;overflow-y:auto;overscroll-behavior:contain}.lock-panel [hidden]{display:none!important}.lock-title{font-size:21px;font-weight:800;padding:5px 8px}.lock-hint{font-size:13px;color:var(--mut);text-align:center;padding:8px 10px}.lock-choice{display:flex;align-items:center;gap:14px;text-align:left;border:1px solid var(--bd);background:var(--bg);padding:15px;border-radius:16px;width:100%;margin:8px 0}.lock-choice svg{width:27px;height:27px;color:var(--ac)}.lock-choice small{display:block;color:var(--mut);margin-top:4px}.lock-choice:disabled{opacity:.45}.lock-dots{display:flex;align-items:center;justify-content:center;gap:9px;min-height:34px;padding:8px}.lock-dots i{width:11px;height:11px;border-radius:50%;border:1px solid var(--mut)}.lock-dots i.on{background:var(--ac);border-color:var(--ac)}.lock-keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:8px auto;width:min(100%,320px)}.lock-keypad button{border:0;border-radius:15px;background:var(--bg);font-size:21px;height:44px;touch-action:manipulation}.lock-keypad button:active{background:var(--ac);color:white}.lock-grid{width:min(65vw,218px);aspect-ratio:1;display:block;position:relative;touch-action:none;user-select:none;-webkit-touch-callout:none}.lock-grid svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.lock-grid .pattern-dot{position:absolute;transform:translate(-50%,-50%);width:49px;height:49px;background:none;border:0;display:grid;place-items:center;touch-action:none}.lock-grid .pattern-dot::after{width:17px;height:17px}.lock-grid .pattern-dot.on::after{box-shadow:0 0 0 7px #8374ff44}.lock-grid .pattern-dot:focus-visible{outline:2px solid var(--ac)}
 .rp button{width:36px;height:36px;display:grid;place-items:center;flex:none;border:0;border-radius:50%;background:none;color:var(--mut);touch-action:manipulation}.rp button svg{width:19px;height:19px}.am{bottom:var(--attach-bottom,74px);transform-origin:bottom left}.am.on{animation:attach-in .19s cubic-bezier(.2,.8,.2,1)}@keyframes attach-in{from{opacity:0;transform:translateY(9px) scale(.98)}to{opacity:1;transform:none}}
-.gif-dock{will-change:height}.gif-dock.slide-in{transition:height .25s cubic-bezier(.2,.75,.2,1)}.gif-dock .gif-head,.gif-dock .gif-scroll,.gif-dock #gifcats,.gif-dock #gifcredit{animation:gif-rise .24s cubic-bezier(.2,.8,.2,1) both}@keyframes gif-rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}@media(prefers-reduced-motion:reduce){.gif-dock.slide-in{transition:none}.gif-dock *{animation:none!important}}
+.gif-dock{will-change:height}.gif-dock.slide-in{transition:height .25s cubic-bezier(.2,.75,.2,1)}.gif-dock.returning{pointer-events:none}.gif-dock.returning>*{animation:gif-drop .19s ease both}@keyframes gif-drop{to{opacity:0;transform:translateY(12px)}}.gif-dock .gif-head,.gif-dock .gif-scroll,.gif-dock #gifcats,.gif-dock #gifcredit{animation:gif-rise .24s cubic-bezier(.2,.8,.2,1) both}@keyframes gif-rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}@media(prefers-reduced-motion:reduce){.gif-dock.slide-in{transition:none}.gif-dock *{animation:none!important}}
 </style></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -525,20 +525,23 @@ function fwSheet(m){
  $('#fq').oninput=e=>{clearTimeout(tt);const q=e.target.value.trim();tt=setTimeout(async()=>{if(!q)return draw(inbox);try{draw(await api('search&q='+encodeURIComponent(q)))}catch{}},200)};
  d.onclick=async ev=>{if(ev.target===d)return d.remove();const b=ev.target.closest('[data-s]');if(!b||b.disabled)return;b.disabled=1;
   try{await api('forward',{id:m.id,to:[+b.dataset.s]});b.textContent='Sent ✓';b.classList.add('on');if(peer&&peer.id==b.dataset.s)openChat(peer.tk)}catch(x){toast(x.message);b.disabled=0}}}
-function gest(M){ // long-press = menu, swipe either way = reply, double-tap = ❤️
- let st=null,lt=0,le=null;
- M.addEventListener('pointerdown',e=>{const b=e.target.closest('.b');if(!b||!b._m||e.button>0||e.target.closest('audio'))return;
-  st={b,x:e.clientX,y:e.clientY,dx:0,drag:0,lp:0,tm:setTimeout(()=>{if(st&&!st.drag){st.lp=1;feedback(12);b.classList.add('native-holding');if(e.pointerType!=='touch'){st.shown=true;sheet(b._m)}}},380)}});
- M.addEventListener('pointermove',e=>{if(!st)return;const dx=e.clientX-st.x,dy=e.clientY-st.y;
-  if(!st.drag&&Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy)*1.5){st.drag=1;clearTimeout(st.tm);st.b.style.transition='none'}
-  else if(!st.drag&&Math.abs(dy)>8)clearTimeout(st.tm);
-  if(st.drag){st.b.classList.remove('native-holding');st.dx=dx;st.b.style.transform='translateX('+Math.max(-70,Math.min(70,dx))+'px)'}});
- const end=e=>{if(!st)return;clearTimeout(st.tm);const s=st;st=null;
-  if(s.drag){s.b.style.transition='transform .2s';s.b.style.transform='';if(Math.abs(s.dx)>=56)startReply(s.b._m);return}
-  s.b.classList.remove('native-holding');if(s.lp){if(!s.shown&&e.type==='pointerup')sheet(s.b._m);return}if(e.type==='pointercancel')return;
-  const m=s.b._m,n=Date.now();if(m.id&&!m.d&&le===s.b&&n-lt<320){react(m,'❤️');lt=0}else{lt=n;le=s.b}};
- M.addEventListener('pointerup',end);M.addEventListener('pointercancel',end);
- M.addEventListener('contextmenu',e=>{const b=e.target.closest('.b');if(b&&b._m){e.preventDefault();if(!st)sheet(b._m);else if(!st.lp){clearTimeout(st.tm);st.lp=1;feedback(12);b.classList.add('native-holding')}}})}
+
+function gest(M){ // touch release opens menu; horizontal gesture replies without moving the keyboard
+ let st=null,lt=0,le=null,skipUntil=0;
+ function start(b,id,x,y,isTouch){if(st){clearTimeout(st.tm);st.b.classList.remove('native-holding')}const s=st={b,id,x,y,dx:0,drag:false,lp:false,shown:false,touch:isTouch};s.tm=setTimeout(()=>{if(st!==s||s.drag)return;s.lp=true;feedback(12);b.classList.add('native-holding');window.getSelection()?.removeAllRanges();if(!s.touch){s.shown=true;sheet(b._m)}},400)}
+ function move(id,x,y){const s=st;if(!s||s.id!==id)return false;const dx=x-s.x,dy=y-s.y;if(s.lp){if(Math.hypot(dx,dy)>14){clearTimeout(s.tm);s.b.classList.remove('native-holding');st=null}return false}if(!s.drag&&Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy)*1.5){s.drag=true;clearTimeout(s.tm);s.b.style.transition='none'}else if(!s.drag&&Math.abs(dy)>9){clearTimeout(s.tm);st=null;return false}if(s.drag){s.dx=dx;s.b.style.transform='translateX('+Math.max(-70,Math.min(70,dx))+'px)';return true}return false}
+ function end(id,cancel=false){const s=st;if(!s||s.id!==id)return false;clearTimeout(s.tm);st=null;s.b.classList.remove('native-holding');if(s.drag){s.b.style.transition='transform .2s';s.b.style.transform='';skipUntil=Date.now()+500;if(!cancel&&Math.abs(s.dx)>=56)startReply(s.b._m);return true}if(s.lp){skipUntil=Date.now()+650;if(!cancel&&!s.shown)sheet(s.b._m);return true}if(cancel)return false;const m=s.b._m,n=Date.now();if(m.id&&!m.d&&le===s.b&&n-lt<320){feedback(8);react(m,'❤️');lt=0;return true}lt=n;le=s.b;return false}
+ const bubble=e=>{const b=e.target.closest?.('.b');return b&&b._m&&!e.target.closest?.('audio,button')?b:null};
+ M.addEventListener('pointerdown',e=>{const b=bubble(e);if(b&&e.pointerType!=='touch'&&e.button===0)start(b,e.pointerId,e.clientX,e.clientY,false)});
+ M.addEventListener('pointermove',e=>{if(e.pointerType!=='touch')move(e.pointerId,e.clientX,e.clientY)});
+ for(const ev of ['pointerup','pointercancel'])M.addEventListener(ev,e=>{if(e.pointerType!=='touch')end(e.pointerId,ev==='pointercancel')});
+ M.addEventListener('touchstart',e=>{const b=bubble(e);if(!b||e.touches.length!==1)return;const t=e.changedTouches[0];start(b,'t'+t.identifier,t.clientX,t.clientY,true)},{passive:true});
+ M.addEventListener('touchmove',e=>{const s=st;if(!s?.touch)return;const t=[...e.changedTouches].find(t=>'t'+t.identifier===s.id);if(t&&move(s.id,t.clientX,t.clientY))e.preventDefault()},{passive:false});
+ M.addEventListener('touchend',e=>{const s=st;if(!s?.touch||![...e.changedTouches].some(t=>'t'+t.identifier===s.id))return;if(s.lp||s.drag){e.preventDefault();end(s.id)}else end(s.id)},{passive:false});
+ M.addEventListener('touchcancel',()=>{if(st?.touch)end(st.id,true)},{passive:true});
+ M.addEventListener('contextmenu',e=>{const b=e.target.closest?.('.b');if(!b||!b._m)return;e.preventDefault();if(st?.touch){clearTimeout(st.tm);if(!st.lp){st.lp=true;feedback(12);b.classList.add('native-holding')}}else if(!st?.shown)sheet(b._m)});
+ M.addEventListener('click',e=>{if(Date.now()<skipUntil){e.preventDefault();e.stopImmediatePropagation()}},true)
+}
 // ================= celebration animations =================
 const FXS={birthday:['🎂','Birthday wish','#ff5fa2','#ff9d4d',n=>`Happy Birthday, ${n} 🎂`],congrats:['🎉','Congratulations','#6a5cff','#ffb703',n=>`Congratulations, ${n} 🏆`],love:['❤️','Love','#ff2d6f','#ff7a9c',n=>`Sending you love, ${n} 💕`],thanks:['🙏','Thank you','#f59e0b','#d97706',n=>`Thank you, ${n} 🙏`],cold:['❄️','Cold wave','#38bdf8','#6366f1',n=>`Brrr… it's freezing! 🥶`]};
 const FXR=/^\[\[fx:(birthday|congrats|love|thanks|cold)(:c)?\]\]$/;
@@ -1468,10 +1471,10 @@ function closeGifDock(focus=false,returning=false){
  clearTimeout(gifSwitchTimer);if(gifReturnDispose){gifReturnDispose();gifReturnDispose=null}
  const dock=$('#gifdock'),tx=$('#tx'),wasOpen=gifDockOpen;gifDockOpen=false;
  if(gifDockDispose){gifDockDispose();gifDockDispose=null}document.documentElement.classList.remove('gif-open');
- const remove=()=>{if(dock){dock.hidden=true;dock.replaceChildren();dock.classList.remove('searching','slide-in')}};
+ const remove=()=>{if(dock){dock.hidden=true;dock.replaceChildren();dock.classList.remove('searching','slide-in','returning')}};
  if(wasOpen&&dock&&tx&&(focus||returning)&&touch){
   const from=window.visualViewport?.height||innerHeight,initial=dock.getBoundingClientRect().height;
-  dock.replaceChildren();dock.classList.remove('searching');
+  dock.classList.remove('searching','slide-in');dock.classList.add('returning');
   const shrink=()=>{const height=window.visualViewport?.height||innerHeight;dock.style.setProperty('--gif-h',Math.max(0,initial-Math.max(0,from-height))+'px')};
   const finish=()=>{window.visualViewport?.removeEventListener('resize',shrink);clearTimeout(timer);remove();gifReturnDispose=null;fit(1)};
   const timer=setTimeout(finish,460);window.visualViewport?.addEventListener('resize',shrink);gifReturnDispose=finish;
@@ -1495,7 +1498,7 @@ async function gifPicker(){
  const before=window.visualViewport?.height||innerHeight,baseline=Math.max(fullViewport,innerHeight,before),gap=baseline-before;
  if(gap>100)lastKeyboardHeight=gap;
  const goal=Math.max(180,Math.min(lastKeyboardHeight,Math.floor(baseline*.57)));
- o.classList.remove('slide-in');o.style.setProperty('--gif-h','0px');o.hidden=false;gifDockOpen=true;document.documentElement.classList.add('gif-open');composerState();
+ o.classList.remove('slide-in','returning');o.style.setProperty('--gif-h','0px');o.hidden=false;gifDockOpen=true;document.documentElement.classList.add('gif-open');composerState();
  o.innerHTML='<div class="grab"></div><div class="gif-head"><input id="gifquery" placeholder="Search GIFs" autocomplete="off" aria-label="Search GIFs"><div id="gifsources"></div></div><div class="gif-scroll"><div class="gif-grid" id="gifgrid" aria-live="polite">Loading GIFs…</div><button class="btn ghost" id="gifmore" hidden>Load more</button></div><div class="gif-categories" id="gifcats"></div><div class="gif-credit" id="gifcredit"></div>';
  // While the system keyboard animates away, consume only the portion already freed.
  function dockFit(){if(!gifDockOpen||!o.isConnected)return;const height=window.visualViewport?.height||innerHeight;if(o.classList.contains('searching'))return;const stillKeyboard=Math.max(0,baseline-height);o.style.setProperty('--gif-h',Math.max(0,goal-stillKeyboard)+'px')}
