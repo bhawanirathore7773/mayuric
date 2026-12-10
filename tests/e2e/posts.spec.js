@@ -43,6 +43,14 @@ test('real login, CSRF, session revocation and cross-account access',async({brow
   await req(outsider,'p_create',{data:post('Foreign stage',{media:[{token:upload.token,alt:'test'}]}),status:409});
   const data=post('Private HTTP fixture',{audience:3,media:[{token:upload.token,alt:'Fixture image'}]});
   const created=await (await req(ctx,'p_create',{data})).json();
+  const meta=await (await req(ctx,'p_get',{params:{pk:created.pk}})).json();
+  expect(meta.media[0].lqip).toMatch(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/);
+  expect(meta.media[0].lqip.length).toBeLessThanOrEqual(600);
+  const dims=await page.evaluate(async value=>{const im=new Image();im.src=value;await im.decode();return [im.naturalWidth,im.naturalHeight]},meta.media[0].lqip);
+  expect(dims).toEqual([12,12]);
+  await req(ctx,'p_edit',{data:{pk:created.pk,sensitive:true}});
+  expect((await (await req(ctx,'p_get',{params:{pk:created.pk}})).json()).media[0].lqip).toBeNull();
+  await req(ctx,'p_edit',{data:{pk:created.pk,sensitive:false}});
   const url={pk:created.pk,pos:0,v:'feed'};
   const media=await req(ctx,'p_media',{params:url});
   expect(media.headers()['cache-control']).toContain('no-store');expect(media.headers()['cross-origin-resource-policy']).toBe('same-origin');
@@ -173,4 +181,35 @@ test('Chromium actual network throttling and usable feed',async({page,browserNam
   await expect(page.locator('.mp-home')).toBeVisible();
   await expect(page.locator('.mp-home .mp-items')).not.toHaveAttribute('aria-busy','true');
  }finally{await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});await cdp.detach()}
+});
+
+test('offline poll and comment recovery, account reports and comment notification links',async({browser,page})=>{
+ await uiLogin(page);const ctx=page.context(),owner=await account(browser,'e2e_follower');
+ try{
+  const created=await (await req(owner,'p_create',{data:post('Offline poll '+attempt(),{poll:['First choice','Second choice']})})).json();
+  await page.goto('/#/p/'+created.pk);const card=page.locator('.mp-post-viewer .mp-card');await expect(card).toBeVisible();
+  await ctx.setOffline(true);
+  try{
+   await card.getByRole('button',{name:'First choice',exact:true}).click();
+   await expect(card.getByRole('button',{name:/First choice/})).toHaveAttribute('aria-pressed','true');
+   await card.getByRole('button',{name:'Comments',exact:true}).click();
+   const dialog=page.getByRole('dialog',{name:'Comments'});await expect(dialog).toBeVisible();
+   const body='Offline comment '+attempt();await dialog.getByRole('textbox',{name:'Write a comment'}).fill(body);
+   await dialog.getByRole('button',{name:'Send',exact:true}).click();
+   await expect(dialog.locator('.mp-queued-comment')).toContainText(body);
+   await ctx.setOffline(false);
+   await expect.poll(async()=>{const res=await (await req(owner,'p_cmt_list',{params:{pk:created.pk}})).json();return res.items.filter(x=>x.body===body).length}).toBe(1);
+   await expect(dialog.locator('.mp-queued-comment')).toHaveCount(0);
+   const items=(await (await req(owner,'p_cmt_list',{params:{pk:created.pk}})).json()).items;
+   const id=items.find(x=>x.body===body).id;
+   const me=(await (await req(ctx,'p_get',{params:{pk:created.pk}})).json());expect(me.vote).toBe(0);
+   const alerts=await (await req(owner,'notifs')).json();const n=alerts.find(n=>n.type==='pcomment'&&n.data===created.pk);
+   expect(n.comment_id).toBe(String(id));
+   const ownerPage=await owner.newPage();await restrictExternal(owner);
+   await ownerPage.goto('/#/p/'+created.pk+'/'+id);
+   await expect(ownerPage.getByRole('dialog',{name:'Comments'})).toContainText(body);
+   await req(ctx,'p_account_report',{data:{username:'e2e_follower',reason:'spam'}});
+   await req(ctx,'p_account_report',{data:{username:'e2e_owner',reason:'spam'},status:404});
+  }finally{await ctx.setOffline(false)}
+ }finally{await owner.close()}
 });
