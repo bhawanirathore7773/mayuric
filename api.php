@@ -10,7 +10,7 @@ header('Content-Type: application/json');header('Cache-Control: private, no-stor
 function out($d,$c=200){http_response_code($c);echo json_encode($d);exit;}
 function err($m,$c=400){out(['error'=>$m],$c);}
 if(DB_PASS==="CHANGE_ME")err("Setup pending: open install.php first",500);
-set_exception_handler(fn($e)=>err('Server error, try again',500));
+set_exception_handler(function($e){global $db;if(isset($db)&&$db->inTransaction())$db->rollBack();if(function_exists('mv_db_contention')&&mv_db_contention($e)){header('Retry-After: 1');err('Database busy. Please try again.',503);}err('Server error, try again',500);});
 $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
 function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 const U='id,username,name,bio,avatar';
@@ -205,7 +205,7 @@ if($a!=='password')session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',tru
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
 define('MAYURIC_MEDIA',true);require __DIR__.'/legacy_media.php';
-if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');p_account_guard($_SERVER['HTTP_X_POSTS_ACCOUNT']??null,$uid);posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());err('Posts temporarily unavailable (ref '.$rid.')',500);}}
+if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');p_account_guard($_SERVER['HTTP_X_POSTS_ACCOUNT']??null,$uid);posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());if(mv_db_contention($e)){header('Retry-After: 1');err('Database busy. Please try again.',503);}err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
@@ -234,29 +234,35 @@ case 'search':
  $e=addcslashes($s,'%_\\');
  out(q('SELECT '.U.',priv,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=users.id),0) rel FROM users WHERE id<>? AND (username LIKE ? OR name LIKE ?) AND id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY (username LIKE ?) DESC,username LIMIT 20',[$uid,$uid,"%$e%","%$e%",$uid,$uid,"$e%"])->fetchAll());
 case 'follow':
- rl('f:'.$uid,30,60);
- $t=(int)($in['id']??0);
- if($t===$uid||!q('SELECT 1 FROM users WHERE id=?',[$t])->fetch()||is_blocked($uid,$t))err("You can't do that",403);
- if(q('SELECT 1 FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$t])->fetch()){
-  q('DELETE FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$t]);
-  q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type IN("follow","freq")',[$t,$uid]);out(['rel'=>0]);}
- $pv=(int)q('SELECT priv FROM users WHERE id=?',[$t])->fetchColumn();
- q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',[$uid,$t,$pv?0:1]);
- notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
- finish(['rel'=>$pv?1:2]);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;
+ if(!$post)err('POST required',405);rl('f:'.$uid,30,60);$t=(int)($in['id']??0);
+ if($t===$uid||$t<1)err("You can't do that",403);
+ $desired=array_key_exists('on',$in)?(bool)$in['on']:null;
+ $result=mv_db_transaction(function()use($uid,$t,$desired){
+  mv_lock_accounts($uid,$t);if(is_blocked($uid,$t))err("You can't do that",403);
+  $old=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=? FOR UPDATE',[$uid,$t])->fetchColumn();
+  $on=$desired??($old===false);
+  if(!$on){q('DELETE FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$t]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type IN("follow","freq")',[$t,$uid]);return ['rel'=>0,'push'=>false];}
+  if($old!==false)return ['rel'=>(int)$old+1,'push'=>false];
+  $pv=(int)q('SELECT priv FROM users WHERE id=?',[$t])->fetchColumn();
+  q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',[$uid,$t,$pv?0:1]);
+  notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
+  return ['rel'=>$pv?1:2,'push'=>true];
+ });
+ if($result['push']){finish(['rel'=>$result['rel']]);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;}out(['rel'=>$result['rel']]);
 case 'freq_ok':
- $a=(int)($in['id']??0);
- if(q('UPDATE follows SET status=1 WHERE follower_id=? AND followee_id=? AND status=0',[$a,$uid])->rowCount()){
-  q('UPDATE notifs SET type="follow" WHERE user_id=? AND actor=? AND type="freq"',[$uid,$a]);
-  notify($a,'faccept',$uid);milestone($uid);finish(['ok'=>1]);set_time_limit(20);try{push_to($a);}catch(Throwable $e){}exit;}
- out(['ok'=>1]);
+ if(!$post)err('POST required',405);$peerId=(int)($in['id']??0);
+ $accepted=mv_db_transaction(function()use($uid,$peerId){
+  mv_lock_accounts($uid,$peerId);if(is_blocked($uid,$peerId))return false;
+  if(!q('UPDATE follows SET status=1 WHERE follower_id=? AND followee_id=? AND status=0',[$peerId,$uid])->rowCount())return false;
+  q('UPDATE notifs SET type="follow" WHERE user_id=? AND actor=? AND type="freq"',[$uid,$peerId]);notify($peerId,'faccept',$uid);milestone($uid);return true;
+ });
+ if($accepted){finish(['ok'=>1]);set_time_limit(20);try{push_to($peerId);}catch(Throwable $e){}exit;}out(['ok'=>1]);
 case 'freq_no':
- $a=(int)($in['id']??0);
- q('DELETE FROM follows WHERE follower_id=? AND followee_id=? AND status=0',[$a,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="freq"',[$uid,$a]);out(['ok'=>1]);
+ if(!$post)err('POST required',405);$peerId=(int)($in['id']??0);
+ mv_db_transaction(function()use($uid,$peerId){mv_lock_accounts($uid,$peerId);q('DELETE FROM follows WHERE follower_id=? AND followee_id=? AND status=0',[$peerId,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="freq"',[$uid,$peerId]);});out(['ok'=>1]);
 case 'set_priv':
- $p=(int)!empty($in['priv']);q('UPDATE users SET priv=? WHERE id=?',[$p,$uid]);
- if(!$p){q('UPDATE follows SET status=1 WHERE followee_id=? AND status=0',[$uid]);q('UPDATE notifs SET type="follow" WHERE user_id=? AND type="freq"',[$uid]);milestone($uid);}
- out(['ok'=>1,'priv'=>$p]);
+ if(!$post)err('POST required',405);$p=(int)!empty($in['priv']);
+ mv_db_transaction(function()use($uid,$p){mv_lock_accounts($uid);q('UPDATE users SET priv=? WHERE id=?',[$p,$uid]);if(!$p){q('UPDATE follows SET status=1 WHERE followee_id=? AND status=0',[$uid]);q('UPDATE notifs SET type="follow" WHERE user_id=? AND type="freq"',[$uid]);milestone($uid);}});out(['ok'=>1,'priv'=>$p]);
 case 'conn':
  $u=q('SELECT id,priv FROM users WHERE username=?',[strtolower($_GET['u']??'')])->fetch();
  if(!$u||is_blocked($uid,(int)$u['id']))err('User not found',404);
@@ -265,12 +271,14 @@ case 'conn':
  $fo=(($_GET['t']??'')==='following');
  out(q('SELECT x.id,x.username,x.name,x.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=x.id),0) rel FROM follows f JOIN users x ON x.id='.($fo?'f.followee_id':'f.follower_id').' WHERE '.($fo?'f.follower_id':'f.followee_id').'=? AND f.status=1 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) ORDER BY x.username',[$uid,$tid,$uid])->fetchAll());
 case 'block':
- $b=(int)($in['id']??0);if($b===$uid||!q('SELECT 1 FROM users WHERE id=?',[$b])->fetch())err('Invalid user');
+ if(!$post)err('POST required',405);$b=(int)($in['id']??0);if($b===$uid||$b<1)err('Invalid user');
+ mv_db_transaction(function()use($uid,$b){mv_lock_accounts($uid,$b);
  q('INSERT IGNORE INTO blocks VALUES(?,?)',[$uid,$b]);
  q('DELETE FROM follows WHERE (follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)',[$uid,$b,$b,$uid]);
- q('DELETE FROM notifs WHERE (user_id=? AND actor=?) OR (user_id=? AND actor=?)',[$uid,$b,$b,$uid]);out(['ok'=>1]);
+ q('DELETE FROM notifs WHERE (user_id=? AND actor=?) OR (user_id=? AND actor=?)',[$uid,$b,$b,$uid]);});out(['ok'=>1]);
 case 'unblock':
- q('DELETE FROM blocks WHERE blocker=? AND blocked=?',[$uid,(int)($in['id']??0)]);out(['ok'=>1]);
+ if(!$post)err('POST required',405);$b=(int)($in['id']??0);
+ mv_db_transaction(function()use($uid,$b){mv_lock_accounts($uid,$b);q('DELETE FROM blocks WHERE blocker=? AND blocked=?',[$uid,$b]);});out(['ok'=>1]);
 case 'blocked':
  out(q('SELECT x.id,x.username,x.name,x.avatar FROM blocks b JOIN users x ON x.id=b.blocked WHERE b.blocker=? ORDER BY x.username',[$uid])->fetchAll());
 case 'notifs':
