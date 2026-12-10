@@ -973,7 +973,7 @@ function vibePlay(id){ // original synthesized loops (no copyrighted audio)
   if(v.kick&&k%2===0)kick(next);
   next+=sp;step++}};
  tick();vib={ac,mg,tm:setInterval(tick,120)}}
-function musicPlay(mid){musicStop();if(!mid)return;if(mid[0]==='v')vibePlay(mid);else{const a=new Audio(mid[0]==='l'?'music/'+mid.slice(2):'uploads/stories/'+mid.slice(2));a.loop=true;a.play().catch(()=>{});mus=a}}
+function musicPlay(mid){musicStop();if(!mid)return;if(mid[0]==='v')vibePlay(mid);else{const a=new Audio(mid[0]==='l'?'music/'+mid.slice(2):'api.php?a=s_media&f='+mid.slice(2));a.loop=true;a.play().catch(()=>{});mus=a}}
 function musicStop(){vibeStop();if(mus){mus.pause();mus=null}}
 const musTitle=s=>{const v=VIBES.find(x=>x.id===s.music);return v?v.t:(s.mt||'Original audio')};
 async function loadTray(){try{tray=await api('s_tray')}catch{}if(lm==='home')drawHome()}
@@ -1015,7 +1015,7 @@ async function openStory(un,src){
   old.style.transform=`translateX(${-d*100}%) rotateY(${d*60}deg)`;ly.style.transform='none';
   setTimeout(()=>{old.remove();ly.style.transition='';busy=false},440)};
  const fetchU=async n=>cache[n]||(cache[n]=await api('s_user&u='+encodeURIComponent(n)));
- const prefetch=()=>{const n=order[ui+1];if(n)fetchU(n).then(r=>{const s=r.stories.find(x=>!x.seen)||r.stories[0];if(s&&s.kind==='img')new Image().src='uploads/stories/'+s.file}).catch(()=>{})};
+ const prefetch=()=>{const n=order[ui+1];if(n)fetchU(n).then(r=>{const s=r.stories.find(x=>!x.seen)||r.stories[0];if(s&&s.kind==='img')new Image().src='api.php?a=s_media&f='+s.file}).catch(()=>{})};
  const loadUser=async mode=>{try{U=await fetchU(order[ui]);list=U.stories;if(!list.length){if(ui<order.length-1){ui++;return loadUser(mode)}return close()}i=Math.max(0,list.findIndex(s=>!s.seen));show(mode);prefetch()}catch(e){toast(e.message);close()}};
  const nextUser=()=>{if(ui<order.length-1){ui++;loadUser('next')}else close()};
  const prevUser=()=>{if(ui>0){ui--;loadUser('prev')}else show('none')};
@@ -1023,7 +1023,7 @@ async function openStory(un,src){
  const prev=()=>{if(el>1500||(i===0&&ui===0)){show('none')}else if(i>0){i--;show('fade')}else prevUser()};
  function show(mode){
   const s=list[i],u=U.user,own=mine(),ly=document.createElement('div');ly.className='sl';
-  const media=s.kind==='img'?`<img src="uploads/stories/${E(s.file)}" alt="">`:s.kind==='vid'?`<video src="uploads/stories/${E(s.file)}" playsinline autoplay ${s.music?'muted':''}></video>`:`<div class="stxt" style="background:${BGS[s.bg]||BGS[0]}">${E(s.text).replace(/\n/g,'<br>')}</div>`;
+  const media=s.kind==='img'?`<img src="api.php?a=s_media&f=${E(s.file)}" alt="">`:s.kind==='vid'?`<video src="api.php?a=s_media&f=${E(s.file)}" playsinline autoplay ${s.music?'muted':''}></video>`:`<div class="stxt" style="background:${BGS[s.bg]||BGS[0]}">${E(s.text).replace(/\n/g,'<br>')}</div>`;
   ly.innerHTML=`<div class="smed">${media}${s.kind!=='txt'&&s.text?`<div class="sov">${E(s.text).replace(/\n/g,'<br>')}</div>`:''}</div>
   <div class="sbars">${list.map((_,k)=>`<i><b id="pb${k}" style="width:${k<i?100:0}%"></b></i>`).join('')}</div>
   <div class="shead">${av(u)}<div class="sti"><b>${E(u.name)}</b><span>${rtm(s.created)}</span></div>${s.music?`<button class="smus${s.mm?' off':''}" id="smus">🎵 <span>${E(musTitle(s))}</span></button>`:''}<button class="vb" id="sx" aria-label="Close">${ic('<path d="M18 6 6 18M6 6l12 12"/>')}</button></div>
@@ -1039,7 +1039,7 @@ async function openStory(un,src){
   swap(ly,mode);
   if(!s.seen&&!own){s.seen=1;api('s_view',{id:s.id}).catch(()=>{})}
   musicPlay(s.mm?'':s.music);
-  const nx=list[i+1];if(nx&&nx.kind==='img')new Image().src='uploads/stories/'+nx.file;
+  const nx=list[i+1];if(nx&&nx.kind==='img')new Image().src='api.php?a=s_media&f='+nx.file;
   begin();
   $$('#sx').onclick=close;
   const sm=$$('#smus');if(sm)sm.onclick=e=>{e.stopPropagation();s.mm=!s.mm;sm.classList.toggle('off',s.mm);s.mm?musicStop():musicPlay(s.music)};
