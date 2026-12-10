@@ -32,7 +32,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Check PHP extensions
-        run: php -r 'foreach(["PDO","pdo_mysql","mbstring"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
+        run: |
+          php -r 'foreach(["PDO","pdo_mysql","mbstring"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
       - name: Lint PHP
         run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
       - name: Parse JavaScript
@@ -42,7 +43,7 @@ jobs:
           node -e 'const h=require("fs").readFileSync("index.html","utf8");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(m[1]);console.log("Inline scripts parsed")'
       - name: Disposable MySQL migration and visibility checks
         env:
-          MV_STAGING_CONFIRM: YES
+          MV_STAGING_CONFIRM: 'YES'
           MV_TEST_DSN: mysql:host=127.0.0.1;port=3306;dbname=mayuric_ci;charset=utf8mb4
           MV_TEST_DB_USER: root
           MV_TEST_DB_PASS: ci_disposable_only
