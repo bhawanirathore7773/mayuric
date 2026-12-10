@@ -182,3 +182,8 @@ CREATE TABLE IF NOT EXISTS mv_post_publish_attempts (
  pk CHAR(11) CHARACTER SET ascii COLLATE ascii_bin NULL,created INT UNSIGNED NOT NULL,
  PRIMARY KEY(user_id,client_key)
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_lqip (
+ file VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ preview VARCHAR(600) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
