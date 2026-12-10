@@ -5,6 +5,7 @@ $db=new PDO($dsn,getenv('MV_TEST_DB_USER')?:'root',getenv('MV_TEST_DB_PASS')?:''
 function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 function check($v,$label){if(!$v)throw new RuntimeException($label);echo "PASS $label\n";}
 function err($m,$code=400){throw new RuntimeException($m,$code);}
+function denies($fn,$status,$label){try{$fn();}catch(RuntimeException $e){check($e->getCode()===$status,$label);return;}throw new RuntimeException($label.' unexpectedly allowed');}
 define('MAYURIC_POSTS',true);require __DIR__.'/../posts.php';
 
 // CLI subprocess invokes the actual Posts dispatcher. No live auth or HTTP transport.
@@ -40,6 +41,24 @@ q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");check(p_enabled(),'mig
 check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=35,'schema table count');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
+p_request_guard('GET','','same-origin');p_request_guard('POST','1','');p_account_guard('2',2);p_account_guard(null,2);
+check(true,'valid HTTP guard inputs and legacy account header compatibility');
+denies(fn()=>p_request_guard('POST','','same-origin'),403,'missing CSRF header denied');
+denies(fn()=>p_request_guard('POST','0','same-origin'),403,'incorrect CSRF header denied');
+denies(fn()=>p_request_guard('POST','1','cross-site'),403,'cross-site mutation denied');
+denies(fn()=>p_request_guard('GET','','same-site'),403,'cross-origin same-site read denied');
+denies(fn()=>p_request_guard('PUT','1','same-origin'),405,'unsupported method denied');
+denies(fn()=>p_account_guard('1',2),409,'stale account header denied');
+action(999,'p_config',null,[],401);check(true,'deleted or missing session account denied');
+action(2,'p_feed',[],[],405);action(2,'p_create',null,[],405);check(true,'read and mutation method separation');
+$privateTestDir=sys_get_temp_dir().'/mayuric-ci-private-'.bin2hex(random_bytes(8));mkdir($privateTestDir,0700);define('POST_PRIVATE_DIR',$privateTestDir);
+$docRoot=$_SERVER['DOCUMENT_ROOT']??null;
+try{
+ $_SERVER['DOCUMENT_ROOT']=$privateTestDir;try{p_dir();throw new LogicException('Document root storage unexpectedly allowed');}catch(RuntimeException $e){check(str_contains($e->getMessage(),'outside the web root'),'actual document root storage denied');}
+ $_SERVER['DOCUMENT_ROOT']='';check(p_dir()===realpath($privateTestDir),'outside root storage allowed');
+ $file=bin2hex(random_bytes(16)).'.jpg';symlink(__FILE__,$privateTestDir.'/'.$file);
+ try{p_path($file);throw new LogicException('Symlink unexpectedly allowed');}catch(RuntimeException $e){check(str_contains($e->getMessage(),'symlink denied'),'stored media symlink denied');}
+}finally{if(isset($file)&&is_link($privateTestDir.'/'.$file))unlink($privateTestDir.'/'.$file);rmdir($privateTestDir);if($docRoot===null)unset($_SERVER['DOCUMENT_ROOT']);else $_SERVER['DOCUMENT_ROOT']=$docRoot;}
 $pk=p_pk();q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,1,?,\'Fixture\',UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$pk,bin2hex(random_bytes(16))]);$id=$db->lastInsertId();
 $visible=fn($u)=>(bool)q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($u),[$id])->fetchColumn();
 check($visible(1)&&$visible(2)&&$visible(3)&&!$visible(4),'public and block visibility');
@@ -63,6 +82,11 @@ foreach([1,2,3,4] as $u){$plan=q('EXPLAIN SELECT '.p_select().' FROM mv_posts p 
 $create=['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Real handler @bob #परीक्षा','media'=>[],'poll'=>[],'audience'=>0,'comments_mode'=>0,'hide_likes'=>false];
 $real=action(1,'p_create',$create)['pk'];check(action(1,'p_create',$create)['pk']===$real,'real create idempotency');
 check(action(2,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'real get');
+action(2,'p_insights',null,['pk'=>$real],404);action(2,'p_insights',null,['pk'=>[$real]],404);
+action(2,'p_edit',['pk'=>$real,'caption'=>'Unauthorized'],[],404);
+check(action(1,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'owner endpoints reject foreign and malformed post identifiers');
+action(2,'p_view',['keys'=>[[],null,$real,$real]]);action(2,'p_view',['keys'=>[$real]]);
+check((int)action(1,'p_insights',null,['pk'=>$real])['view_c']===1,'malformed view entries ignored and valid view deduplicated');
 action(4,'p_get',null,['pk'=>$real],404);
 check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction');
 check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction idempotency');
@@ -70,6 +94,10 @@ action(2,'p_react',['pk'=>$real,'emoji'=>0]);check(action(1,'p_get',null,['pk'=>
 action(2,'p_save',['pk'=>$real,'on'=>true]);action(2,'p_save',['pk'=>$real,'on'=>true]);check(action(1,'p_insights',null,['pk'=>$real])['save_c']==1,'real save idempotency');
 $comment=['pk'=>$real,'parent'=>0,'body'=>'Hey @carol','client_key'=>bin2hex(random_bytes(16))];action(2,'p_cmt_add',$comment);action(2,'p_cmt_add',$comment);
 $list=action(3,'p_cmt_list',null,['pk'=>$real]);check(count($list['items'])===1,'real comment idempotency');
+$other=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Other post']))['pk'];
+action(2,'p_cmt_add',array_replace($comment,['pk'=>$other]),[],409);
+check(count(action(2,'p_cmt_list',null,['pk'=>$other])['items'])===0,'cross-post comment attempt conflict without mutation');
+action(1,'p_del',['pk'=>$other]);action(1,'p_purge',['pk'=>$other]);
 check((bool)q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention delivery');
 $cid=$list['items'][0]['id'];$row=q('SELECT user_id,created,UNIX_TIMESTAMP() now_db FROM mv_post_comments WHERE id=?',[$cid])->fetch();check((int)$row['user_id']===2&&abs((int)$row['now_db']-(int)$row['created'])<900,'fresh comment owner and DB clock');action(3,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Denied'],[],403);
 check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()===$comment['body'],'non-owner comment edit denied without mutation');
