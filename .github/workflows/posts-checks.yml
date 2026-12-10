@@ -1,7 +1,7 @@
 name: Mayuric Posts checks
 on:
   push:
-    branches: [feature/posts-module-v1]
+    branches: [feature/posts-module-v1, main]
   pull_request:
     branches: [main]
 permissions:

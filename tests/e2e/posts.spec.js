@@ -99,11 +99,11 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
  page.on('pageerror',e=>console.log('E2E_PAGE_ERROR '+e.name+': '+e.message));
  page.on('console',m=>{if(['warning','error'].includes(m.type()))console.log('E2E_BROWSER '+m.type()+' '+m.text().slice(0,500))});
  await uiLogin(page);const ctx=page.context(),bytes=await png(page);
- await page.getByRole('button',{name:/What’s on your mind/}).click();
- const dialog=page.getByRole('dialog',{name:'Create post'});await expect(dialog).toBeVisible();
- const caption='E2E recovery '+attempt();await dialog.getByLabel('Caption',{exact:true}).fill(caption);
+ await page.getByRole('button',{name:'Create post',exact:true}).click();
+ const dialog=page.locator('.mp-composer-dialog');await expect(dialog).toBeVisible();
+ const caption='E2E recovery '+attempt();
  await dialog.locator('input[type=file]').first().setInputFiles({name:'photo.png',mimeType:'image/png',buffer:bytes});
- await expect(dialog.locator('.mp-slide-edit')).toHaveCount(1);
+ await expect(dialog.locator('.mp-slide-edit')).toHaveCount(1);await expect(dialog.locator('.mp-compose-frame img')).toBeVisible();await dialog.getByRole('button',{name:'Next →',exact:true}).click();await expect(dialog.getByRole('heading',{name:'Edit post'})).toBeVisible();await dialog.getByRole('button',{name:'Next →',exact:true}).click();await dialog.getByLabel('Caption',{exact:true}).fill(caption);
  // Intercept at the actual application fetch acknowledgement boundary rather
  // than Playwright route.fetch/abort, which behaved differently in WebKit.
  // The original fetch still makes the real authenticated HTTP request.
@@ -119,7 +119,7 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
    return response;
   };
  });
- await dialog.getByRole('button',{name:'Post',exact:true}).click();
+ await dialog.getByRole('button',{name:'Share',exact:true}).click();
  const pending=page.locator('.mp-publish-card');
  try{await expect(pending).toBeVisible()}catch(e){
   console.log('E2E_COMPOSER_STATE '+JSON.stringify(await page.evaluate(()=>({open:!!document.querySelector('dialog[open]'),footer:document.querySelector('.mp-composer-footer')?.innerText,button:document.querySelector('.mp-composer-footer button')?.disabled,home:!!document.querySelector('.mp-home'),online:navigator.onLine,toast:document.querySelector('#toast')?.innerText}))));
