@@ -66,7 +66,7 @@ denies(fn()=>mv_auth_guard('login','GET','','same-origin'),405,'GET login denied
 denies(fn()=>mv_auth_guard('signup','POST','0','same-origin'),403,'signup rejects wrong CSRF header');
 denies(fn()=>mv_auth_guard('password','POST','1','cross-site'),403,'cross-site password change denied');
 denies(fn()=>mv_auth_password(str_repeat('a',73),true),400,'new bcrypt password byte limit');
-denies(fn()=>mv_auth_password("abc\\0defghi"),400,'password NUL rejected');
+denies(fn()=>mv_auth_password('abc'.chr(0).'defghi'),400,'password NUL rejected');
 check(mv_auth_token_hash([])===null&&mv_auth_token_hash('short')===null,'malformed device cookies rejected');
 mv_auth_tokens_init();$oldPass='Disposable-password-1';$newPass='Disposable-password-2';
 q('UPDATE users SET pass=? WHERE id=2',[password_hash($oldPass,PASSWORD_DEFAULT)]);
