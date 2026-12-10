@@ -7,30 +7,48 @@ function check($v,$label){if(!$v)throw new RuntimeException($label);echo "PASS $
 function err($m,$code=400){throw new RuntimeException($m,$code);}
 function denies($fn,$status,$label){try{$fn();}catch(RuntimeException $e){check($e->getCode()===$status,$label);return;}throw new RuntimeException($label.' unexpectedly allowed');}
 define('MAYURIC_POSTS',true);require __DIR__.'/../posts.php';
+define('MAYURIC_RATE_LIMIT',true);require __DIR__.'/../rate_limit.php';
 
 // CLI subprocess invokes the actual Posts dispatcher. No live auth or HTTP transport.
 if(($argv[1]??'')==='--action'){
  $req=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);
  $uid=(int)$req['uid'];$_GET=$req['query']??[];$_POST=[];
+ if($dir=getenv('MV_CI_PRIVATE_DIR'))define('POST_PRIVATE_DIR',$dir);
+ if(isset($req['range']))$_SERVER['HTTP_RANGE']=$req['range'];
+ if($req['action']==='--rate'){try{out(['retry'=>mv_rate_take($req['body']['key'],3,60)]);}catch(Throwable $e){out(['error'=>$e->getMessage()],500);}}
  try{posts_action($req['action'],$req['body']??[],(bool)$req['post']);throw new RuntimeException('Handler returned without response');}
  catch(Throwable $e){if($db->inTransaction())$db->rollBack();$code=$e instanceof PDOException?500:(int)$e->getCode();if($code<400||$code>599)$code=500;echo json_encode(['status'=>$code,'data'=>['error'=>$e->getMessage()]],JSON_THROW_ON_ERROR);exit;}
 }
 function out($data,$status=200){echo json_encode(['status'=>$status,'data'=>$data],JSON_THROW_ON_ERROR);exit;}
 function finish($data){echo json_encode(['status'=>200,'data'=>$data],JSON_THROW_ON_ERROR);}
 function push_to($uid){/* No external notification delivery in disposable test. */}
-function rl($key,$max,$sec){/* Rate-limit transport is covered by staging HTTP tests. */}
 function is_blocked($x,$y){return (bool)q('SELECT 1 FROM blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?)',[$x,$y,$y,$x])->fetchColumn();}
 function notify($to,$type,$actor,$data){q('DELETE FROM notifs WHERE user_id=? AND type=? AND actor=? AND data=?',[$to,$type,$actor,$data]);q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$to,$type,$actor,$data]);}
-function action($uid,$action,$body=null,$query=[],$expected=200){
+function start_action($uid,$action,$body=null,$query=[],$range=null){
  $proc=proc_open([PHP_BINARY,__FILE__,'--action'],[['pipe','r'],['pipe','w'],['pipe','w']],$pipes);
  if(!is_resource($proc))throw new RuntimeException('Could not start handler subprocess');
- fwrite($pipes[0],json_encode(['uid'=>$uid,'action'=>$action,'body'=>$body??[],'query'=>$query,'post'=>$body!==null],JSON_THROW_ON_ERROR));fclose($pipes[0]);$output=stream_get_contents($pipes[1]);fclose($pipes[1]);$stderr=stream_get_contents($pipes[2]);fclose($pipes[2]);$exit=proc_close($proc);
+ fwrite($pipes[0],json_encode(['uid'=>$uid,'action'=>$action,'body'=>$body??[],'query'=>$query,'post'=>$body!==null,'range'=>$range],JSON_THROW_ON_ERROR));fclose($pipes[0]);return [$proc,$pipes,$action];
+}
+function collect_action($task,$expected=200,$raw=false){[$proc,$pipes,$action]=$task;$output=stream_get_contents($pipes[1]);fclose($pipes[1]);$stderr=stream_get_contents($pipes[2]);fclose($pipes[2]);$exit=proc_close($proc);
  if($exit!==0||$stderr!=='')throw new RuntimeException("$action subprocess failed: ".$stderr);
+ if($raw)return $output;
  $r=json_decode($output,true,512,JSON_THROW_ON_ERROR);
  if($r['status']!==$expected)throw new RuntimeException("$action expected $expected got ".$r['status'].' '.json_encode($r['data']));
  return $r['data'];
 }
+function action($uid,$action,$body=null,$query=[],$expected=200){return collect_action(start_action($uid,$action,$body,$query),$expected);}
 
+$rateKey='ci:'.bin2hex(random_bytes(12));$rateJobs=[];
+for($i=0;$i<8;$i++)$rateJobs[]=start_action(1,'--rate',['key'=>$rateKey]);
+$rateResults=array_map(fn($job)=>collect_action($job)['retry'],$rateJobs);
+check(count(array_filter($rateResults,fn($retry)=>$retry===0))===3,'parallel sliding-window limiter admits exactly three');
+$bucket=hash('sha256','60:'.$rateKey);
+check(count(json_decode(q('SELECT events FROM mv_rate_windows WHERE bucket=?',[$bucket])->fetchColumn(),true))===3,'rejected limiter calls do not grow bucket');
+denies(fn()=>rl($rateKey,3,60),429,'actual rate limiter returns 429');
+q('UPDATE mv_rate_windows SET events=?,expires=UNIX_TIMESTAMP()-1 WHERE bucket=?',[json_encode([time()-61]),$bucket]);
+check(mv_rate_take($rateKey,3,60)===0,'expired window accepts first request');
+q('UPDATE mv_rate_windows SET expires=UNIX_TIMESTAMP()-1 WHERE bucket=?',[$bucket]);mv_rate_prune();
+check(!q('SELECT 1 FROM mv_rate_windows WHERE bucket=?',[$bucket])->fetchColumn(),'expired limiter buckets pruned');
 q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS users(id BIGINT UNSIGNED PRIMARY KEY,username VARCHAR(20),name VARCHAR(80),avatar VARCHAR(255),priv TINYINT NOT NULL DEFAULT 0) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS follows(follower_id BIGINT UNSIGNED,followee_id BIGINT UNSIGNED,status TINYINT,PRIMARY KEY(follower_id,followee_id)) ENGINE=InnoDB');
@@ -92,6 +110,38 @@ check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction'
 check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction idempotency');
 action(2,'p_react',['pk'=>$real,'emoji'=>0]);check(action(1,'p_get',null,['pk'=>$real])['like_c']==0,'real unlike');
 action(2,'p_save',['pk'=>$real,'on'=>true]);action(2,'p_save',['pk'=>$real,'on'=>true]);check(action(1,'p_insights',null,['pk'=>$real])['save_c']==1,'real save idempotency');
+$ck=action(2,'p_col_create',['name'=>'Private collection'])['ck'];
+action(3,'p_col_rename',['collection'=>$ck,'name'=>'Hijacked'],[],404);action(3,'p_col_del',['collection'=>$ck],[],404);action(3,'p_saved',null,['collection'=>$ck],404);action(3,'p_col_item',['pk'=>$real,'collection'=>$ck,'on'=>true],[],404);
+check(action(2,'p_collections')['items'][0]['name']==='Private collection'&&count(action(3,'p_collections')['items'])===0,'collection owner isolation');
+$membership=['pk'=>$real,'collection'=>$ck,'on'=>true];$jobs=[start_action(2,'p_col_item',$membership),start_action(2,'p_col_item',$membership)];foreach($jobs as $job)collect_action($job);
+check(count(action(2,'p_saved',null,['collection'=>$ck])['items'])===1&&(int)action(1,'p_insights',null,['pk'=>$real])['save_c']===1,'parallel collection adds preserve one membership and save count');
+action(2,'p_col_del',['collection'=>$ck]);check(count(action(2,'p_saved')['items'])===1,'collection deletion preserves bookmark');
+$draftKey=bin2hex(random_bytes(16));$draftData=['revision'=>null,'client_key'=>$draftKey,'data'=>['caption'=>'Owner-only draft']];
+$revision=action(2,'p_draft_save',$draftData)['revision'];check(action(3,'p_draft_get')['draft']===null,'cloud draft read is account scoped');
+action(3,'p_draft_del',['revision'=>$revision],[],409);
+$draftData['revision']=$revision;$jobs=[start_action(2,'p_draft_save',$draftData),start_action(2,'p_draft_save',$draftData)];$statuses=[];foreach($jobs as $job){$raw=collect_action($job,200,true);$statuses[]=json_decode($raw,true,512,JSON_THROW_ON_ERROR)['status'];}sort($statuses);
+check($statuses===[200,409],'parallel draft revision accepts one writer');
+$latest=action(2,'p_draft_get')['draft'];check($latest['data']['caption']==='Owner-only draft','foreign draft delete did not mutate owner data');
+$token=bin2hex(random_bytes(16));action(2,'p_chunk_start',['token'=>$token,'total'=>1024]);
+action(3,'p_chunk_start',['token'=>$token,'total'=>1024],[],404);action(3,'p_chunk_status',null,['token'=>$token],404);action(3,'p_chunk_cancel',['token'=>$token]);check(action(2,'p_chunk_status',null,['token'=>$token])['total']===1024,'foreign chunk cancellation is non-disclosing and leaves owner session intact');
+action(2,'p_chunk_cancel',['token'=>$token]);action(2,'p_chunk_status',null,['token'=>$token],404);
+$stage=bin2hex(random_bytes(16));$file=bin2hex(random_bytes(16)).'.jpg';$mediaDir=sys_get_temp_dir().'/mayuric-ci-media-'.bin2hex(random_bytes(8));mkdir($mediaDir,0700);file_put_contents($mediaDir.'/'.$file,'ci-fixture-bytes');putenv('MV_CI_PRIVATE_DIR='.$mediaDir);
+try{
+ q('INSERT INTO mv_post_stage VALUES(?,?,0,?,?,?,1,1,16,UNIX_TIMESTAMP())',[$stage,2,$file,$file,$file]);
+ action(3,'p_draft_media',null,['token'=>$stage],404);
+ check(collect_action(start_action(2,'p_draft_media',null,['token'=>$stage]),200,true)==='ci-fixture-bytes','staged media bytes owner only');
+ action(3,'p_draft_save',['revision'=>null,'client_key'=>bin2hex(random_bytes(16)),'data'=>['media'=>[['token'=>$stage]]]],[],409);
+ action(3,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'media'=>[['token'=>$stage]]]),[],409);
+ check((bool)q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=2',[$stage])->fetchColumn(),'foreign publish and draft cannot consume stage');
+ $mediaPost=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'media'=>[['token'=>$stage]]]))['pk'];
+ action(2,'p_draft_media',null,['token'=>$stage],404);$query=['pk'=>$mediaPost,'pos'=>0];
+ check(collect_action(start_action(3,'p_media',null,$query,'bytes=0-1'),200,true)==='ci','authorized published media range bytes');
+ action(3,'p_media',null,array_replace($query,['pos'=>'bad']),404);
+ action(2,'p_edit',['pk'=>$mediaPost,'caption'=>'Private media','audience'=>3,'comments_mode'=>0]);action(3,'p_media',null,$query,404);
+ check(collect_action(start_action(2,'p_media',null,$query),200,true)==='ci-fixture-bytes','media privacy change denies foreign bytes and retains owner access');
+ action(2,'p_del',['pk'=>$mediaPost]);action(2,'p_purge',['pk'=>$mediaPost]);
+}finally{putenv('MV_CI_PRIVATE_DIR');if(is_file($mediaDir.'/'.$file))unlink($mediaDir.'/'.$file);rmdir($mediaDir);}
+action(2,'p_draft_del',['revision'=>$latest['revision']]);
 $comment=['pk'=>$real,'parent'=>0,'body'=>'Hey @carol','client_key'=>bin2hex(random_bytes(16))];action(2,'p_cmt_add',$comment);action(2,'p_cmt_add',$comment);
 $list=action(3,'p_cmt_list',null,['pk'=>$real]);check(count($list['items'])===1,'real comment idempotency');
 $other=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Other post']))['pk'];
