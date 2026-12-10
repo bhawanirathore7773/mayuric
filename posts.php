@@ -27,10 +27,10 @@ function p_migration_issues(){
  $issues=[];$sql=p_migration_sql();
  preg_match_all('/CREATE TABLE IF NOT EXISTS (mv_post\w*)\s*\(/i',$sql,$m);
  if(!$m[1])throw new RuntimeException('Empty posts schema');
- $tables=array_column(q('SELECT table_name,engine FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchAll(),'engine','table_name');
+ $tables=array_column(q('SELECT table_name AS table_name,engine AS engine FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchAll(),'engine','table_name');
  foreach($m[1] as $table)if(strtolower($tables[$table]??'')!=='innodb')$issues[]='Missing or non-InnoDB table: '.$table;
  // Check declared column types/lengths and explicit binary collation.
- $columns=[];foreach(q('SELECT table_name,column_name,data_type,column_type,character_maximum_length,collation_name,is_nullable FROM information_schema.columns WHERE table_schema=DATABASE()')->fetchAll() as $c)$columns[$c['table_name']][$c['column_name']]=$c;
+ $columns=[];foreach(q('SELECT table_name AS table_name,column_name AS column_name,data_type AS data_type,column_type AS column_type,character_maximum_length AS character_maximum_length,collation_name AS collation_name,is_nullable AS is_nullable FROM information_schema.columns WHERE table_schema=DATABASE()')->fetchAll() as $c)$columns[$c['table_name']][$c['column_name']]=$c;
  foreach(explode(';',$sql) as $stmt){
   if(!preg_match('/^\s*CREATE TABLE IF NOT EXISTS (mv_post\w*)\s*\((.*)\)\s*ENGINE=/is',$stmt,$match))continue;
   $table=$match[1];
