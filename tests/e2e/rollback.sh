@@ -33,6 +33,8 @@ pk="$(field pk)"
 [[ "$pk" =~ ^[A-Za-z0-9]{11}$ ]]
 request 200 "p_media&pk=$pk&pos=0"
 cp "$work/response" "$work/before-media"
+request 200 "p_get&pk=$pk"
+php -r '$r=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);$v=$r["media"][0]["lqip"]??"";if(!str_starts_with($v,"data:image/png;base64,"))exit(1);echo $v;' "$work/response" > "$work/before-preview"
 php tests/e2e/fixture.php disable
 disabled_checks(){
  request 200 p_config
@@ -53,7 +55,7 @@ echo 'PASS candidate feature disable blocks existing private media and writes wh
 # while prior version is running.
 for file in "${files[@]}"; do cp "$work/prior/$file" "$web/$file"; done
 disabled_checks
-echo 'PASS prior hardened bundle runs disabled on candidate V13 schema'
+echo 'PASS prior hardened bundle runs disabled on candidate V14 schema'
 for file in "${files[@]}"; do cp "$work/candidate/$file" "$web/$file"; done
 disabled_checks
 php tests/e2e/fixture.php enable
@@ -61,9 +63,11 @@ request 200 "p_publish_status&client_key=$key"
 [[ "$(field committed)" == true && "$(field pk)" == "$pk" ]]
 request 200 "p_get&pk=$pk"
 [[ "$(field caption)" == 'Rollback fixture' ]]
+php -r '$r=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);echo $r["media"][0]["lqip"]??"";' "$work/response" > "$work/after-preview"
+cmp "$work/before-preview" "$work/after-preview"
 request 200 "p_media&pk=$pk&pos=0"
 cmp "$work/before-media" "$work/response"
 request 200 p_create -H 'Content-Type: application/json' -d "{\"client_key\":\"$key\",\"caption\":\"duplicate retry\"}"
 [[ "$(field pk)" == "$pk" ]]
-echo 'PASS forward recovery preserves receipt, post and private media bytes'
+echo 'PASS forward recovery preserves receipt, post, preview and private media bytes'
 request 200 logout -H 'Content-Type: application/json' -d '{}'
