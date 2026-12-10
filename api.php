@@ -295,15 +295,14 @@ case 'blocked':
  out(q('SELECT x.id,x.username,x.name,x.avatar FROM blocks b JOIN users x ON x.id=b.blocked WHERE b.blocker=? ORDER BY x.username',[$uid])->fetchAll());
 case 'notifs':
  if(!q('SELECT 1 FROM notifs WHERE user_id=? AND type="welcome"',[$uid])->fetch())q('INSERT INTO notifs(user_id,type,created) SELECT id,"welcome",UNIX_TIMESTAMP(created_at) FROM users WHERE id=?',[$uid]);
- $rows=q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg FROM notifs n LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=?'.legacy_notif_where($uid).p_notif_where($uid).' ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid])->fetchAll();
- // Aggregate the distinct, currently authorized actors beyond the loaded list.
+ $gate=legacy_notif_where($uid).p_notif_where($uid);
+ // Collapse authorized reaction actors BEFORE the 80-item list limit.
+ // Keep read and unread groups separate. Notification ids are monotonic
+ // insertion identifiers; the newest eligible id represents each group.
+ $groups='SELECT recent.id,1 actors FROM (SELECT n.id FROM notifs n WHERE n.user_id=? AND n.type<>"plike"'.$gate.' ORDER BY n.created DESC,n.id DESC LIMIT 80) recent
+ UNION ALL SELECT MAX(n.id) id,COUNT(DISTINCT n.actor) actors FROM notifs n WHERE n.user_id=? AND n.type="plike"'.$gate.' GROUP BY n.data,(n.read_at IS NOT NULL)';
+ $rows=q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg,GREATEST(g.actors-1,0) mpOthers FROM ('.$groups.') g JOIN notifs n ON n.id=g.id LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=? ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid,$uid,$uid])->fetchAll();
  if(p_enabled()){
-   $keys=[];foreach($rows as $n)if($n['type']==='plike'&&preg_match('/^[A-Za-z0-9]{11}$/D',$n['data']))$keys[$n['data']]=true;
-   if($keys){
-     $keys=array_keys($keys);$ph=implode(',',array_fill(0,count($keys),'?'));$counts=[];
-     foreach(q('SELECT n.data,(n.read_at IS NOT NULL) seen,COUNT(DISTINCT n.actor) actors FROM notifs n WHERE n.user_id=? AND n.type="plike" AND n.data IN ('.$ph.')'.legacy_notif_where($uid).p_notif_where($uid).' GROUP BY n.data,(n.read_at IS NOT NULL)',array_merge([$uid],$keys))->fetchAll() as $group)$counts[$group['data'].':'.(int)$group['seen']]=(int)$group['actors'];
-     foreach($rows as &$n)if($n['type']==='plike')$n['mpOthers']=max(0,($counts[$n['data'].':'.(int)($n['r']!==null)]??1)-1);unset($n);
-   }
    // Existing notification identity is actor/post/type; resolve the newest
    // still-visible matching comment, never a hidden/deleted/private target.
    $commentRows=[];foreach($rows as $n)if(in_array($n['type'],['pcomment','preply','pcmention'],true))$commentRows[]=$n['id'];
