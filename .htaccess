@@ -2,6 +2,9 @@ RewriteEngine On
 RewriteRule ^uploads/chat(?:/|$) - [F,L,NC]
 RewriteCond %{HTTPS} off
 RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+# Keep old story URLs working, but never serve story bytes statically.
+RewriteRule ^uploads/stories/([a-f0-9]{32}\.(?:jpg|mp4|mov|webm|m4v)|a[a-f0-9]{24}\.(?:mp3|m4a|aac|ogg|wav))$ api.php?a=s_media&f=$1 [L]
+RewriteRule ^uploads/stories(?:/|$) - [F,L,NC]
 Options -Indexes
 <FilesMatch "\.sql$">
 Require all denied
