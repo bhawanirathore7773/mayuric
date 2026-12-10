@@ -29,6 +29,19 @@ function p_migration_issues(){
  if(!$m[1])throw new RuntimeException('Empty posts schema');
  $tables=array_column(q('SELECT table_name,engine FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchAll(),'engine','table_name');
  foreach($m[1] as $table)if(strtolower($tables[$table]??'')!=='innodb')$issues[]='Missing or non-InnoDB table: '.$table;
+ // Check declared column types/lengths and explicit binary collation.
+ $columns=[];foreach(q('SELECT table_name,column_name,data_type,column_type,character_maximum_length,collation_name,is_nullable FROM information_schema.columns WHERE table_schema=DATABASE()')->fetchAll() as $c)$columns[$c['table_name']][$c['column_name']]=$c;
+ foreach(explode(';',$sql) as $stmt){
+  if(!preg_match('/^\s*CREATE TABLE IF NOT EXISTS (mv_post\w*)\s*\((.*)\)\s*ENGINE=/is',$stmt,$match))continue;
+  $table=$match[1];
+  foreach(preg_split('/,(?![^()]*\))/',$match[2]) as $definition){
+   if(!preg_match('/^\s*\x60?(\w+)\x60?\s+(BIGINT|INT|SMALLINT|TINYINT|VARCHAR|CHAR|MEDIUMTEXT|MEDIUMBLOB)(?:\((\d+)\))?(\s+UNSIGNED)?/i',$definition,$field))continue;
+   $name=$field[1];$type=strtolower($field[2]);$c=$columns[$table][$name]??null;
+   if(!$c||$c['data_type']!==$type||(in_array($type,['char','varchar'],true)&&(int)$c['character_maximum_length']!==(int)($field[3]??0))||(in_array($type,['bigint','int','smallint','tinyint'],true)&&(!empty($field[4])!==(strpos($c['column_type'],'unsigned')!==false)))){$issues[]='Missing or incompatible column: '.$table.'.'.$name;continue;}
+   if(stripos($definition,'COLLATE ascii_bin')!==false&&$c['collation_name']!=='ascii_bin')$issues[]='Incompatible collation: '.$table.'.'.$name;
+   if(preg_match('/\b(?:NOT NULL|PRIMARY KEY)\b/i',$definition)&&$c['is_nullable']!=='NO')$issues[]='Incompatible nullable column: '.$table.'.'.$name;
+  }
+ }
  foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
  $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id']];
  foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
