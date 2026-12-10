@@ -276,7 +276,7 @@ function p_available($pk,$viewer,$lock=false) {
 }
 function p_owner($pk,$uid,$lock=false) {
     if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err("This post isn't available",404);
-    $r=q('SELECT id,pk,user_id,deleted_at,archived,publish_at,expires,caption,audience,comments_mode,hide_likes,sensitive,place,vibe FROM mv_posts WHERE pk=? AND user_id=?'.($lock?' FOR UPDATE':''),[$pk,$uid])->fetch();
+    $r=q('SELECT id,pk,user_id,deleted_at,archived,publish_at,expires,caption,audience,comments_mode,hide_likes,`sensitive`,place,vibe FROM mv_posts WHERE pk=? AND user_id=?'.($lock?' FOR UPDATE':''),[$pk,$uid])->fetch();
     if(!$r)err("This post isn't available",404);return $r;
 }
 function p_dir() {
