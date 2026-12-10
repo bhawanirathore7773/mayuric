@@ -71,9 +71,10 @@ action(2,'p_save',['pk'=>$real,'on'=>true]);action(2,'p_save',['pk'=>$real,'on'=
 $comment=['pk'=>$real,'parent'=>0,'body'=>'Hey @carol','client_key'=>bin2hex(random_bytes(16))];action(2,'p_cmt_add',$comment);action(2,'p_cmt_add',$comment);
 $list=action(3,'p_cmt_list',null,['pk'=>$real]);check(count($list['items'])===1,'real comment idempotency');
 check((bool)q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention delivery');
-$cid=$list['items'][0]['id'];action(3,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Denied'],403);
+$cid=$list['items'][0]['id'];$row=q('SELECT user_id,created,UNIX_TIMESTAMP() now_db FROM mv_post_comments WHERE id=?',[$cid])->fetch();check((int)$row['user_id']===2&&abs((int)$row['now_db']-(int)$row['created'])<900,'fresh comment owner and DB clock');action(3,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Denied'],403);
 action(2,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Edited without mention']);
 check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention edit revoke');
+q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-901 WHERE id=?',[$cid]);action(2,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Too late'],[],403);check(true,'expired comment edit denied');
 action(1,'p_edit',['pk'=>$real,'caption'=>'Followers only','audience'=>1,'comments_mode'=>0]);action(3,'p_get',null,['pk'=>$real],404);check(action(2,'p_get',null,['pk'=>$real])['caption']==='Followers only','real audience change');
 action(3,'p_react',['pk'=>$real,'emoji'=>1],[],404);action(3,'p_cmt_add',array_replace($comment,['client_key'=>bin2hex(random_bytes(16))]),[],404);
 action(1,'p_del',['pk'=>$real]);action(2,'p_get',null,['pk'=>$real],404);action(1,'p_purge',['pk'=>$real]);check(!q('SELECT 1 FROM mv_posts WHERE pk=?',[$real])->fetchColumn(),'real hard purge');
