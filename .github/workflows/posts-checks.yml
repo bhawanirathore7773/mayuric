@@ -53,3 +53,78 @@ jobs:
         run: |
           php tests/posts-db-smoke.php
           php tests/posts-performance.php
+  browser-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: chromium
+            engine: chromium
+          - project: firefox
+            engine: firefox
+          - project: webkit
+            engine: webkit
+          - project: android
+            engine: chromium
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_disposable_only
+          MYSQL_DATABASE: mayuric_e2e
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci_disposable_only"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+    env:
+      MV_E2E_CONFIRM: DISPOSABLE_CI
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: PHP extensions
+        run: |
+          if ! php -r 'exit(extension_loaded("gd")?0:1);'; then sudo apt-get update && sudo apt-get install -y "php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-gd"; fi
+          php -r 'foreach(["PDO","pdo_mysql","mbstring","gd","fileinfo"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
+      - name: Install browser and test packages
+        working-directory: tests/e2e
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright install --with-deps ${{ matrix.engine }}
+      - name: Start isolated application
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/mayuric-web/uploads/stories" "$RUNNER_TEMP/mayuric-web/uploads/chat" "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice" "$RUNNER_TEMP/mayuric-sessions"
+          rsync -a --exclude=.git --exclude=tests --exclude=tools --exclude=config.php --exclude=node_modules --exclude=uploads ./ "$RUNNER_TEMP/mayuric-web/"
+          cat > "$RUNNER_TEMP/mayuric-web/config.php" <<'PHP'
+          <?php
+          define('DB_HOST','127.0.0.1');
+          define('DB_NAME','mayuric_e2e');
+          define('DB_USER','root');
+          define('DB_PASS','ci_disposable_only');
+          define('POST_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/posts');
+          define('VOICE_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/voice');
+          PHP
+          php tests/e2e/fixture.php seed
+          PHP_CLI_SERVER_WORKERS=4 php -d session.save_path="$RUNNER_TEMP/mayuric-sessions" -d upload_max_filesize=32M -d post_max_size=40M -d memory_limit=256M -S 127.0.0.1:8765 -t "$RUNNER_TEMP/mayuric-web" "$GITHUB_WORKSPACE/tests/e2e/router.php" > "$RUNNER_TEMP/mayuric-http.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/mayuric-http.pid"
+          for i in $(seq 1 30); do if curl -fsS 'http://127.0.0.1:8765/api.php?a=me' >/dev/null; then break; fi; sleep 1; done
+          curl -fsS -c "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{"username":"e2e_owner","password":"Disposable!123"}' 'http://127.0.0.1:8765/api.php?a=login'
+          curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" 'http://127.0.0.1:8765/api.php?a=p_config'
+          php tests/e2e/fixture.php enable
+          curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{}' 'http://127.0.0.1:8765/api.php?a=logout'
+      - name: Real browser tests
+        working-directory: tests/e2e
+        run: npx --no-install playwright test --project=${{ matrix.project }}
+      - name: Server diagnostics on failure
+        if: failure()
+        run: tail -n 100 "$RUNNER_TEMP/mayuric-http.log" || true
+      - name: Stop test server
+        if: always()
+        run: if test -f "$RUNNER_TEMP/mayuric-http.pid"; then kill "$(cat "$RUNNER_TEMP/mayuric-http.pid")" || true; fi
