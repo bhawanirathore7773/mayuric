@@ -155,6 +155,8 @@ if($auth){
  // Keep an active anonymous PHP session for login; never promote an unbound UID.
  $_SESSION=[];if(isset($_COOKIE['gs_rt']))mv_auth_cookie('gs_rt','',1);
 }
+// Optional consistency assertion for updated browser clients; auth still comes from the session.
+if(isset($_SERVER['HTTP_X_MAYURIC_ACCOUNT'])&&$uid&&$_SERVER['HTTP_X_MAYURIC_ACCOUNT']!==(string)$uid)err('Account changed. Refresh and try again.',409);
 function start($id,$verifiedPass=null){
  global $db,$uid;mv_auth_tokens_init();$db->beginTransaction();
  try{
@@ -194,6 +196,7 @@ if($a==='login'){
 if($a==='logout'){
  if($uid||mv_auth_token_hash($_COOKIE['gs_rt']??null)){mv_auth_tokens_init();mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);}
  if(isset($_COOKIE['mv_chat_grant'])&&is_string($_COOKIE['mv_chat_grant'])){try{q('DELETE FROM mv_chat_grants WHERE token_hash=? AND user_id=?',[hash('sha256',$_COOKIE['mv_chat_grant']),$uid]);}catch(Throwable $e){}}
+ if($uid&&is_string($in['endpoint']??null)){try{q('DELETE FROM push_subs WHERE h=? AND user_id=?',[hash('sha256',$in['endpoint']),$uid]);}catch(Throwable $e){error_log('Mayuric push logout cleanup failed');}}
  mv_auth_clear_session();out(['ok'=>1]);
 }
 if(!$uid){if($a==='me')out(['me'=>null]);err('Please log in',401);}
