@@ -18,3 +18,10 @@ function mv_db_transaction($work,$attempts=3){
   }
  }
 }
+
+// Stable pair order prevents inverse relationship requests locking users in opposite order.
+function mv_lock_accounts(...$ids){
+ global $db;if(!$db->inTransaction())throw new LogicException('Account locks require transaction');
+ $ids=array_values(array_unique(array_map('intval',$ids)));sort($ids,SORT_NUMERIC);
+ foreach($ids as $id)if($id<1||!q('SELECT id FROM users WHERE id=? FOR UPDATE',[$id])->fetchColumn())err('Account unavailable',404);
+}
