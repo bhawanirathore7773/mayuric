@@ -116,3 +116,38 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
  expect(status.pk).toBe(receipt.pk);expect(status.committed).toBe(true);
  const feed=await (await req(ctx,'p_feed')).json();expect(feed.items.filter(x=>x.pk===receipt.pk)).toHaveLength(1);
 });
+
+test('real signup, remember-cookie rehydration and cancellation fence',async({browser,page})=>{
+ await restrictExternal(page.context());await page.goto('/#/home');
+ await page.getByRole('button',{name:'Create new account'}).click();
+ const username='e2e_new_'+attempt().slice(0,8);
+ await page.locator('[name=name]').fill('Disposable New User');
+ await page.locator('[name=username]').fill(username);await page.locator('[name=password]').fill(password);
+ await page.getByRole('button',{name:'Sign up',exact:true}).click();await expect(page.locator('.mp-home')).toBeVisible();
+ const ctx=page.context(),remember=(await ctx.cookies()).filter(c=>c.name==='gs_rt');
+ expect(remember).toHaveLength(1);
+ const restored=await browser.newContext({baseURL:base});
+ try{
+  await restored.addCookies(remember);expect((await (await req(restored,'me')).json()).me.username).toBe(username);
+  const data=post('Cancelled browser attempt');
+  expect((await (await req(restored,'p_publish_cancel',{data:{client_key:data.client_key}})).json()).state).toBe('cancelled');
+  await req(restored,'p_create',{data,status:409});
+  await req(restored,'logout',{data:{}});
+  await req(ctx,'p_config',{status:401});
+ }finally{await restored.close()}
+});
+test('Chromium actual network throttling and usable feed',async({page,browserName})=>{
+ test.skip(browserName!=='chromium','CDP network emulation is Chromium-only; other engines run offline recovery');
+ await uiLogin(page);
+ const cdp=await page.context().newCDPSession(page);
+ try{
+  await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:250,downloadThroughput:150000,uploadThroughput:75000,connectionType:'cellular4g'});
+  const m=await page.evaluate(async()=>{const start=performance.now();const r=await fetch('api.php?a=p_feed',{cache:'no-store',credentials:'same-origin'});const data=await r.json();return {status:r.status,ms:performance.now()-start,count:data.items.length}});
+  expect(m.status).toBe(200);expect(m.count).toBeLessThanOrEqual(12);expect(m.ms).toBeGreaterThanOrEqual(100);
+  console.log('BROWSER_BENCH slow4g '+JSON.stringify(m));
+  await page.getByRole('button',{name:'Refresh feed'}).click();
+  await expect(page.locator('.mp-home')).toBeVisible();
+  await expect(page.locator('.mp-home .mp-items')).not.toHaveAttribute('aria-busy','true');
+ }finally{await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});await cdp.detach()}
+});
