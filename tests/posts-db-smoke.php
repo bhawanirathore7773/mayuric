@@ -9,6 +9,8 @@ function denies($fn,$status,$label){try{$fn();}catch(RuntimeException $e){check(
 define('MAYURIC_POSTS',true);require __DIR__.'/../posts.php';
 define('MAYURIC_RATE_LIMIT',true);require __DIR__.'/../rate_limit.php';
 define('MAYURIC_AUTH',true);require __DIR__.'/../auth_security.php';
+define('MAYURIC_MEDIA',true);require __DIR__.'/../legacy_media.php';
+define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/../chat_privacy.php';
 
 // CLI subprocess invokes the actual Posts dispatcher. No live auth or HTTP transport.
 if(($argv[1]??'')==='--action'){
@@ -60,6 +62,41 @@ q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");check(p_enabled(),'mig
 check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=35,'schema table count');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
+q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED) ENGINE=InnoDB');
+q('CREATE TABLE story_mentions(story_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
+q('CREATE TABLE messages(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,sender_id BIGINT UNSIGNED,receiver_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0,hid_s TINYINT DEFAULT 0,hid_r TINYINT DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE gmsgs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE gmembers(group_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(group_id,user_id)) ENGINE=InnoDB');
+chat_prefs_init();
+$storyFile=str_repeat('a',32).'.jpg';$audioFile='a'.str_repeat('b',24).'.m4a';
+q('INSERT INTO stories(user_id,file,music,exp) VALUES(1,?,?,UNIX_TIMESTAMP()+600)',[$storyFile,'u:'.$audioFile]);$storyId=$db->lastInsertId();
+check(mv_story_media_allowed($storyFile,1)&&mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($storyFile,3)&&!mv_story_media_allowed($storyFile,4),'story photo owner and accepted follower only');
+q('INSERT INTO story_mentions VALUES(?,3),(?,4)',[$storyId,$storyId]);
+check(mv_story_media_allowed($audioFile,3)&&!mv_story_media_allowed($audioFile,4),'story mention permits audio but cannot override block');
+q('DELETE FROM story_mentions WHERE story_id=? AND user_id=3',[$storyId]);q('DELETE FROM follows WHERE follower_id=2 AND followee_id=1');
+check(!mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($audioFile,3),'story follow and mention revocation');
+q('INSERT INTO follows VALUES(2,1,1)');q('UPDATE stories SET exp=UNIX_TIMESTAMP()-1 WHERE id=?',[$storyId]);
+check(!mv_story_media_allowed($storyFile,1)&&!mv_story_media_allowed($audioFile,2),'expired story bytes denied even to owner');
+q('DELETE FROM stories WHERE id=?',[$storyId]);check(!mv_story_media_allowed($storyFile,1),'deleted story denied');
+check(!mv_story_name('../config.php')&&!mv_story_name([$storyFile])&&!mv_story_name(str_repeat('a',32).'.php'),'story filename traversal and unexpected types rejected');
+$chatFile=str_repeat('c',20).'.jpg';$voiceFile=str_repeat('d',32).'.webm';$pattern='[[img:'.$chatFile.':%';$exact='[[img:'.$chatFile.']]';
+q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(1,2,?),(1,2,?)',[$exact,'[[voice:'.$voiceFile.':3]]']);
+$uid=2;check(chat_media_access($pattern,$exact)&&chat_media_access('[[voice:'.$voiceFile.':%'),'direct photo and voice accessible to recipient');
+$uid=3;check(!chat_media_access($pattern,$exact)&&!chat_media_access('[[voice:'.$voiceFile.':%'),'direct media denied to outsider');
+$uid=2;q('INSERT INTO mv_chat_prefs(user_id,peer_id,locked) VALUES(2,1,1)');check(!chat_media_access($pattern,$exact),'locked chat media requires grant');
+q('DELETE FROM mv_chat_prefs WHERE user_id=2 AND peer_id=1');q('INSERT INTO blocks VALUES(2,1)');check(!chat_media_access($pattern,$exact),'blocked direct chat media revoked');q('DELETE FROM blocks WHERE blocker=2 AND blocked=1');
+q('UPDATE messages SET hid_r=1 WHERE receiver_id=2');check(!chat_media_access($pattern,$exact),'cleared chat media revoked');q('UPDATE messages SET hid_r=0,deleted=1 WHERE receiver_id=2');check(!chat_media_access('[[voice:'.$voiceFile.':%'),'unsent voice media revoked');
+q('INSERT INTO gmsgs(group_id,body) VALUES(10,?)',['[[img:'.$chatFile.':20x20]]']);q('INSERT INTO gmembers VALUES(10,2)');
+check(mv_group_media_allowed($chatFile,2)&&!mv_group_media_allowed($chatFile,3),'group photo current membership only');
+q('DELETE FROM gmembers WHERE group_id=10 AND user_id=2');check(!mv_group_media_allowed($chatFile,2),'group removal revokes photo');
+q('INSERT INTO gmembers VALUES(10,2)');q('UPDATE gmsgs SET deleted=1 WHERE group_id=10');check(!mv_group_media_allowed($chatFile,2),'group unsend revokes photo');
+denies(fn()=>mv_media_reference_guard($exact),400,'forged image token rejected');
+denies(fn()=>mv_media_reference_guard('[[voice:'.$voiceFile.':3]]'),400,'forged voice token rejected');
+mv_media_reference_guard('Normal chat text');mv_media_reference_guard('[[post:AbCdEf12345]]');
+check(mv_media_range('bytes=2-4',10)===[2,4]&&mv_media_range('bytes=-3',10)===[7,9]&&mv_media_range('bytes=10-',10)===null&&mv_media_range('bytes=0-1,3-4',10)===null,'legacy range parser rejects unsatisfiable and multipart ranges');
+check(mv_image_dimensions(1000,1000,64000000)&&!mv_image_dimensions(20000,1000,640000000)&&!mv_image_dimensions(1000,1000,1000000),'image pixel and memory bounds');
+denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_OK,'tmp_name'=>__FILE__],10000000),400,'non-HTTP upload rejected');
+check(in_array('video/quicktime',mv_story_mime('mov',false),true)&&!in_array('text/html',mv_story_mime('mp4',false),true),'story MIME extension allowlist');
 mv_auth_guard('login','POST','1','same-origin');mv_auth_guard('me','GET','','');
 denies(fn()=>mv_auth_guard('logout','GET','','same-origin'),405,'GET logout denied');
 denies(fn()=>mv_auth_guard('login','GET','','same-origin'),405,'GET login denied');
