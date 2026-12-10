@@ -195,7 +195,7 @@ session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.
  if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post); // sessions lock hote hain; release for faster parallel requests
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
-if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());err('Posts temporarily unavailable (ref '.$rid.')',500);}}
+if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');p_account_guard($_SERVER['HTTP_X_POSTS_ACCOUNT']??null,$uid);posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
