@@ -1,0 +1,118 @@
+const {test,expect}=require('@playwright/test');
+const crypto=require('node:crypto');
+const attempt=()=>crypto.randomBytes(16).toString('hex');
+const password='Disposable!123';
+const base='http://127.0.0.1:8765';
+const apiUrl=(a,params={})=>'/api.php?'+new URLSearchParams({a,...params});
+async function req(ctx,a,{data,params={},status=200,headers={},multipart}={}){
+ const options={headers:{'X-Req':'1',...headers}};
+ const r=(data!==undefined||multipart)?await ctx.request.post(apiUrl(a,params),{...options,...(multipart?{multipart}:{data})}):await ctx.request.get(apiUrl(a,params),options);
+ expect(r.status(),a+': '+(r.status()!==status?await r.text():'' )).toBe(status);
+ return r;
+}
+async function account(browser,name){
+ const ctx=await browser.newContext({baseURL:base});
+ await req(ctx,'login',{data:{username:name,password}});
+ return ctx;
+}
+async function restrictExternal(ctx){await ctx.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());}
+const post=(caption,extra={})=>({caption,client_key:attempt(),media:[],poll:[],audience:0,comments_mode:0,...extra});
+async function uiLogin(page){
+ await restrictExternal(page.context());await page.goto('/#/home');
+ await page.locator('[name=username]').fill('e2e_owner');
+ await page.locator('[name=password]').fill(password);
+ await page.getByRole('button',{name:'Log in',exact:true}).click();
+ await expect(page.locator('.mp-home')).toBeVisible();
+}
+async function png(page){
+ return Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=64;c.height=64;const x=c.getContext('2d');x.fillStyle='#287961';x.fillRect(0,0,64,64);return c.toDataURL('image/png').split(',')[1]}),'base64');
+}
+test('real login, CSRF, session revocation and cross-account access',async({browser,page})=>{
+ await uiLogin(page);const ctx=page.context();
+ const me=await (await req(ctx,'me')).json();expect(me.me.username).toBe('e2e_owner');
+ const cookies=await ctx.cookies();expect(cookies.find(c=>c.name==='gs_rt').httpOnly).toBe(true);
+ expect(cookies.find(c=>c.name==='gs_rt').sameSite).toBe('Lax');
+ await req(ctx,'p_config',{headers:{'X-Posts-Account':'9999'},status:409});
+ await req(ctx,'p_config',{headers:{'Sec-Fetch-Site':'cross-site'},status:403});
+ await req(ctx,'p_config',{data:{},status:405});
+ await req(ctx,'p_create',{data:post('CSRF denied'),headers:{'X-Req':'0'},status:403});
+ const outsider=await account(browser,'e2e_outsider');
+ try{
+  const bytes=await png(page);
+  const upload=await (await req(ctx,'p_up',{multipart:{media:{name:'photo.png',mimeType:'image/png',buffer:bytes}}})).json();
+  await req(outsider,'p_create',{data:post('Foreign stage',{media:[{token:upload.token,alt:'test'}]}),status:409});
+  const data=post('Private HTTP fixture',{audience:3,media:[{token:upload.token,alt:'Fixture image'}]});
+  const created=await (await req(ctx,'p_create',{data})).json();
+  const url={pk:created.pk,pos:0,v:'feed'};
+  const media=await req(ctx,'p_media',{params:url});
+  expect(media.headers()['cache-control']).toContain('no-store');expect(media.headers()['cross-origin-resource-policy']).toBe('same-origin');
+  expect((await media.body()).length).toBeGreaterThan(0);
+  await req(outsider,'p_get',{params:{pk:created.pk},status:404});
+  await req(outsider,'p_media',{params:url,status:404});
+  const receipt=await (await req(outsider,'p_publish_status',{params:{client_key:data.client_key}})).json();expect(receipt.committed).toBe(false);
+  await req(ctx,'p_edit',{data:{...data,pk:created.pk,audience:0}});
+  await req(outsider,'p_media',{params:url});
+  await req(ctx,'p_edit',{data:{...data,pk:created.pk,audience:3}});
+  await req(outsider,'p_media',{params:url,status:404});
+  const old=await ctx.cookies();await req(ctx,'logout',{data:{}});
+  const stale=await browser.newContext({baseURL:base});try{await stale.addCookies(old);await req(stale,'p_config',{status:401})}finally{await stale.close()}
+  await page.reload();await expect(page.getByRole('button',{name:'Log in',exact:true})).toBeVisible();
+ }finally{await outsider.close()}
+});
+test('real responsive viewer, sensitive reveal, keyboard and accessibility',async({page})=>{
+ await uiLogin(page);const ctx=page.context(),bytes=await png(page),slides=[];
+ for(let i=0;i<2;i++){const r=await (await req(ctx,'p_up',{multipart:{media:{name:'slide.png',mimeType:'image/png',buffer:bytes}}})).json();slides.push({token:r.token,alt:'Image '+(i+1)})}
+ const marker='<img src=x onerror=alert(123)> browser fixture';
+ const r=await (await req(ctx,'p_create',{data:post(marker,{sensitive:true,media:slides})})).json();
+ await page.goto('/#/p/'+r.pk);const viewer=page.locator('.mp-post-viewer');
+ await expect(viewer.locator('.mp-split-card')).toBeVisible();
+ await expect(viewer.getByText(marker,{exact:true})).toBeVisible();
+ await expect(viewer.locator('img[src="x"]')).toHaveCount(0);
+ const carousel=viewer.locator('.mp-carousel');
+ await expect(carousel).toHaveAttribute('aria-hidden','true');
+ await expect(carousel.locator('img[src]')).toHaveCount(0);
+ await viewer.getByRole('button',{name:'Sensitive content · Show'}).click();
+ await expect(carousel).not.toHaveAttribute('aria-hidden','true');
+ await expect(carousel.locator('img[src]')).toHaveCount(2);
+ await expect.poll(()=>carousel.locator('img').first().evaluate(x=>x.complete&&x.naturalWidth>0)).toBe(true);
+ await viewer.getByRole('button',{name:'Next media'}).click();
+ await expect(viewer.locator('.mp-slide-count')).toHaveText('2 / 2');
+ await carousel.focus();await carousel.press('Home');await expect(viewer.locator('.mp-slide-count')).toHaveText('1 / 2');
+ if((page.viewportSize()?.width||0)>=1000)expect(await viewer.locator('.mp-split-card').evaluate(el=>getComputedStyle(el).display)).toBe('grid');
+ for(const width of [320,390,768,1280]){
+  await page.setViewportSize({width,height:800});
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2)).toBe(true);
+ }
+ await page.addScriptTag({path:require.resolve('axe-core')});
+ const violations=await page.evaluate(async()=> (await axe.run(document.querySelector('.mp-post-viewer'),{runOnly:{type:'rule',values:['button-name','image-alt','aria-valid-attr','aria-valid-attr-value','aria-allowed-role']}})).violations);
+ expect(violations).toEqual([]);
+});
+test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({page})=>{
+ await uiLogin(page);const ctx=page.context(),bytes=await png(page);
+ await page.getByRole('button',{name:/What’s on your mind/}).click();
+ const dialog=page.getByRole('dialog',{name:'Create post'});await expect(dialog).toBeVisible();
+ const caption='E2E recovery '+attempt();await dialog.getByLabel('Caption',{exact:true}).fill(caption);
+ await dialog.locator('input[type=file]').first().setInputFiles({name:'photo.png',mimeType:'image/png',buffer:bytes});
+ await expect(dialog.locator('.mp-slide-edit')).toHaveCount(1);
+ let receipt=null,attemptKey=null;
+ await page.route('**/api.php?a=p_create',async route=>{
+  attemptKey=route.request().postDataJSON().client_key;
+  const response=await route.fetch();expect(response.status()).toBe(200);receipt=await response.json();
+  await route.abort('failed');
+ });
+ await dialog.getByRole('button',{name:'Post',exact:true}).click();
+ const pending=page.locator('.mp-publish-card');await expect(pending).toBeVisible();
+ await expect.poll(()=>receipt?.pk).toMatch(/^[A-Za-z0-9]{11}$/);
+ await expect(pending.getByRole('button',{name:'Retry',exact:true})).toBeVisible();
+ await page.unroute('**/api.php?a=p_create');
+ await page.reload();await expect(pending).toBeVisible();
+ await expect(pending).toContainText('Unfinished post');
+ // Real browser offline mode. No request is allowed to complete while offline.
+ await ctx.setOffline(true);await pending.getByRole('button',{name:'Retry',exact:true}).click();
+ await expect(pending).toContainText('Waiting for connection');
+ await ctx.setOffline(false);
+ await expect(pending).toHaveCount(0);
+ const status=await (await req(ctx,'p_publish_status',{params:{client_key:attemptKey}})).json();
+ expect(status.pk).toBe(receipt.pk);expect(status.committed).toBe(true);
+ const feed=await (await req(ctx,'p_feed')).json();expect(feed.items.filter(x=>x.pk===receipt.pk)).toHaveLength(1);
+});
