@@ -45,7 +45,7 @@ Transfer all together after staging approval and freeze; never copy partial API/
 - sw.js
 - uploads/posts/.htaccess
 
-Unchanged required runtime files include manifest.json, icon-192.png, icon-512.png, gifs/catalog.json, music/tracks.json and existing catalog media. Use the inventory generator for exact complete allowlist and SHA-256 of each tracked runtime blob from the chosen immutable commit:
+Unchanged required runtime files include manifest.json, icon-192.png, icon-512.png, apple-touch-icon.png, gifs/catalog.json, music/tracks.json and existing catalog media. Use the inventory generator for exact complete allowlist and SHA-256 of each tracked runtime blob from the chosen immutable commit:
     bash tools/release-inventory.sh FULL_40_CHARACTER_COMMIT_SHA
 An unclassified tracked path fails validation; review rather than automatically publishing it. Keep existing production config.php, users, database, existing uploads, catalog media and private storage, and hosting-provided files (.well-known/assetlinks.json or ACME where configured) untouched. Validate actual installed catalog files and licenses. Never sync --delete. Keep documentation, tools, tests, workflows, git history, config backups and dumps out of public_html. The operator tools go in a private non-webroot directory. This is inventory, not an executed deployment or packaged APK.
 
