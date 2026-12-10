@@ -2,13 +2,13 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v7'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v8'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1')");
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1')");
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v7') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v8') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -400,6 +400,35 @@ function p_draft_actions($a,$in,$uid){
 }
 
 
+
+/* Never use chat voice URLs: each playback is authorized against current
+ * post, comment, parent and block state. The 1 MB cap bounds BLOB reads. */
+function p_voice_allowed($owner) {
+ return (bool)q('SELECT 1 FROM mv_post_voice_policy v LEFT JOIN mv_post_prefs pref ON pref.user_id=v.user_id WHERE v.user_id=? AND v.enabled=1 AND COALESCE(TRIM(pref.hidden_words),\'\')=\'\'',[$owner])->fetchColumn();
+}
+function p_voice_media($uid){
+ $r=p_available($_GET['pk']??'',$uid);$cid=filter_var($_GET['comment']??null,FILTER_VALIDATE_INT);if(!$cid||$cid<1||!p_voice_allowed($r['user_id']))err('Comment unavailable',404);
+ $u=(int)$uid;
+ $v=q('SELECT v.mime,v.audio FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id JOIN users a ON a.id=c.user_id WHERE c.id=? AND c.post_id=? AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?)) AND (c.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments pc JOIN users pu ON pu.id=pc.user_id WHERE pc.id=c.parent_id AND pc.post_id=c.post_id AND pc.deleted_at IS NULL AND (pc.hidden=0 OR pc.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=pc.user_id) OR (b.blocker=pc.user_id AND b.blocked=?))))',[$cid,$r['id'],$u,$u,$u,$u,$u,$u])->fetch();
+ if(!$v)err('Comment unavailable',404);$data=$v['audio'];$len=strlen($data);$start=0;$end=$len-1;$range=$_SERVER['HTTP_RANGE']??'';
+ if($range!==''){if(!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&$x[2]==='')){header("Content-Range: bytes */$len");http_response_code(416);exit;}if($x[1]==='')$start=max(0,$len-(int)$x[2]);else{$start=(int)$x[1];if($x[2]!=='')$end=min($end,(int)$x[2]);}if($start>$end||$start>=$len){header("Content-Range: bytes */$len");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$len");}
+ header('Content-Type: '.$v['mime']);header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));echo substr($data,$start,$end-$start+1);exit;
+}
+function p_voice_add($uid){
+ global $db;
+ rl('postvoice:'.$uid,10,3600);$pk=$_POST['pk']??'';$key=p_key($_POST['client_key']??'');$parent=filter_var($_POST['parent']??0,FILTER_VALIDATE_INT);if($parent===false||$parent<0)err('Invalid reply');
+ $f=$_FILES['voice']??null;$mime=p_upload_file($f,min(p_limit(),1000000));$types=['audio/webm'=>'audio/webm','video/webm'=>'audio/webm','audio/mp4'=>'audio/mp4','audio/x-m4a'=>'audio/mp4','video/mp4'=>'audio/mp4','audio/ogg'=>'audio/ogg','application/ogg'=>'audio/ogg'];
+ if(!isset($types[$mime]))err('Unsupported recording format');$data=file_get_contents($f['tmp_name']);if($data===false)throw new RuntimeException('Recording read failed');$hash=hash('sha256',$data);
+ $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];
+ if(!p_voice_allowed($to)||($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to)))))err('Voice comments are not enabled',403);
+ if($parent&&!q('SELECT 1 FROM mv_post_comments c JOIN users a ON a.id=c.user_id WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$id,$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);
+ $old=q('SELECT c.id,c.post_id,c.parent_id,v.digest FROM mv_post_comments c LEFT JOIN mv_post_voice v ON v.comment_id=c.id WHERE c.user_id=? AND c.client_key=?',[$uid,$key])->fetch();
+ if($old){if((int)$old['post_id']!==(int)$id||(int)$old['parent_id']!==$parent||$old['digest']!==$hash)err('Comment attempt already used',409);$db->commit();out(['ok'=>1]);}
+ if((int)q('SELECT COALESCE(SUM(OCTET_LENGTH(v.audio)),0) FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.user_id=?',[$uid])->fetchColumn())+strlen($data)>20000000)err('Voice comment storage limit reached',429);
+ q('INSERT INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),0)',[$id,$uid,$parent?:null,$key,'Voice comment']);
+ $cid=$db->lastInsertId();q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$cid,$hash,$types[$mime],$data]);q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk);$db->commit();if($notify)p_event_push($to,['ok'=>1]);out(['ok'=>1]);
+}
+
 function p_wellbeing($uid){
  $r=q('SELECT memories,prompts,hide_counts,reminder FROM mv_post_wellbeing WHERE user_id=?',[$uid])->fetch();
  return $r?['memories'=>(bool)$r['memories'],'prompts'=>(bool)$r['prompts'],'hide_counts'=>(bool)$r['hide_counts'],'reminder'=>(int)$r['reminder']]:['memories'=>false,'prompts'=>false,'hide_counts'=>false,'reminder'=>0];
@@ -423,13 +452,14 @@ function p_memories($uid){
 
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media'];
  if(!is_array($in))err('Invalid request body');if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
- if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_media')p_media($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
- if($a==='p_wellbeing_get')out(p_wellbeing($uid));
+ if($a==='p_voice_media')p_voice_media($uid);
+ if($a==='p_wellbeing_get')out(p_wellbeing($uid)+['voice_comments'=>(bool)q('SELECT enabled FROM mv_post_voice_policy WHERE user_id=?',[$uid])->fetchColumn()]);
  if($a==='p_prompt')out(['prompt'=>p_wellbeing($uid)['prompts']?p_daily_prompt():null]);
  if($a==='p_memories')p_memories($uid);
  if($a==='p_for_you')p_discover_page($uid);
@@ -438,6 +468,8 @@ function posts_action($a,$in,$post) {
   $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
  }
  if($post){rl('posts:'.$uid,180,60);if($a!=='p_chunk_put')p_cleanup();}
+ if($a==='p_voice_add')p_voice_add($uid);
+ if($a==='p_voice_policy'){q('INSERT INTO mv_post_voice_policy VALUES(?,?) ON DUPLICATE KEY UPDATE enabled=VALUES(enabled)',[$uid,!empty($in['enabled'])?1:0]);out(['ok'=>1]);}
  if($a==='p_wellbeing_set'){$minutes=p_enum($in['reminder']??0,120);if(!in_array($minutes,[0,15,30,45,60,90,120],true))err('Invalid reminder');q('INSERT INTO mv_post_wellbeing VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE memories=VALUES(memories),prompts=VALUES(prompts),hide_counts=VALUES(hide_counts),reminder=VALUES(reminder)',[$uid,!empty($in['memories'])?1:0,!empty($in['prompts'])?1:0,!empty($in['hide_counts'])?1:0,$minutes]);out(p_wellbeing($uid));}
  if(in_array($a,['p_chunk_start','p_chunk_put','p_chunk_finish','p_chunk_cancel'],true))p_upload_actions($a,$in,$uid);
  if(in_array($a,['p_draft_save','p_draft_del'],true))p_draft_actions($a,$in,$uid);
@@ -512,8 +544,8 @@ function posts_action($a,$in,$post) {
    $r=p_available($pk,$uid);$parent=(int)($_GET['parent']??0);if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$r['id'],$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);$top=($_GET['sort']??'')==='top';$before=$_GET['before']??'';$u=(int)$uid;$args=[$uid,$r['user_id'],$uid,$r['user_id'],$r['id'],$parent,$uid,$uid,$uid];$order='c.id DESC';$cursor='';
    if($top){$order='c.pinned DESC,c.like_c DESC,c.id DESC';if(is_string($before)&&preg_match('/^([01]):(\d{1,10}):(\d{1,20})$/D',$before,$cm)){$pin=(int)$cm[1];$likes=(int)$cm[2];$ci=$cm[3];$cursor=' AND (c.pinned<? OR (c.pinned=? AND c.like_c<?) OR (c.pinned=? AND c.like_c=? AND c.id<?))';$args=array_merge($args,[$pin,$pin,$likes,$pin,$likes,$ci]);}}
    elseif($before!==''){$cursor=' AND c.id<?';$args[]=max(1,(int)$before);}
-   $rows=q('SELECT c.id,c.parent_id,c.body,c.created,c.edited_at,c.pinned,c.like_c,a.username,a.name,a.avatar,(c.user_id=?) mine,(c.user_id=?) creator,EXISTS(SELECT 1 FROM mv_post_comment_likes l WHERE l.comment_id=c.id AND l.user_id=?) liked,EXISTS(SELECT 1 FROM mv_post_comment_likes cl WHERE cl.comment_id=c.id AND cl.user_id=?) creator_liked FROM mv_post_comments c JOIN users a ON a.id=c.user_id WHERE c.post_id=? AND COALESCE(c.parent_id,0)=? AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?)) '. $cursor.' ORDER BY '.$order.' LIMIT 21',$args)->fetchAll();
-   $more=count($rows)>20;if($more)array_pop($rows);$last=end($rows);out(['items'=>$rows,'before'=>$more?($top?$last['pinned'].':'.$last['like_c'].':'.$last['id']:(string)$last['id']):null]);
+   $rows=q('SELECT c.id,c.parent_id,c.body,c.created,c.edited_at,c.pinned,c.like_c,a.username,a.name,a.avatar,(c.user_id=?) mine,(c.user_id=?) creator,EXISTS(SELECT 1 FROM mv_post_comment_likes l WHERE l.comment_id=c.id AND l.user_id=?) liked,EXISTS(SELECT 1 FROM mv_post_comment_likes cl WHERE cl.comment_id=c.id AND cl.user_id=?) creator_liked,EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id) voice FROM mv_post_comments c JOIN users a ON a.id=c.user_id WHERE c.post_id=? AND COALESCE(c.parent_id,0)=? AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?)) '. $cursor.' ORDER BY '.$order.' LIMIT 21',$args)->fetchAll();
+   $more=count($rows)>20;if($more)array_pop($rows);$last=end($rows);$voice=p_voice_allowed($r['user_id']);foreach($rows as &$x){$x['voice']=(bool)$x['voice'];$x['voice_available']=$x['voice']&&$voice;}unset($x);out(['voice_allowed'=>$voice&&($uid==$r['user_id']||($r['comments_mode']!=2&&($r['comments_mode']!=1||p_follow($uid,$r['user_id'])))),'items'=>$rows,'before'=>$more?($top?$last['pinned'].':'.$last['like_c'].':'.$last['id']:(string)$last['id']):null]);
  }
  if($a==='p_view'){
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
@@ -526,7 +558,7 @@ function posts_action($a,$in,$post) {
    $emoji=p_enum($in['emoji']??0,6);$old=q('SELECT emoji FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();
    if($emoji){q('INSERT INTO mv_post_reacts VALUES(?,?,?) ON DUPLICATE KEY UPDATE emoji=VALUES(emoji)',[$id,$uid,$emoji]);if($old===false){q('UPDATE mv_posts SET like_c=like_c+1 WHERE id=?',[$id]);$notify=p_notify($to,'plike',$pk);}}
    elseif($old!==false){q('DELETE FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid]);q('UPDATE mv_posts SET like_c=GREATEST(CAST(like_c AS SIGNED)-1,0) WHERE id=?',[$id]);}
-   $result=['reaction'=>$emoji,'like_c'=>$r['hide_likes']&&$uid!=$to?null:(int)q('SELECT like_c FROM mv_posts WHERE id=?',[$id])->fetchColumn()];break;
+   $result=['reaction'=>$emoji,'like_c'=>($r['hide_likes']||p_wellbeing($uid)['hide_counts'])&&$uid!=$to?null:(int)q('SELECT like_c FROM mv_posts WHERE id=?',[$id])->fetchColumn()];break;
  case 'p_save':
    $on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount():q('DELETE FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->rowCount();if($n)q('UPDATE mv_posts SET save_c=GREATEST(CAST(save_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$id]);$result=['saved'=>$on];break;
  case 'p_col_item':
@@ -550,8 +582,8 @@ function posts_action($a,$in,$post) {
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
    $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if(!$c||$c['deleted_at']||($c['hidden']&&$uid!=$c['user_id']&&$uid!=$to)||is_blocked($uid,$c['user_id']))err('Comment unavailable',404);
-   if($a==='p_cmt_edit'){if($uid!=$c['user_id']||$c['created']<time()-900)err('Edit window ended',403);$b=p_text($in['body']??'',1000);if($b==='')err('Write a comment');p_gif($b);$hidden=0;$words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($b,trim($word))!==false)$hidden=1;q('UPDATE mv_post_comments SET body=?,hidden=?,edited_at=UNIX_TIMESTAMP() WHERE id=?',[$b,$hidden,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)+?,0) WHERE id=?',[(int)$c['hidden']-$hidden,$id]);}
-   if($a==='p_cmt_del'){if($uid!=$c['user_id']&&$uid!=$to)err('Not allowed',403);$n=(int)q('SELECT COUNT(*) FROM mv_post_comments WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL AND hidden=0',[$id,$cid,$cid])->fetchColumn();q('UPDATE mv_post_comments SET deleted_at=UNIX_TIMESTAMP() WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL',[$id,$cid,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)-?,0) WHERE id=?',[$n,$id]);}
+   if($a==='p_cmt_edit'){if(q('SELECT 1 FROM mv_post_voice WHERE comment_id=?',[$cid])->fetchColumn())err('Voice comments cannot be edited',403);if($uid!=$c['user_id']||$c['created']<time()-900)err('Edit window ended',403);$b=p_text($in['body']??'',1000);if($b==='')err('Write a comment');p_gif($b);$hidden=0;$words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($b,trim($word))!==false)$hidden=1;q('UPDATE mv_post_comments SET body=?,hidden=?,edited_at=UNIX_TIMESTAMP() WHERE id=?',[$b,$hidden,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)+?,0) WHERE id=?',[(int)$c['hidden']-$hidden,$id]);}
+   if($a==='p_cmt_del'){if($uid!=$c['user_id']&&$uid!=$to)err('Not allowed',403);$n=(int)q('SELECT COUNT(*) FROM mv_post_comments WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL AND hidden=0',[$id,$cid,$cid])->fetchColumn();q('DELETE v FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.post_id=? AND (c.id=? OR c.parent_id=?)',[$id,$cid,$cid]);q('UPDATE mv_post_comments SET deleted_at=UNIX_TIMESTAMP() WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL',[$id,$cid,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)-?,0) WHERE id=?',[$n,$id]);}
    if($a==='p_cmt_like'){$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);if(!empty($in['on']))q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':

@@ -21,3 +21,5 @@ body[data-post-route=home] .shell,body[data-post-route=page] .shell{grid-templat
 .mp-cloud-confirm{margin-top:12px}.mp-pad>progress{width:100%;accent-color:var(--ac)}
 
 .mp-home-extras:empty{display:none}.mp-home-extras{display:grid;gap:8px;margin:8px 0}.mp-prompt{padding:14px;border:1px solid var(--bd);border-radius:14px;background:var(--bg2)}.mp-prompt p{margin:8px 0}.mp-prompt button{margin-right:6px}.mp-memory-thumb{display:block;max-width:160px;max-height:160px;object-fit:cover;border-radius:10px;margin:8px 0}
+
+.mp-voice-record{border:1px solid var(--bd);border-radius:12px;padding:10px;margin-top:12px}.mp-voice-record audio,.mp-voice-player{width:100%;max-width:290px}.mp-voice-record button{margin:4px}.mp-voice-record [hidden]{display:none!important}
