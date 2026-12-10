@@ -3,9 +3,10 @@
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if(getenv('MV_E2E_CONFIRM')!=='DISPOSABLE_CI'||getenv('CI')!=='true')throw new RuntimeException('CI only');
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
-if(($argv[1]??'')==='enable'){
- $n=$db->exec("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");
- if($n!==1)throw new RuntimeException('Posts migration missing');
+if(in_array($argv[1]??'',['enable','disable'],true)){
+ $value=$argv[1]==='enable'?'1':'0';
+ $stmt=$db->prepare("UPDATE settings SET v=? WHERE k='mv_posts_enabled'");$stmt->execute([$value]);
+ if($stmt->rowCount()!==1)throw new RuntimeException('Expected feature flag transition');
  exit;
 }
 if(($argv[1]??'')!=='seed')throw new RuntimeException('Expected seed or enable');
