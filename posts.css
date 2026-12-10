@@ -3,3 +3,5 @@ body[data-post-route=home] .shell,body[data-post-route=page] .shell{grid-templat
 .mp-editor{display:grid;gap:8px;padding:12px;border:1px solid var(--bd);border-radius:14px;background:var(--bg)}.mp-editor img,.mp-editor video{width:100%;max-height:300px;object-fit:contain}.mp-editor input[type=range]{padding:0;accent-color:var(--ac)}.mp-slide-edit>strong{display:block;margin-bottom:6px}.mp-discard{padding:12px;border:1px solid var(--bd);border-radius:12px;margin-top:10px}.mp-discard .mp-btn{margin:4px}.mp-pad>small{display:block;margin:8px 0}
 
 .mp-selected{background:var(--ac);color:white;border-color:transparent}.mp-pending{opacity:.65;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.mp-slot{display:flow-root;min-width:0}.mp-slot[hidden]{display:none!important}.mp-slot .mp-card{margin:10px 0}
