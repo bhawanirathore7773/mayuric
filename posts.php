@@ -1,18 +1,16 @@
 <?php
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
-function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v13'")->fetchColumn() === '1') return;
-    $sql = file_get_contents(__DIR__.'/posts-schema.sql');
-    if ($sql === false) throw new RuntimeException('Missing posts migration');
-    foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
-    q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
-    p_performance_indexes();
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1'),('mv_posts_v11','1'),('mv_posts_v12','1'),('mv_posts_v13','1')");
+function p_migration_ready(){
+ return q("SELECT v FROM settings WHERE k='mv_posts_v13'")->fetchColumn()==='1';
 }
-// Add indexes to existing installations as well as fresh ones.
-function p_performance_indexes(){
- $indexes=[
+function p_migration_sql(){
+ $sql=file_get_contents(__DIR__.'/posts-schema.sql');
+ if($sql===false)throw new RuntimeException('Missing posts migration');
+ return $sql;
+}
+function p_index_definitions(){
+ return [
   'mv_posts'=>['active_timeline'=>'archived,deleted_at,publish_at,id','deleted_expiry'=>'deleted_at,id','owner_created'=>'user_id,created'],
   'mv_post_stage'=>['gc_file'=>'file','gc_thumb'=>'thumb','gc_fullfile'=>'fullfile'],
   'mv_post_media'=>['gc_file'=>'file','gc_thumb'=>'thumb','gc_fullfile'=>'fullfile'],
@@ -20,10 +18,51 @@ function p_performance_indexes(){
   'mv_post_views'=>['viewer_posts'=>'user_id,post_id'],
   'mv_post_votes'=>['voter_posts'=>'user_id,post_id']
  ];
- foreach($indexes as $table=>$defs)foreach($defs as $name=>$columns){
-  if(q('SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=? LIMIT 1',[$table,$name])->fetchColumn())continue;
+}
+function p_index_columns($table,$name){
+ return q('SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ",") FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
+}
+// Read-only deployment audit. Check the cumulative schema and critical constraints.
+function p_migration_issues(){
+ $issues=[];$sql=p_migration_sql();
+ preg_match_all('/CREATE TABLE IF NOT EXISTS (mv_post\w*)\s*\(/i',$sql,$m);
+ if(!$m[1])throw new RuntimeException('Empty posts schema');
+ $tables=array_column(q('SELECT table_name,engine FROM information_schema.tables WHERE table_schema=DATABASE()')->fetchAll(),'engine','table_name');
+ foreach($m[1] as $table)if(strtolower($tables[$table]??'')!=='innodb')$issues[]='Missing or non-InnoDB table: '.$table;
+ foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
+ $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id']];
+ foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
+  $nonUnique=q('SELECT MAX(non_unique) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
+  if(p_index_columns($table,$name)!==$columns||$nonUnique===null||(int)$nonUnique!==0)$issues[]='Missing or incompatible uniqueness: '.$table.'.'.$name;
+ }
+ return $issues;
+}
+function posts_init($manual=false) {
+ global $db;
+ if(p_migration_ready())return;
+ if(!$manual&&defined('POST_MANUAL_MIGRATION')&&POST_MANUAL_MIGRATION===true)throw new RuntimeException('Posts migration required');
+ if($db->inTransaction())throw new LogicException('Migration must run outside a transaction');
+ $lock='mv_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
+ if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Posts migration busy');
+ try{
+  if(p_migration_ready())return;
+  // MySQL DDL implicitly commits; never advertise readiness before all steps succeed.
+  foreach(explode(';',p_migration_sql()) as $stmt)if(trim($stmt)!=='')q(trim($stmt));
+  q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
+  p_performance_indexes();
+  $issues=p_migration_issues();if($issues)throw new RuntimeException(implode('; ',$issues));
+  q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0')");
+  $values=[];for($i=1;$i<=13;$i++)$values[]="('mv_posts_v".$i."','1')";
+  q('INSERT INTO settings(k,v) VALUES'.implode(',',$values)." ON DUPLICATE KEY UPDATE v='1'");
+ }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
+}
+function p_performance_indexes(){
+ foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns){
+  $existing=p_index_columns($table,$name);
+  if($existing!==null&&$existing!==false){if($existing!==$columns)throw new RuntimeException('Incompatible index: '.$table.'.'.$name);continue;}
   try{q("ALTER TABLE $table ADD INDEX $name ($columns)");}
   catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1061)throw $e;}
+  if(p_index_columns($table,$name)!==$columns)throw new RuntimeException('Incompatible index: '.$table.'.'.$name);
  }
 }
 // HTTP-only guard; CLI dispatcher tests exercise this separately.
