@@ -400,7 +400,7 @@ function drawSearch(){
 document.addEventListener('click',async e=>{
  const b=e.target.closest('[data-f]');if(!b)return;
  e.preventDefault();if(b.disabled)return;b.disabled=1;const id=+b.dataset.f;
- try{const r=await api('follow',{id});
+ try{const r=await api('follow',{id,on:!(b.classList.contains('on')||b.classList.contains('ghost'))});
   sres.forEach(u=>{if(u.id==id)u.rel=r.rel});notifs.forEach(n=>{if(n.actor==id)n.rel=r.rel});
   document.querySelectorAll('[data-f="'+id+'"]').forEach(x=>{x.textContent=fl(r.rel);x.classList.toggle(x.classList.contains('btn')?'ghost':'on',!!r.rel);x.disabled=0});
   if(location.hash.startsWith('#/u/'))profile(location.hash.slice(4),1)}catch(x){toast(x.message);b.disabled=0}});
@@ -1054,7 +1054,7 @@ async function openStory(un,src){
    $$('#ssd').onclick=()=>{const t=inp.value.trim();if(t)send('↩️ Replied to your story: '+t,1)};
    inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$$('#ssd').click()}};
    ly.querySelectorAll('[data-qe]').forEach(b=>{b.onmousedown=e=>e.preventDefault();b.onclick=()=>send(b.dataset.qe+' reacted to your story',1)});
-   $$('#slk').onclick=async e=>{const b=e.currentTarget;try{const r=await api('s_like',{id:s.id});s.liked=r.liked;b.classList.toggle('on',!!r.liked)}catch(x){toast(x.message)}}}
+   $$('#slk').onclick=async e=>{const b=e.currentTarget;if(b.disabled)return;b.disabled=true;try{const r=await api('s_like',{id:s.id,on:!s.liked});s.liked=r.liked;b.classList.toggle('on',!!r.liked)}catch(x){toast(x.message)}finally{b.disabled=false}}}
   // tap left / right, hold to pause, swipe down to close, swipe sideways = next / previous person
   window.MVPosts?.storyCard(s,ly,pk=>{close();location.hash='#/p/'+pk});const md=$$('.smed');let g=null;
   md.onpointerdown=e=>{if(busy||cur!==ly)return;g={x:e.clientX,y:e.clientY,h:setTimeout(()=>{setHold(true);g&&(g.held=1)},230)}};
