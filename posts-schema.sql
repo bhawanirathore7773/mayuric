@@ -170,3 +170,9 @@ CREATE TABLE IF NOT EXISTS mv_post_comment_mentions (
  PRIMARY KEY(comment_id,user_id),KEY recipient(user_id,comment_id),
  FOREIGN KEY(comment_id) REFERENCES mv_post_comments(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS mv_post_file_gc (
+ file VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ queued INT UNSIGNED NOT NULL, attempts INT UNSIGNED NOT NULL DEFAULT 0,
+ next_try INT UNSIGNED NOT NULL, KEY due(next_try,file)
+) ENGINE=InnoDB;
