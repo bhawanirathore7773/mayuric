@@ -256,9 +256,13 @@ $decision=['case_key'=>$case['case_key'],'state'=>2,'reason'=>'Reviewed test fix
 action(2,'p_review_decide',$decision,[],404);
 $reply=array_replace($comment,['parent'=>$cid,'body'=>'Reply @carol','client_key'=>bin2hex(random_bytes(16))]);action(1,'p_cmt_add',$reply);
 $replyId=action(3,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid])['items'][0]['id'];
+// Synthetic voice bytes on the reply exercise access revocation, not audio codecs.
+q('INSERT INTO mv_post_voice_policy VALUES(1,1) ON DUPLICATE KEY UPDATE enabled=1');q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$replyId,hash('sha256','voice-fixture'),'audio/webm','voice-fixture']);
+check(collect_action(start_action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId]),200,true)==='voice-fixture','voice reply accessible before moderation');
 check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2,'visible reply included before quarantine');
-action(3,'p_review_decide',$decision);
+$jobs=[start_action(3,'p_review_decide',$decision),start_action(3,'p_review_decide',$decision)];$statuses=[];foreach($jobs as $job)$statuses[]=json_decode(collect_action($job,200,true),true,512,JSON_THROW_ON_ERROR)['status'];sort($statuses);check($statuses===[200,409],'concurrent moderation accepts one versioned decision');
 check(count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===0&&(int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===0,'quarantine suppresses parent and replies and reconciles counter');
+action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
 action(2,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid],404);action(2,'p_cmt_like',['pk'=>$real,'comment'=>$cid,'on'=>true],[],404);
 action(2,'p_cmt_add',array_replace($reply,['client_key'=>bin2hex(random_bytes(16))]),[],404);
 action(3,'p_report',['pk'=>$real,'comment'=>$replyId,'reason'=>'spam'],[],404);
@@ -273,6 +277,7 @@ action(1,'p_edit',['pk'=>$real,'caption'=>'Followers only','audience'=>1,'commen
 $privateCase=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['case_key']===$case['case_key']))[0];
 check($privateCase['preview']===null&&$privateCase['pk']===null&&!$privateCase['can_decide'],'private review returns metadata only');
 action(3,'p_review_decide',['case_key'=>$privateCase['case_key'],'state'=>2,'reason'=>'Denied','version'=>$privateCase['version']],[],409);
+$ownReviewPost=action(3,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Moderator own post']))['pk'];action(2,'p_report',['pk'=>$ownReviewPost,'reason'=>'spam']);$ownCase=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['pk']===$ownReviewPost))[0];check(!$ownCase['can_decide'],'moderator cannot decide own content');action(3,'p_review_decide',['case_key'=>$ownCase['case_key'],'state'=>2,'reason'=>'Denied','version'=>$ownCase['version']],[],409);action(3,'p_del',['pk'=>$ownReviewPost]);action(3,'p_purge',['pk'=>$ownReviewPost]);
 action(3,'p_get',null,['pk'=>$real],404);check(action(2,'p_get',null,['pk'=>$real])['caption']==='Followers only','real audience change');
 action(3,'p_react',['pk'=>$real,'emoji'=>1],[],404);action(3,'p_cmt_add',array_replace($comment,['client_key'=>bin2hex(random_bytes(16))]),[],404);
 action(1,'p_del',['pk'=>$real]);action(2,'p_get',null,['pk'=>$real],404);action(1,'p_purge',['pk'=>$real]);check(!q('SELECT 1 FROM mv_posts WHERE pk=?',[$real])->fetchColumn(),'real hard purge');
