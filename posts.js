@@ -26,7 +26,7 @@ function pause(){stopPostAudio();if(active){active.pause();active=null}}
 function close(){if(dialog){const old=dialog;dialog=null;A('.mp-editor',old).forEach(x=>x._mpCleanup?.());A('.mp-gif-picker,.mp-voice-record',old).forEach(x=>x._dispose?.());old.close();old.remove()}pause()}
 function sheet(title,build){close();const m=node('dialog','mp-dialog'),h=node('header','mp-head');h.append(node('h2','',title),btn('✕',()=>m.dispatchEvent(new Event('mp-close'))));m.append(h);d.body.append(m);dialog=m;m.addEventListener('mp-close',close);m.addEventListener('cancel',e=>{e.preventDefault();m.dispatchEvent(new Event('mp-close'))});build(m);m.showModal();return m}
 function ask(title,body,fn){sheet(title,m=>{m.append(node('p','mp-pad',body),btn('Continue',async()=>{try{await fn();close()}catch(e){error(e)}},'mp-primary'),btn('Cancel',close))})}
-async function config(){if(!me)return null;if(who!==me.id){accountGeneration++;who=me.id;cfg=null;pending=null;clearTimeout(viewTimer);views.clear();homeMode='p_feed';resetWellbeing();disposeDraft(draft);draft=null}if(cfg)return cfg;if(!pending){const w=who,g=accountGeneration;pending=get('p_config').then(c=>{if(w!==who||g!==accountGeneration||w!==me?.id)return null;cfg=c;return c}).catch(e=>{console.warn(e);return null}).finally(()=>{if(w===who&&g===accountGeneration)pending=null})}return pending}
+async function config(){if(!me)return null;if(who!==me.id){accountGeneration++;stopPublishing();who=me.id;cfg=null;pending=null;clearTimeout(viewTimer);views.clear();homeMode='p_feed';resetWellbeing();disposeDraft(draft);draft=null}if(cfg)return cfg;if(!pending){const w=who,g=accountGeneration;pending=get('p_config').then(c=>{if(w!==who||g!==accountGeneration||w!==me?.id)return null;cfg=c;return c}).catch(e=>{console.warn(e);return null}).finally(()=>{if(w===who&&g===accountGeneration)pending=null})}return pending}
 function stop(){clearTimeout(timer);if(feed){feed.io?.disconnect();feed.vo?.disconnect();feed.cleanup?.();feed=null}pause()}
 let homeAnchor=null,homeOwner=null,lastHash=location.hash||'#/home',viewerOrigin=null,viewerKeys=[],viewerObserver=null;
 function leave(){const next=location.hash||'#/home';if(next!==lastHash){if(next.startsWith('#/p/')&&!lastHash.startsWith('#/p/')){viewerOrigin=lastHash;viewerKeys=feed?.root?.isConnected?Array.from(new Set(A('.mp-slot:not([hidden]),.mp-tile[href]',feed.root).map(x=>x.dataset.pk||x.getAttribute('href')?.split('/')[2]).filter(valid))):[]}else if(!next.startsWith('#/p/')){viewerOrigin=null;viewerKeys=[]}lastHash=next}viewerObserver?.disconnect();viewerObserver=null;if(home?.isConnected&&feed?.action==='p_feed'){const list=Q('#list'),edge=list.getBoundingClientRect().top;const first=A('.mp-slot',home).find(x=>!x.hidden&&x.getBoundingClientRect().bottom>edge);if(first){homeAnchor={pk:first.dataset.pk,offset:first.getBoundingClientRect().top-edge};homeOwner=me?.id}}epoch++;stop();if(dialog)dialog.dispatchEvent(new Event('mp-close'));home=null;d.body.removeAttribute('data-post-route');clearTimeout(viewTimer);views.clear()}
@@ -82,8 +82,8 @@ setInterval(tickWellbeing,5000);
 d.addEventListener('visibilitychange',()=>{wellbeingTick=performance.now()});
 
 let homeMode='p_feed';
-function renderHome(mode=homeMode){if(!home?.isConnected)return;if(typeof mode!=='string')mode=homeMode;homeMode=['p_feed','p_for_you','p_close_feed'].includes(mode)?mode:'p_feed';home.replaceChildren();const h=node('div','mp-actions'),f=node('section'),tabs=node('div','mp-actions mp-feed-tabs');h.append(btn('＋ What’s on your mind?',composer,'mp-compose'),btn('Explore',()=>location.hash='#/explore'),btn('↻',()=>renderHome()));if(matchMedia('(pointer:fine)').matches)h.append(btn('?',shortcutSheet));for(const [value,label] of [['p_feed','Following'],['p_for_you','For You'],['p_close_feed','Close Friends']]){const b=btn(label,()=>renderHome(value),'mp-btn'+(value===homeMode?' mp-selected':''));b.setAttribute('aria-pressed',String(value===homeMode));tabs.append(b)}const newer=btn('New posts ↑',()=>renderHome(),'mp-new');newer.hidden=true;const extras=node('div','mp-home-extras');home.append(h,tabs,extras,newer,f);homeExtras(extras);mount(f,homeMode);pollNew()}
-async function homeHook(saved){const n=epoch,c=await config();if(!c?.enabled||n!==epoch||lm!=='home')return;d.body.dataset.postRoute='home';nav();if(saved){Q('#list').append(saved);home=saved;return}if(home?.isConnected)return;home=node('section','mp-home');Q('#list').append(home);renderHome()}
+function renderHome(mode=homeMode){if(!home?.isConnected)return;if(typeof mode!=='string')mode=homeMode;homeMode=['p_feed','p_for_you','p_close_feed'].includes(mode)?mode:'p_feed';home.replaceChildren();const h=node('div','mp-actions'),f=node('section'),tabs=node('div','mp-actions mp-feed-tabs');h.append(btn('＋ What’s on your mind?',composer,'mp-compose'),btn('Explore',()=>location.hash='#/explore'),btn('↻',()=>renderHome()));if(matchMedia('(pointer:fine)').matches)h.append(btn('?',shortcutSheet));for(const [value,label] of [['p_feed','Following'],['p_for_you','For You'],['p_close_feed','Close Friends']]){const b=btn(label,()=>renderHome(value),'mp-btn'+(value===homeMode?' mp-selected':''));b.setAttribute('aria-pressed',String(value===homeMode));tabs.append(b)}const newer=btn('New posts ↑',()=>renderHome(),'mp-new');newer.hidden=true;const extras=node('div','mp-home-extras');const pendingArea=node('div','mp-publish-area');home.append(h,tabs,pendingArea,extras,newer,f);paintPublishing();recoverPublishing().catch(console.warn);homeExtras(extras);mount(f,homeMode);pollNew()}
+async function homeHook(saved){const n=epoch,c=await config();if(!c?.enabled||n!==epoch||lm!=='home')return;d.body.dataset.postRoute='home';nav();if(saved){Q('#list').append(saved);home=saved;paintPublishing();return}if(home?.isConnected)return;home=node('section','mp-home');Q('#list').append(home);renderHome()}
 
 function reorderGrid(){sheet('Reorder profile grid',m=>{const root=node('div','mp-pad'),list=node('div','mp-reorder'),state=node('p','mp-muted','Loading your unpinned posts…');m.append(root);root.append(node('p','mp-muted','Pinned posts stay first. Reorder up to 100 of your own posts.'),state,list);let posts=[],drag=-1;const save=btn('Save order',async()=>{save.disabled=true;try{await write('p_grid_order',{keys:posts.map(p=>p.pk)});close();toast('Grid order saved');if(curProf)profileRefreshGrid()}catch(e){error(e);save.disabled=false}},'mp-primary'),reset=btn('Reset to chronological',()=>ask('Reset grid order?','Pinned posts will stay first.',async()=>{await write('p_grid_order',{keys:[]});toast('Grid reset');profileRefreshGrid()}));save.disabled=true;root.append(save,reset);
  function draw(){list.replaceChildren();posts.forEach((p,i)=>{const r=node('div','mp-order-row');r.draggable=true;r.ondragstart=e=>{drag=i;e.dataTransfer.setData('text/plain',String(i))};r.ondragover=e=>e.preventDefault();r.ondrop=e=>{e.preventDefault();if(drag<0||drag===i)return;posts.splice(i,0,posts.splice(drag,1)[0]);drag=-1;draw()};r.ondragend=()=>drag=-1;const visual=tile(p);visual.removeAttribute('href');visual.setAttribute('aria-label','Post '+(i+1));r.append(visual,node('span','',(i+1)+'. '+(p.caption||'Media post').slice(0,50)));const up=btn('↑',()=>{if(i){[posts[i-1],posts[i]]=[posts[i],posts[i-1]];draw()}}),down=btn('↓',()=>{if(i<posts.length-1){[posts[i+1],posts[i]]=[posts[i],posts[i+1]];draw()}});up.disabled=!i;down.disabled=i===posts.length-1;up.setAttribute('aria-label','Move post up');down.setAttribute('aria-label','Move post down');r.append(up,down);list.append(r)});save.disabled=!posts.length}
@@ -121,7 +121,7 @@ d.addEventListener('keydown',e=>{
  const actions={l:'Like',c:'Comments',s:'Save'},label=actions[k];if(!label)return;const b=Q('button[aria-label="'+label+'"]',c);if(b&&!b.disabled){e.preventDefault();b.click()}
 });
 
-function nav(){if(!cfg?.enabled||!Q('#nav')||Q('[data-mp-create]'))return;const b=btn('＋',composer,'mp-nav');b.dataset.mpCreate='1';b.setAttribute('aria-label','Create post');Q('#nav').insertBefore(b,Q('#nav a:nth-of-type(3)'))}
+function nav(){if(!cfg?.enabled||!Q('#nav')||Q('[data-mp-create]'))return;const b=btn('＋',composer,'mp-nav');b.dataset.mpCreate='1';b.setAttribute('aria-label','Create post');Q('#nav').insertBefore(b,Q('#nav a:nth-of-type(3)'));paintPublishing()}
 function search(){const n=epoch;config().then(c=>{if(c?.enabled&&n===epoch&&Q('#sr')&&!Q('.mp-search-link'))Q('#sr').after(btn('Explore posts and hashtags ↗',()=>location.hash='#/explore','mp-compose mp-search-link'))})}
 
 function collectionSheet(p,c){sheet('Save to collection',m=>{const list=node('div','mp-comments'),form=node('form','mp-pad'),name=field(form,'New collection name');name.maxLength=60;const create=node('button','mp-primary','Create collection');create.type='submit';form.append(create);m.append(list,form);
@@ -179,7 +179,7 @@ function manage(mode){sheet(mode==='deleted'?'Recently deleted':mode==='schedule
 function prefs(){sheet('Post privacy',m=>{const r=node('div','mp-pad'),words=field(r,'Hidden words (comma separated)','textarea'),quiet=check(r,'Quiet notifications'),voice=check(r,'Allow voice comments on my posts (unavailable when hidden words are set)'),u=field(r,'Close friend / muted username');m.append(r,btn('Save preferences',()=>write('p_prefs',{hidden_words:words.value,quiet:quiet.checked,voice_comments:voice.checked}).then(()=>toast('Saved')).catch(error)),btn('Add close friend',()=>write('p_cf',{username:u.value,on:true}).then(()=>toast('Added')).catch(error)),btn('Remove close friend',()=>write('p_cf',{username:u.value,on:false}).then(()=>toast('Removed')).catch(error)),btn('Unmute',()=>write('p_mute',{username:u.value,on:false}).then(()=>toast('Unmuted')).catch(error)));get('p_prefs_get').then(x=>{words.value=x.hidden_words;quiet.checked=!!Number(x.quiet)}).catch(error);get('p_wellbeing_get').then(x=>{if(m.isConnected)voice.checked=!!x.voice_comments}).catch(error)})}
 async function image(f){if(f.size>30000000)throw Error('Choose an image under 30 MB');let im;try{im=await createImageBitmap(f,{imageOrientation:'from-image'})}catch(e){throw Error('Convert the image to JPEG or PNG first')}try{const scale=Math.min(1,1440/Math.max(im.width,im.height)),c=node('canvas');c.width=Math.max(1,Math.round(im.width*scale));c.height=Math.max(1,Math.round(im.height*scale));const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(im,0,0,c.width,c.height);return await new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(Error('Image failed')),'image/jpeg',.82))}finally{im.close()}}
 async function poster(f){const v=node('video'),u=URL.createObjectURL(f);v.muted=true;v.playsInline=true;try{await new Promise((ok,no)=>{const t=setTimeout(()=>no(Error('Video cannot be decoded')),10000);v.onloadeddata=()=>{clearTimeout(t);ok()};v.onerror=()=>{clearTimeout(t);no(Error('Video cannot be decoded'))};v.preload='auto';v.src=u});if(!v.videoWidth||v.duration>120)throw Error('Choose a standard MP4 under 2 minutes');const c=node('canvas'),s=Math.min(1,1080/Math.max(v.videoWidth,v.videoHeight));c.width=Math.round(v.videoWidth*s);c.height=Math.round(v.videoHeight*s);c.getContext('2d').drawImage(v,0,0,c.width,c.height);return await new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(Error('Poster failed')),'image/jpeg',.8))}finally{v.removeAttribute('src');v.load();URL.revokeObjectURL(u)}}
-function upload(s,progress){return new Promise((ok,no)=>{const x=new XMLHttpRequest(),f=new FormData();f.append('media',s.blob,s.video?'video.mp4':'photo.jpg');if(s.poster)f.append('poster',s.poster,'poster.jpg');x.open('POST','api.php?a=p_up');x.setRequestHeader('X-Req','1');x.setRequestHeader('X-Posts-Account',String(me?.id??''));x.timeout=180000;x.upload.onprogress=e=>{if(e.lengthComputable)progress(e.loaded/e.total)};x.onload=()=>{try{const r=JSON.parse(x.responseText);if(x.status>=200&&x.status<300&&r.token)ok(r.token);else no(Error(r.error||'Upload failed'))}catch(e){no(Error('Upload response invalid'))}};x.onerror=x.ontimeout=()=>no(Error('Network error — retry'));x.onabort=()=>no(Error('Upload cancelled'));s.xhr=x;x.send(f)})}
+function upload(s,progress){return new Promise((ok,no)=>{const x=new XMLHttpRequest(),f=new FormData();f.append('media',s.blob,s.video?'video.mp4':'photo.jpg');if(s.poster)f.append('poster',s.poster,'poster.jpg');x.open('POST','api.php?a=p_up');x.setRequestHeader('X-Req','1');x.setRequestHeader('X-Posts-Account',String(me?.id??''));x.timeout=180000;x.upload.onprogress=e=>{if(e.lengthComputable)progress(e.loaded/e.total)};x.onload=()=>{try{const r=JSON.parse(x.responseText);if(x.status>=200&&x.status<300&&r.token)ok(r.token);else no(Object.assign(Error(r.error||'Upload failed'),{status:x.status}))}catch(e){no(Error('Upload response invalid'))}};x.onerror=x.ontimeout=()=>no(Error('Network error — retry'));x.onabort=()=>no(Error('Upload cancelled'));s.xhr=x;x.send(f)})}
 
 function chunkRequest(s,action,form,progress){return new Promise((resolve,reject)=>{const x=new XMLHttpRequest();x.open('POST','api.php?a='+action);x.setRequestHeader('X-Req','1');x.setRequestHeader('X-Posts-Account',String(me?.id??''));x.timeout=90000;s.xhr=x;x.upload.onprogress=e=>{if(e.lengthComputable)progress?.(e.loaded/e.total)};x.onload=()=>{let r;try{r=JSON.parse(x.responseText)}catch(e){reject(Object.assign(Error('Upload response invalid'),{status:x.status}));return}if(x.status>=200&&x.status<300)resolve(r);else reject(Object.assign(Error(r.error||'Upload failed'),{status:x.status}))};x.onerror=x.ontimeout=()=>reject(Error('Network error — retry'));x.onabort=()=>reject(Error('Upload cancelled'));x.send(form)})}
 async function resumeVideo(s,progress,checkpoint,stopped){
@@ -206,11 +206,126 @@ function store(k,v){try{if(v===null)localStorage.removeItem(k);else localStorage
 let draftDB, draftWrites=Promise.resolve();
 function dbDraft(){if(!draftDB)draftDB=new Promise((ok,no)=>{const r=indexedDB.open('mayuric-post-drafts',1);r.onupgradeneeded=()=>r.result.createObjectStore('drafts');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}).catch(e=>{draftDB=null;throw e});return draftDB}
 async function draftOp(type,id,value){const db=await dbDraft();return new Promise((ok,no)=>{const t=db.transaction('drafts',type==='get'?'readonly':'readwrite'),s=t.objectStore('drafts'),r=type==='get'?s.get(String(id)):type==='put'?s.put(value,String(id)):s.delete(String(id));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error||Error('Draft storage unavailable'))})}
-function persistDraft(id,model){const snapshot={key:model.key,details:{...model.details},poll:[...model.poll],days:model.days||0,schedule:model.schedule||'',cloudRevision:model.cloudRevision??null,slides:model.slides.map(s=>({blob:s.blob,original:s.original||s.blob,video:s.video,poster:s.poster,alt:s.alt,edit:s.edit||null,token:s.token||null,tokenAt:s.tokenAt||0,session:s.session||null}))};draftWrites=draftWrites.catch(e=>console.warn(e)).then(()=>draftOp('put',id,snapshot));return draftWrites}
-function clearDraft(id){draftWrites=draftWrites.catch(e=>console.warn(e)).then(()=>draftOp('delete',id));return draftWrites}
+function persistDraft(id,model){const snapshot={key:model.key,intent:model.intent?{...model.intent}:null,details:{...model.details},poll:[...model.poll],days:model.days||0,schedule:model.schedule||'',cloudRevision:model.cloudRevision??null,slides:model.slides.map(s=>({blob:s.blob,original:s.original||s.blob,video:s.video,poster:s.poster,alt:s.alt,edit:s.edit||null,token:s.token||null,tokenAt:s.tokenAt||0,session:s.session||null}))};draftWrites=draftWrites.catch(e=>console.warn(e)).then(()=>draftOp('put',id,snapshot));return draftWrites}
+function clearDraft(id,expectedKey=null){draftWrites=draftWrites.catch(e=>console.warn(e)).then(async()=>{
+ if(expectedKey===null)return draftOp('delete',id);
+ const db=await dbDraft();return new Promise((ok,no)=>{const t=db.transaction('drafts','readwrite'),s=t.objectStore('drafts'),k=String(id),r=s.get(k);r.onsuccess=()=>{if(r.result?.key===expectedKey)s.delete(k)};t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error||Error('Draft storage unavailable'))})
+ });return draftWrites}
 function disposeDraft(m){m?.slides?.forEach(s=>{URL.revokeObjectURL(s.preview);s.xhr?.abort()})}
 function cancelUpload(s,account){if(s.session&&!s.token&&account===me?.id&&navigator.onLine)write('p_chunk_cancel',{token:s.session}).catch(e=>console.warn('Upload cancellation deferred to expiry',e))}
 async function restoreDraft(id){await draftWrites.catch(e=>console.warn(e));try{const r=await draftOp('get',id);if(r){r.slides=(r.slides||[]).filter(s=>s.blob instanceof Blob).map(s=>({...s,preview:URL.createObjectURL(s.poster||s.blob),token:Date.now()-(s.tokenAt||0)<23*3600000?s.token:null}));return r}}catch(e){console.warn('Persistent media draft unavailable',e)}let r={};try{r=JSON.parse(localStorage.getItem('mpdraft:'+id)||'{}')}catch(e){console.debug(e)}return {key:r.key||key(),details:r.details||{},slides:[],poll:r.poll||[],days:r.days||0,schedule:r.schedule||'',cloudRevision:r.cloudRevision??null}}
+
+/* Author-only publishing job. Persist intent before leaving the composer;
+ * a final request can be ambiguous, so never claim it was cancelled. */
+let publishJob=null,publishRecovery=null;
+function publishCurrent(j){return !!j&&publishJob===j&&me?.id===j.account&&accountGeneration===j.generation}
+function stopPublishing(){const j=publishJob;publishJob=null;publishRecovery=null;if(j){j.stopped=true;j.model.slides.forEach(s=>s.xhr?.abort())}paintPublishing()}
+function publishCanCancel(j){return !j.model.intent?.committing&&j.state!=='done'&&j.state!=='saving'}
+function publishLabel(j){return ({saving:'Saving draft…',queued:'Ready to publish',uploading:'Uploading media',offline:'Waiting for connection',committing:'Publishing — checking server',failed:'Could not publish',recovered:'Unfinished post',cancelled:'Draft retained',done:'Post saved'})[j.state]||'Publishing'}
+function paintPublishing(){
+ const j=publishCurrent(publishJob)?publishJob:null;
+ const navButton=Q('[data-mp-create]');if(navButton){navButton.textContent=j?'↥':'＋';navButton.setAttribute('aria-label',j?'Publishing status':'Create post')}
+ for(const host of A('.mp-publish-area')){
+  if(!j){host.replaceChildren();host.hidden=true;continue}
+  host.hidden=false;
+  let card=Q('.mp-publish-card',host);
+  if(!card||card.dataset.attempt!==j.model.key){
+   card=node('article','mp-card mp-publish-card');card.dataset.attempt=j.model.key;const header=node('div','mp-head'),label=node('strong','','Your pending post');header.append(label,node('small','mp-muted','Only you can see this'));card.append(header);
+   const sl=j.model.slides[0];if(sl?.preview){const im=node('img','mp-publish-preview');im.src=sl.preview;im.alt=sl.alt||'Your draft media preview';card.append(im)}
+   const caption=node('p','mp-publish-caption',j.model.details.caption|| (j.model.slides.length?'Media post':'Poll post'));card.append(caption);
+   if(j.model.intent.publishAt>Math.floor(Date.now()/1000))card.append(node('small','mp-muted','Scheduled · '+new Date(j.model.intent.publishAt*1000).toLocaleString()));
+   const state=node('p','mp-publish-state');state.setAttribute('role','status');state.setAttribute('aria-live','polite');
+   const bar=node('progress','mp-publish-progress');bar.max=1;bar.setAttribute('aria-label','Upload progress');
+   const actions=node('div','mp-actions'),retry=btn('Retry',()=>runPublishing(j),'mp-primary'),cancel=btn('Cancel · keep draft',()=>cancelPublishing(j));
+   retry.dataset.publishRetry='1';cancel.dataset.publishCancel='1';actions.append(retry,cancel);card.append(state,bar,actions);host.replaceChildren(card);
+  }
+  const p=Q('.mp-publish-progress',card),state=Q('.mp-publish-state',card);
+  const value=Math.max(0,Math.min(1,j.progress||0));if(j.state==='committing')p.removeAttribute('value');else p.value=value;
+  const label=publishLabel(j)+(j.state==='uploading'?' · '+Math.round(value*100)+'%':'')+(j.error?' · '+j.error:'');
+  if(state.textContent!==label)state.textContent=label;
+  Q('[data-publish-retry]',card).hidden=j.running||!['failed','offline','recovered','queued'].includes(j.state);
+  Q('[data-publish-cancel]',card).hidden=!publishCanCancel(j);
+ }
+}
+function publishStatusSheet(){if(!publishCurrent(publishJob))return;sheet('Publishing status',m=>{const host=node('div','mp-publish-area');m.append(host);paintPublishing()})}
+function newPublishJob(model,account,generation,state='queued'){return {model,account,generation,state,progress:0,error:'',running:false,cancel:false,stopped:false}}
+async function recoverPublishing(){
+ if(publishCurrent(publishJob))return publishJob;
+ if(publishRecovery)return publishRecovery;
+ if(!me?.id||!cfg?.enabled||draft)return null;
+ const account=me.id,g=accountGeneration;
+ const promise=(async()=>{const model=await restoreDraft(account);
+  if(me?.id!==account||g!==accountGeneration||draft||publishJob){disposeDraft(model);return null}
+  if(!model.intent||typeof model.intent.publishAt!=='number'||!Number.isFinite(model.intent.publishAt)||!/^[a-f0-9]{32}$/.test(model.key)){disposeDraft(model);return null}
+  draft=model;publishJob=newPublishJob(model,account,g,'recovered');paintPublishing();return publishJob
+ })();publishRecovery=promise;try{return await promise}finally{if(publishRecovery===promise)publishRecovery=null}
+}
+async function publishCheckpoint(j){
+ if(!publishCurrent(j)||j.stopped)throw Error('Account changed');
+ await persistDraft(j.account,j.model);
+}
+async function returnPublishDraft(j){
+ if(!publishCurrent(j)||!publishCanCancel(j))return;
+ const intent=j.model.intent;j.model.intent=null;j.model.publishing=false;
+ try{await publishCheckpoint(j)}catch(e){j.model.intent=intent;j.state='failed';j.error='Could not save draft. Retry cancellation.';paintPublishing();return}
+ if(!publishCurrent(j))return;publishJob=null;paintPublishing();toast('Publishing cancelled. Draft retained.')
+}
+function cancelPublishing(j){
+ if(!publishCurrent(j)||!publishCanCancel(j))return;
+ j.cancel=true;j.model.slides.forEach(s=>s.xhr?.abort());
+ if(!j.running)returnPublishDraft(j).catch(error)
+}
+async function finishPublishing(j,receipt){
+ if(!publishCurrent(j))return;
+ // Remove only this attempt, never a later draft with a different key.
+ j.state='done';j.model.publishing=false;j.model.intent=null;
+ try{await clearDraft(j.account,j.model.key)}catch(e){console.warn('Published draft cleanup pending',e)}
+ if(!publishCurrent(j))return;
+ try{const old=JSON.parse(localStorage.getItem('mpdraft:'+j.account)||'null');if(old?.key===j.model.key)store('mpdraft:'+j.account,null)}catch(e){console.warn(e)}
+ if(draft===j.model)draft=null;disposeDraft(j.model);publishJob=null;paintPublishing();
+ toast(receipt.state==='scheduled'?'Post scheduled':receipt.state==='deleted'?'Post was already published and deleted':'Post saved');
+ if(home?.isConnected&&lm==='home')renderHome()
+}
+async function runPublishing(j){
+ if(!publishCurrent(j)||j.running||j.stopped)return;
+ j.running=true;j.cancel=false;j.error='';j.model.publishing=true;
+ const check=()=>{if(!publishCurrent(j)||j.stopped)throw Error('Account changed');if(j.cancel)throw Error('Cancelled')};
+ async function work(){
+  check();if(!navigator.onLine){j.state='offline';paintPublishing();return}
+  // Resolve an earlier commit before consuming quota or staging new media.
+  j.state='queued';paintPublishing();
+  const receipt=await get('p_publish_status',{client_key:j.model.key});
+  if(!publishCurrent(j))return;if(receipt.committed){await finishPublishing(j,receipt);return}
+  check();const model=j.model;
+  for(let i=0;i<model.slides.length;i++){
+   check();const slide=model.slides[i];
+   if(slide.token&&Date.now()-slide.tokenAt>=23*3600000){slide.token=null;slide.session=null}
+   if(!slide.token){
+    j.state='uploading';const progress=v=>{if(publishCurrent(j)&&!j.cancel){j.progress=(i+v)/model.slides.length;paintPublishing()}};
+    const checkpoint=()=>{check();return publishCheckpoint(j)};
+    slide.token=slide.video&&cfg.chunk_bytes>=65536?await resumeVideo(slide,progress,checkpoint,()=>j.cancel||!publishCurrent(j)):await upload(slide,progress);
+    check();slide.tokenAt=Date.now();await checkpoint();
+   }
+   j.progress=(i+1)/model.slides.length;paintPublishing()
+  }
+  check();model.intent.committing=true;j.state='committing';paintPublishing();await publishCheckpoint(j);check();
+  const result=await write('p_create',{...model.details,client_key:model.key,poll:model.poll.map(v=>v.trim()).filter(Boolean),poll_days:[1,3,7][model.days],publish_at:model.intent.publishAt,media:model.slides.map(sl=>({token:sl.token,alt:sl.alt}))});
+  if(!publishCurrent(j))return;if(!valid(result.pk))throw Error('Publishing confirmation unavailable');
+  await finishPublishing(j,{pk:result.pk,state:model.intent.publishAt>Math.floor(Date.now()/1000)?'scheduled':'published'})
+ }
+ try{
+  // Where available, prevent two tabs uploading the same attempt together.
+  if(navigator.locks?.request){await navigator.locks.request('mayuric-publish:'+j.account+':'+j.model.key,{ifAvailable:true},async lock=>{if(!lock)throw Error('This post is being published in another tab');await work()})}
+  else await work()
+ }catch(e){
+  if(!publishCurrent(j))return;
+  if(j.cancel&&publishCanCancel(j)){await returnPublishDraft(j);return}
+  j.state=offlineError(e)?'offline':'failed';j.error=e?.message||'Retry to check server status';
+  if(/Upload expired or unavailable/.test(j.error)){j.model.slides.forEach(sl=>{sl.token=null;sl.tokenAt=0;sl.session=null});await publishCheckpoint(j).catch(console.warn)}
+ }finally{j.running=false;j.model.publishing=false;if(publishCurrent(j)){paintPublishing();if(j.cancel&&publishCanCancel(j))await returnPublishDraft(j)}}
+}
+window.addEventListener('online',()=>{const j=publishJob;if(publishCurrent(j)&&j.state==='offline'&&!j.cancel)runPublishing(j)});
+
 const defaultEdit={ratio:'original',filter:'normal',brightness:100,contrast:100,saturation:100};
 async function editImage(blob,options,edge=1440){
  const im=await createImageBitmap(blob,{imageOrientation:'from-image'});try{
@@ -243,8 +358,8 @@ function videoEditor(sl,host,onSave){
 
 let composerOpening=false;
 async function composer(prompt){
- if(composerOpening||draft?.publishing||cloudBusy)return;composerOpening=true;const account=me?.id,stamp=epoch;let c,g;
- try{c=await config();g=accountGeneration;if(!c?.enabled)return toast('Posts unavailable');if(!draft){const recovered=await restoreDraft(account);if(stamp!==epoch||account!==me?.id||g!==accountGeneration){disposeDraft(recovered);return}draft=recovered}if(stamp!==epoch||account!==me?.id||g!==accountGeneration)return}finally{composerOpening=false}
+ if(composerOpening||cloudBusy)return;if(publishCurrent(publishJob)){publishStatusSheet();return}if(draft?.publishing)return;composerOpening=true;const account=me?.id,stamp=epoch;let c,g;
+ try{c=await config();g=accountGeneration;if(!c?.enabled)return toast('Posts unavailable');await recoverPublishing();if(publishCurrent(publishJob)){publishStatusSheet();return}if(!draft){const recovered=await restoreDraft(account);if(stamp!==epoch||account!==me?.id||g!==accountGeneration){disposeDraft(recovered);return}draft=recovered}if(stamp!==epoch||account!==me?.id||g!==accountGeneration)return}finally{composerOpening=false}
  const currentAccount=()=>account===me?.id&&g===accountGeneration;
  const model=draft,root=node('div','mp-pad'),m=sheet('Create post',n=>n.append(root)),picker=node('input'),camera=node('input');
  picker.type=camera.type='file';picker.accept='image/jpeg,image/png,image/webp,video/mp4';picker.multiple=true;camera.accept='image/*';camera.setAttribute('capture','environment');picker.hidden=camera.hidden=true;
@@ -269,16 +384,23 @@ async function composer(prompt){
  picker.onchange=()=>pick(picker);camera.onchange=()=>pick(camera);draw();
  root.append(btn('Discard draft',()=>{if(busy||picking)return;const old=Q('.mp-discard',root);if(old)return;const confirm=node('div','mp-discard');confirm.append(node('p','','Discard this post and its media?'),btn('Keep editing',()=>confirm.remove()),btn('Discard',()=>{discarded=true;clearTimeout(saveTimer);model.slides.forEach(s=>cancelUpload(s,account));disposeDraft(model);draft=null;store('mpdraft:'+account,null);clearDraft(account).catch(error);close()}));root.append(confirm)}));
  m.addEventListener('mp-close',()=>{save();if(busy){cancel=true;model.slides.forEach(s=>s.xhr?.abort())}});m.onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();publish()}};
- async function publish(){if(busy||picking)return;if(Q('.mp-editor',root))return toast('Apply or cancel the media edit first');save();const data=read(),poll=opts.map(o=>o.value.trim()).filter(Boolean);if(!data.caption.trim()&&!model.slides.length&&!poll.length)return toast('Add text, media or a poll');if(poll.length===1)return toast('Add two poll options');busy=true;model.publishing=true;cancel=false;progress.hidden=false;const controls=A('input,textarea,select,button',root);controls.forEach(b=>b.disabled=true);
- try{await uploadSlides();
- if(cancel||!currentAccount())throw Error('Cancelled');state.textContent='Publishing…';await write('p_create',{...data,client_key:model.key,poll,poll_days:[1,3,7][+days.value],publish_at:schedule.value?Math.floor(new Date(schedule.value).getTime()/1000):0,media:model.slides.map(s=>({token:s.token,alt:s.alt}))});
- discarded=true;clearTimeout(saveTimer);disposeDraft(model);store('mpdraft:'+account,null);await clearDraft(account).catch(e=>console.warn(e));if(draft===model)draft=null;if(dialog===m)close();toast('Post saved');if(currentAccount()){location.hash='#/home';if(home?.isConnected)renderHome()}
- }catch(e){state.textContent='Could not post — retry. Draft retained.';if(/Upload expired or unavailable/.test(e.message)){model.slides.forEach(s=>{s.token=null;s.tokenAt=0;s.session=null});save()}error(e)}finally{busy=false;model.publishing=false;controls.forEach(b=>b.disabled=false)}}
+ async function publish(){
+  if(busy||picking||publishCurrent(publishJob))return;if(Q('.mp-editor',root))return toast('Apply or cancel the media edit first');save();
+  const poll=model.poll.map(o=>o.trim()).filter(Boolean);if(!model.details.caption.trim()&&!model.slides.length&&!poll.length)return toast('Add text, media or a poll');if(poll.length===1)return toast('Add two poll options');
+  const publishAt=model.schedule?Math.floor(new Date(model.schedule).getTime()/1000):0;if(!Number.isFinite(publishAt)||publishAt<0)return toast('Choose a valid publishing date');
+  busy=true;model.publishing=true;send.disabled=true;model.intent={publishAt,committing:false};
+  const controls=A('input,textarea,select,button',root);controls.forEach(b=>b.disabled=true);
+  try{await persistDraft(account,model);if(cancel||!currentAccount()||!m.isConnected){model.intent=null;if(currentAccount())await persistDraft(account,model);return}
+   const job=newPublishJob(model,account,g);publishJob=job;discarded=true;clearTimeout(saveTimer);busy=false;close();paintPublishing();toast('Post queued for publishing');runPublishing(job);
+  }catch(e){model.intent=null;state.textContent='Could not save the publishing draft. Keep this page open and retry.';error(e)}
+  finally{busy=false;model.publishing=false;controls.forEach(b=>b.disabled=false)}
+ }
+
 }
 function chatToken(body){const m=/^\[\[post:([A-Za-z0-9]{11})\]\]$/.exec(body||'');return m?'<a class="mp-chat-post" data-mp-pk="'+m[1]+'" href="#/p/'+m[1]+'">▣ Shared post · View post</a>':null}
 function hydrateChat(root){if(!root||!cfg?.enabled)return;const now=Date.now(),cards=A('.mp-chat-post',root).filter(x=>!x.dataset.busy&&now-Number(x.dataset.checked||0)>30000).slice(0,30);if(!cards.length)return;cards.forEach(x=>x.dataset.busy='1');get('p_preview',{keys:[...new Set(cards.map(x=>x.dataset.mpPk))].join(',')}).then(r=>{const found=new Map(r.items.map(x=>[x.pk,x.username]));cards.forEach(x=>{if(x.isConnected){x.textContent=found.has(x.dataset.mpPk)?'▣ Post by @'+found.get(x.dataset.mpPk)+' · View post':"This post isn't available";x.dataset.checked=String(now)}})}).catch(e=>{console.debug('Post preview',e);cards.forEach(x=>{x.textContent='Shared post · View post'})}).finally(()=>cards.forEach(x=>delete x.dataset.busy))}
 function groupNotifs(rows){const grouped=[],map=new Map();for(const n of rows){if(n.type==='plike'&&valid(n.data)){const k=n.type+':'+n.data+':'+Boolean(n.r);if(map.has(k)){const old=map.get(k);old.mpOthers++;continue}const copy={...n,mpOthers:0};map.set(k,copy);grouped.push(copy)}else grouped.push(n)}return grouped}
 function notif(n){const types={plike:'reacted to your post',pcomment:'commented on your post',preply:'replied on your post',pmention:'mentioned you in a post',pcmention:'mentioned you in a comment',pquote:'quoted your post',pcollab:'invited you to collaborate'};if(!types[n.type]||!valid(n.data))return null;return '<a class="nrow" href="#/p/'+n.data+'"><div class="nt"><b>'+E(n.name||'Someone')+'</b> '+(n.mpOthers?'and '+n.mpOthers+' others ':'')+types[n.type]+'</div></a>'}
-window.MVPosts={leave,home:homeHook,profile,route,nav,search,chatToken,hydrateChat,notif,groupNotifs,storyCard,detachHome(){if(home?.isConnected){home.remove();return home}return null},start(){config().then(c=>{if(c?.enabled){nav();syncQueue();const v=location.hash.split('/')[1];if(['p','tag','explore'].includes(v)&&lm!=='posts'){window.dispatchEvent(new Event('hashchange'));return}if(lm==='home')homeHook();if(['me','u'].includes(v)&&curProf&&!Q('.mp-profile'))profile(curProf);if(v==='search'&&!Q('.mp-search-link'))search()}})},logout(){const id=me?.id;accountGeneration++;leave();viewerOrigin=null;viewerKeys=[];homeMode='p_feed';resetWellbeing();cfg=null;who=null;disposeDraft(draft);draft=null;homeAnchor=null;homeOwner=null;if(id){store('mpdraft:'+id,null);clearDraft(id).catch(e=>console.warn(e));saveQueue(id,[])}}};
+window.MVPosts={leave,home:homeHook,profile,route,nav,search,chatToken,hydrateChat,notif,groupNotifs,storyCard,detachHome(){if(home?.isConnected){home.remove();return home}return null},start(){config().then(c=>{if(c?.enabled){nav();recoverPublishing().catch(console.warn);syncQueue();const v=location.hash.split('/')[1];if(['p','tag','explore'].includes(v)&&lm!=='posts'){window.dispatchEvent(new Event('hashchange'));return}if(lm==='home')homeHook();if(['me','u'].includes(v)&&curProf&&!Q('.mp-profile'))profile(curProf);if(v==='search'&&!Q('.mp-search-link'))search()}})},logout(){const id=me?.id;accountGeneration++;stopPublishing();leave();viewerOrigin=null;viewerKeys=[];homeMode='p_feed';resetWellbeing();cfg=null;who=null;disposeDraft(draft);draft=null;homeAnchor=null;homeOwner=null;if(id){store('mpdraft:'+id,null);clearDraft(id).catch(e=>console.warn(e));saveQueue(id,[])}}};
 if(typeof me!=='undefined'&&me&&Q('#nav'))window.MVPosts.start();
 })();
