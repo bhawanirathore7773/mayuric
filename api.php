@@ -204,6 +204,7 @@ if($a!=='password')session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',tru
  if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post); // sessions lock hote hain; release for faster parallel requests
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
+define('MAYURIC_MEDIA',true);require __DIR__.'/legacy_media.php';
 if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');p_account_guard($_SERVER['HTTP_X_POSTS_ACCOUNT']??null,$uid);posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
 case 'me':
@@ -297,31 +298,31 @@ case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
  $lib=array_values(array_filter($lib,fn($x)=>is_array($x)&&isset($x['id'],$x['title'])&&preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$x['id'])&&is_file(__DIR__.'/music/'.substr($x['id'],2))));
  out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
+case 's_media':
+ if($post)err('GET required',405);rl('storymedia:'.$uid,360,60);mv_story_stream($_GET['f']??null,$uid);
 case 's_post':
- rl('sp:'.$uid,20,3600);
+ if(!$post)err('POST required',405);rl('sp:'.$uid,20,3600);
  $kind=in_array($_POST['kind']??'',['img','vid','txt'],true)?$_POST['kind']:'txt';
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
  $dir=__DIR__.'/uploads/stories';
  if(!is_dir($dir)){@mkdir($dir,0755,true);file_put_contents($dir.'/.htaccess',"Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n");}
  $file=null;$f=$_FILES['file']??null;
  if($kind==='img'){
-  if(!$f||$f['error']||$f['size']>10000000)err('Photo must be under 10 MB');
-  $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+  $im=mv_decode_image($f,10000000);
   $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1920/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
   $o=imagecreatetruecolor($nw,$nh);imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
-  $file=bin2hex(random_bytes(16)).'.jpg';imagejpeg($o,$dir.'/'.$file,84);
+  $file=bin2hex(random_bytes(16)).'.jpg';if(!imagejpeg($o,$dir.'/'.$file,84))err('Could not save image',500);
  }elseif($kind==='vid'){
-  if(!$f||$f['error']||$f['size']>45000000)err('Video must be under 45 MB');
+  $mime=mv_upload_check($f,45000000);
   $ext=strtolower(pathinfo($f['name'],PATHINFO_EXTENSION));if(!in_array($ext,['mp4','mov','webm','m4v'],true))err('Use an MP4, MOV or WebM video');
-  if(function_exists('finfo_open')&&strpos((string)finfo_file(finfo_open(FILEINFO_MIME_TYPE),$f['tmp_name']),'video/')!==0)err('That file is not a video');
-  $file=bin2hex(random_bytes(16)).'.'.$ext;move_uploaded_file($f['tmp_name'],$dir.'/'.$file);
+  if(!in_array($mime,mv_story_mime($ext,false),true))err('Video format does not match file');
+  $file=bin2hex(random_bytes(16)).'.'.$ext;if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$file))err('Could not save video',500);
  }elseif($text==='')err('Write something or add a photo');
  $music=(string)($_POST['music']??'');$mt=mb_substr(trim((string)($_POST['mt']??'')),0,60);$a=$_FILES['audio']??null;
- if($a&&!$a['error']){
+ if($a&&($a['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE){
   $ext=strtolower(pathinfo($a['name'],PATHINFO_EXTENSION));
-  if($a['size']>6000000||!in_array($ext,['mp3','m4a','aac','ogg','wav'],true))err('Audio must be MP3, M4A, AAC, OGG or WAV under 6 MB');
-  if(function_exists('finfo_open')&&!preg_match('#^(audio|video)/#',(string)finfo_file(finfo_open(FILEINFO_MIME_TYPE),$a['tmp_name'])))err('That file is not audio');
-  $an='a'.bin2hex(random_bytes(12)).'.'.$ext;move_uploaded_file($a['tmp_name'],$dir.'/'.$an);$music='u:'.$an;
+  $mime=mv_upload_check($a,6000000);if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
+  $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!move_uploaded_file($a['tmp_name'],$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
  q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,$kind,$file,$text,$bg,$music,$mt]);
  $sid=(int)$db->lastInsertId();$go=[];
@@ -336,8 +337,8 @@ case 's_post':
 case 's_tray':
  if(mt_rand(1,12)===1){
   foreach(q('SELECT id,file,music FROM stories WHERE exp<UNIX_TIMESTAMP()-600 LIMIT 50')->fetchAll() as $o){
-   if($o['file'])@unlink(__DIR__.'/uploads/stories/'.$o['file']);
-   if(strpos((string)$o['music'],'u:')===0)@unlink(__DIR__.'/uploads/stories/'.substr($o['music'],2));
+   if($o['file'])mv_story_unlink($o['file']);
+   if(strpos((string)$o['music'],'u:')===0)mv_story_unlink(substr($o['music'],2));
    q('DELETE FROM stories WHERE id=?',[$o['id']]);try{q('DELETE FROM story_layout WHERE story_id=?',[$o['id']]);}catch(Throwable $e){}q('DELETE FROM story_mentions WHERE story_id=?',[$o['id']]);}
   q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
  $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE s.exp>UNIX_TIMESTAMP() AND (s.user_id=:b OR s.user_id IN(SELECT followee_id FROM follows WHERE follower_id=:c AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=:d)) AND s.user_id NOT IN(SELECT blocked FROM blocks WHERE blocker=:e) AND s.user_id NOT IN(SELECT blocker FROM blocks WHERE blocked=:f) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid,'e'=>$uid,'f'=>$uid])->fetchAll();
@@ -348,7 +349,7 @@ case 's_tray':
  foreach($rows as &$r){
   $r['id']=(int)$r['id'];$r['unseen']=(int)$r['unseen'];$r['n']=(int)$r['n'];$r['latest']=(int)$r['latest'];
   $age=$now-$r['latest'];$r['score']=($aff[$r['id']]??0)+($age<3600?60:($age<21600?25:($age<43200?8:0)));
-  $l=q('SELECT kind lk,file lf,text lt,bg lb FROM stories WHERE user_id=? AND exp>UNIX_TIMESTAMP() ORDER BY created DESC LIMIT 1',[$r['id']])->fetch();
+  $l=q('SELECT s.kind lk,s.file lf,s.text lt,s.bg lb FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' ORDER BY s.created DESC LIMIT 1',[$r['id']])->fetch();
   if($l)$r+=$l;}unset($r);
  usort($rows,function($x,$y)use($uid){
   $a=($x['id']===$uid?0:1)<=>($y['id']===$uid?0:1);if($a)return $a;
@@ -368,11 +369,11 @@ case 's_user':
   if($tid===$uid){$r['views']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=?',[$r['id']])->fetchColumn();$r['likes']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=? AND liked=1',[$r['id']])->fetchColumn();}}unset($r);
  out(['user'=>$u,'stories'=>$rows]);
 case 's_view':
- $sid=(int)($in['id']??0);$s=q('SELECT user_id FROM stories WHERE id=? AND exp>UNIX_TIMESTAMP()',[$sid])->fetch();
+ if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$sid])->fetch();if(!$s)err('Not found',404);
  if($s&&(int)$s['user_id']!==$uid)q('INSERT IGNORE INTO story_views(story_id,user_id,owner,t) VALUES(?,?,?,UNIX_TIMESTAMP())',[$sid,$uid,(int)$s['user_id']]);
  out(['ok'=>1]);
 case 's_like':
- $sid=(int)($in['id']??0);$s=q('SELECT user_id FROM stories WHERE id=? AND exp>UNIX_TIMESTAMP()',[$sid])->fetch();if(!$s)err('This story has expired',404);
+ if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$sid])->fetch();if(!$s)err('This story has expired',404);
  q('INSERT INTO story_views(story_id,user_id,owner,t,liked) VALUES(?,?,?,UNIX_TIMESTAMP(),1) ON DUPLICATE KEY UPDATE liked=1-liked',[$sid,$uid,(int)$s['user_id']]);
  out(['liked'=>(int)q('SELECT liked FROM story_views WHERE story_id=? AND user_id=?',[$sid,$uid])->fetchColumn()]);
 case 's_viewers':
@@ -380,8 +381,8 @@ case 's_viewers':
  if(!q('SELECT 1 FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch())err('Not found',404);
  out(q('SELECT x.id,x.username,x.name,x.avatar,v.t,v.liked FROM story_views v JOIN users x ON x.id=v.user_id WHERE v.story_id=? ORDER BY v.liked DESC,v.t DESC LIMIT 200',[$sid])->fetchAll());
 case 's_del':
- $sid=(int)($in['id']??0);$s=q('SELECT file,music FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch();
- if($s){if($s['file'])@unlink(__DIR__.'/uploads/stories/'.$s['file']);if(strpos((string)$s['music'],'u:')===0)@unlink(__DIR__.'/uploads/stories/'.substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(Throwable $e){}}
+ if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT file,music FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch();
+ if($s){if($s['file'])mv_story_unlink($s['file']);if(strpos((string)$s['music'],'u:')===0)mv_story_unlink(substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(Throwable $e){}}
  out(['ok'=>1]);
 case 'g_elig':
  rl('ge:'.$uid,60,60);
@@ -392,12 +393,12 @@ case 'g_elig':
  foreach($rows as &$r1){$r1['id']=(int)$r1['id'];$r1['ok']=(int)$r1['ok'];$r1['member']=$gid?(int)(bool)q('SELECT 1 FROM gmembers WHERE group_id=? AND user_id=?',[$gid,$r1['id']])->fetch():0;$r1['pending']=$gid?(int)(bool)q('SELECT 1 FROM ginvites WHERE group_id=? AND user_id=?',[$gid,$r1['id']])->fetch():0;}unset($r1);
  out($rows);
 case 'g_create':
+ if(!$post)err('POST required',405);
  rl('gc:'.$uid,10,3600);
  $name=mb_substr(trim((string)($_POST['name']??'')),0,40);if($name==='')err('Give your group a name');
  $img=null;$f=$_FILES['img']??null;
  if($f&&!$f['error']){
-  if($f['size']>6000000)err('Photo must be under 6 MB');
-  $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+  $im=mv_decode_image($f,6000000);
   $w0=imagesx($im);$h0=imagesy($im);$s0=min($w0,$h0);$o=imagecreatetruecolor(320,320);
   imagecopyresampled($o,$im,0,0,($w0-$s0)>>1,($h0-$s0)>>1,320,320,$s0,$s0);
   $img='g'.bin2hex(random_bytes(8)).'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$img,85);}
@@ -430,11 +431,12 @@ case 'g_sync':
  if(empty($_GET['bg'])){$mx=(int)q('SELECT COALESCE(MAX(id),0) FROM gmsgs WHERE group_id=?',[$gid])->fetchColumn();q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$mx,$gid,$uid]);}
  out(['msgs'=>$rows,'reads'=>q('SELECT user_id id,last_read,read_t FROM gmembers WHERE group_id=?',[$gid])->fetchAll(),'del'=>q('SELECT id FROM gmsgs WHERE group_id=? AND deleted=1 AND id>=?',[$gid,$lo])->fetchAll(PDO::FETCH_COLUMN),'gcall'=>gactive($gid),'unread'=>unread()]);
 case 'g_send':
+ if(!$post)err('POST required',405);
  rl('gs:'.$uid,40,10);
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $b=trim((string)($in['body']??''));if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
  if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
- if(strpos($b,'[[voice:')===0)err('Use the voice recorder to send voice notes');
+ mv_media_reference_guard($b);
  if(strpos($b,'[[gif:')===0){if(!preg_match('/^\\[\\[gif:(local|giphy):([A-Za-z0-9_-]{1,64})\\]\\]$/D',$b,$gm))err('Invalid GIF');if($gm[1]==='local'&&!is_file(__DIR__.'/gifs/'.$gm[2].'.gif'))err('GIF not available');if($gm[1]==='giphy'&&!defined('GIPHY_PUBLIC_KEY'))err('Online GIFs are not configured');}
  $rt=(int)($in['reply_to']??0);if($rt&&!q('SELECT 1 FROM gmsgs WHERE id=? AND group_id=?',[$rt,$gid])->fetch())$rt=0;
  q('INSERT INTO gmsgs(group_id,sender_id,body,reply_to,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$b,$rt?:null]);
@@ -442,15 +444,15 @@ case 'g_send':
  q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$id,$gid,$uid]);
  finish(['id'=>$id]);set_time_limit(25);gpush($gid,$uid);exit;
 case 'g_upload':
+ if(!$post)err('POST required',405);
  rl('gu:'.$uid,20,60);
  $gid=gid_of((string)($_POST['gk']??''));if(!$gid)err('Group not found',404);
  $f=$_FILES['photo']??null;
- if(!$f||$f['error']||$f['size']>8000000)err('Photo too large (max 8 MB)');
- $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+ $im=mv_decode_image($f,8000000);
  $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1280/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
  $o=imagecreatetruecolor($nw,$nh);imagefill($o,0,0,imagecolorallocate($o,255,255,255));imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
  @mkdir(__DIR__.'/uploads/chat',0755,true);
- $n=bin2hex(random_bytes(10)).'.jpg';imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82);
+ $n=bin2hex(random_bytes(10)).'.jpg';if(!imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82))err('Could not save photo',500);
  $body="[[img:$n:{$nw}x{$nh}]]";
  q('INSERT INTO gmsgs(group_id,sender_id,body,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$body]);$id=(int)$db->lastInsertId();
  q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$id,$gid,$uid]);
@@ -499,10 +501,11 @@ case 'g_leave':
  if(!q('SELECT 1 FROM gmembers WHERE group_id=?',[$gid])->fetch()){q('DELETE FROM gmsgs WHERE group_id=?',[$gid]);q('DELETE FROM ginvites WHERE group_id=?',[$gid]);q('DELETE FROM cgroups WHERE id=?',[$gid]);}
  out(['ok'=>1]);
 case 'g_edit':
+ if(!$post)err('POST required',405);
  $gid=gid_of((string)($_POST['gk']??''));if(!$gid)err('Group not found',404);if(!gadmin($gid))err('Only admins can change this',403);
  $name=mb_substr(trim((string)($_POST['name']??'')),0,40);if($name!==''){q('UPDATE cgroups SET name=? WHERE id=?',[$name,$gid]);gsys($gid,'renamed the group to "'.$name.'"');}
  $f=$_FILES['img']??null;
- if($f&&!$f['error']&&$f['size']<=6000000){$im=@imagecreatefromstring(file_get_contents($f['tmp_name']));
+ if($f&&($f['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE){$im=mv_decode_image($f,6000000);
   if($im){$w0=imagesx($im);$h0=imagesy($im);$s0=min($w0,$h0);$o=imagecreatetruecolor(320,320);imagecopyresampled($o,$im,0,0,($w0-$s0)>>1,($h0-$s0)>>1,320,320,$s0,$s0);$img='g'.bin2hex(random_bytes(8)).'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$img,85);q('UPDATE cgroups SET img=? WHERE id=?',[$img,$gid]);}}
  out(['ok'=>1]);
 case 'g_role':
@@ -572,9 +575,10 @@ case 'messages': // chat is addressed by a random token, never by a user number
  if($bf)out(['msgs'=>$r,'more'=>$more]);
  out(['peer'=>$p,'msgs'=>$r,'more'=>$more,'seen'=>seen($w),'seen_t'=>seen_t($w),'now'=>time(),'can'=>msg_gate($w),'unread'=>unread()]);
 case 'send':
+ if(!$post)err('POST required',405);
  rl('s:'.$uid,40,10);
  $w=(int)($in['to']??0);$b=trim((string)($in['body']??''));
- if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
+ if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');mv_media_reference_guard($b);
  if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
  if(!may_send($w,$why))err($why,403);
@@ -635,43 +639,39 @@ case 'voice_upload':
  if(!$post)err('POST required',405);rl('voice:'.$uid,12,60);
  $w=(int)($_POST['to']??0);$f=$_FILES['voice']??null;$sec=max(1,min(120,(int)($_POST['duration']??1)));
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
- if(!$f||$f['error']||$f['size']<1||$f['size']>6000000||!is_uploaded_file($f['tmp_name']))err('Voice note must be under 6 MB');
- $fi=new finfo(FILEINFO_MIME_TYPE);$mt=$fi->file($f['tmp_name']);$formats=['audio/webm'=>'webm','video/webm'=>'webm','audio/mp4'=>'m4a','video/mp4'=>'m4a','audio/x-m4a'=>'m4a','audio/ogg'=>'ogg','application/ogg'=>'ogg'];
+ $mt=mv_upload_check($f,6000000);$formats=['audio/webm'=>'webm','video/webm'=>'webm','audio/mp4'=>'m4a','video/mp4'=>'m4a','audio/x-m4a'=>'m4a','audio/ogg'=>'ogg','application/ogg'=>'ogg'];
  if(!isset($formats[$mt]))err('Unsupported recording format');
  if(!may_send($w,$why))err($why,403);
- $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';if(!is_dir($dir)&&!@mkdir($dir,0700,true))err('Voice storage is not configured',503);
+ $dir=mv_voice_dir(true);
  $n=bin2hex(random_bytes(16)).'.'.$formats[$mt];if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$n))err('Could not save recording',500);
  $body="[[voice:$n:$sec]]";try{q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(?,?,?)',[$uid,$w,$body]);$id=(int)$db->lastInsertId();}catch(Throwable $e){@unlink($dir.'/'.$n);throw $e;}
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
  finish(['id'=>$id,'body'=>$body]);set_time_limit(20);try{chat_push($w,$uid);}catch(Throwable $e){}exit;
 case 'voice_get':
- $n=(string)($_GET['f']??'');if(!preg_match('/^[a-f0-9]{32}\\.(webm|m4a|ogg)$/D',$n))err('Not found',404);
+ if($post)err('GET required',405);rl('chatmedia:'.$uid,360,60);$n=is_string($_GET['f']??null)?$_GET['f']:'';if(!preg_match('/^[a-f0-9]{32}\\.(webm|m4a|ogg)$/D',$n))err('Not found',404);
  if(!chat_media_access('[[voice:'.$n.':%'))err('Not found',404);
- $dir=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';$path=$dir.'/'.$n;if(!is_file($path))err('Not found',404);
- $size=filesize($path);$start=0;$end=$size-1;$range=$_SERVER['HTTP_RANGE']??'';
- header('Content-Type: '.['webm'=>'audio/webm','m4a'=>'audio/mp4','ogg'=>'audio/ogg'][pathinfo($n,PATHINFO_EXTENSION)]);header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');
- if($range){if(!preg_match('/^bytes=(\\d*)-(\\d*)$/D',$range,$m)||($m[1]===''&&$m[2]==='')){header("Content-Range: bytes */$size");http_response_code(416);exit;}if($m[1]==='')$start=max(0,$size-(int)$m[2]);else{$start=(int)$m[1];if($m[2]!=='')$end=min($end,(int)$m[2]);}if($start>$end||$start>=$size){header("Content-Range: bytes */$size");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$size");}
- header('Content-Length: '.($end-$start+1));$fh=fopen($path,'rb');fseek($fh,$start);$left=$end-$start+1;while($left>0&&!feof($fh)){ $b=fread($fh,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($fh);exit;
+ $dir=mv_voice_dir();$path=$dir.'/'.$n;
+ mv_stream_media($path,['webm'=>'audio/webm','m4a'=>'audio/mp4','ogg'=>'audio/ogg'][pathinfo($n,PATHINFO_EXTENSION)]);
 case 'upload':
+ if(!$post)err('POST required',405);
  rl('u:'.$uid,20,60);
  $w=(int)($_POST['to']??0);$f=$_FILES['photo']??null;
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
- if(!$f||$f['error']||$f['size']>8000000)err('Photo too large (max 8 MB)');
- $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('That file is not a valid image');
+ $im=mv_decode_image($f,8000000);
  $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1280/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
  $o=imagecreatetruecolor($nw,$nh);imagefill($o,0,0,imagecolorallocate($o,255,255,255));imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
  @mkdir(__DIR__.'/uploads/chat',0755,true);
- $n=bin2hex(random_bytes(10)).'.jpg';imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82);
+ $n=bin2hex(random_bytes(10)).'.jpg';if(!imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82))err('Could not save photo',500);
  $body="[[img:$n:{$nw}x{$nh}]]";
  if(!may_send($w,$why))err($why,403);
  q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$body,rtv($w,$_POST['reply_to']??0)]);
  $id=(int)$db->lastInsertId();
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
  done($w,['id'=>$id,'body'=>$body]);
-case 'img': // photos are private: only the two people in the chat can open them
- $n=basename($_GET['f']??'');
- if(!preg_match('/^[a-f0-9]{20}\.jpg$/',$n)||!(chat_media_access("[[img:$n%")||q('SELECT 1 FROM gmsgs x JOIN gmembers m ON m.group_id=x.group_id AND m.user_id=? WHERE x.body LIKE ? AND x.deleted=0 LIMIT 1',[$uid,"[[img:$n%"])->fetch())||!is_file(__DIR__.'/uploads/chat/'.$n))err('Not found',404);
- header('Content-Type: image/jpeg');header('Cache-Control: private, no-store');readfile(__DIR__.'/uploads/chat/'.$n);exit;
+case 'img':
+ if($post)err('GET required',405);rl('chatmedia:'.$uid,360,60);$n=$_GET['f']??null;
+ if(!is_string($n)||!preg_match('/^[a-f0-9]{20}\.jpg$/D',$n)||!(chat_media_access('[[img:'.$n.':%','[[img:'.$n.']]')||mv_group_media_allowed($n,$uid)))err('Not found',404);
+ mv_stream_media(__DIR__.'/uploads/chat/'.$n,'image/jpeg');
 case 'react':
  $mid=(int)($in['id']??0);chat_message_access($mid);$e=(string)($in['emoji']??'');
  if(!in_array($e,EMOJI,true))err('Bad reaction');
@@ -685,7 +685,8 @@ case 'hide':
  $mid=(int)($in['id']??0);chat_message_access($mid);
  q('UPDATE messages SET hid_s=1 WHERE id=? AND sender_id=?',[$mid,$uid]);q('UPDATE messages SET hid_r=1 WHERE id=? AND receiver_id=?',[$mid,$uid]);out(['ok'=>1]);
 case 'forward':
- chat_message_access((int)($in['id']??0));$m=q('SELECT body FROM messages WHERE id=? AND deleted=0 AND (sender_id=? OR receiver_id=?)',[(int)($in['id']??0),$uid,$uid])->fetch();
+ if(!$post)err('POST required',405);
+ chat_message_access((int)($in['id']??0));$m=q('SELECT body FROM messages WHERE id=? AND deleted=0 AND (sender_id=? OR receiver_id=?) AND NOT(sender_id=? AND hid_s=1) AND NOT(receiver_id=? AND hid_r=1)',[(int)($in['id']??0),$uid,$uid,$uid,$uid])->fetch();
  if(!$m)err('Message not found');
  $go=[];
  foreach(array_slice(array_unique(array_map('intval',(array)($in['to']??[]))),0,5) as $w){
@@ -733,10 +734,9 @@ case 'profile_save':
  if($nm===''||mb_strlen($nm)>40||mb_strlen($bio)>150)err('Name: 1-40 characters. Bio: up to 150 characters');
  q('UPDATE users SET name=?,bio=? WHERE id=?',[$nm,$bio,$uid]);out(['ok'=>1]);
 case 'avatar':
+ if(!$post)err('POST required',405);
  $f=$_FILES['avatar']??null;
- if(!$f||$f['error']||$f['size']>3000000)err('Photo must be under 3 MB');
- $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));
- if(!$im)err('That file is not a valid image');
+ $im=mv_decode_image($f,3000000);
  $w=imagesx($im);$h=imagesy($im);$s=min($w,$h);$o=imagecreatetruecolor(256,256);
  imagecopyresampled($o,$im,0,0,($w-$s)>>1,($h-$s)>>1,256,256,$s,$s);
  $n='u'.$uid.'_'.time().'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$n,85);
