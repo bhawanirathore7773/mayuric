@@ -614,7 +614,7 @@ function p_memories($uid){
 
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -624,6 +624,11 @@ function posts_action($a,$in,$post) {
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
  if($a==='p_config')out(['enabled'=>p_enabled(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
+ if($a==='p_publish_status'){
+   $key=p_key($_GET['client_key']??'');
+   $r=q('SELECT pk,publish_at,deleted_at,archived FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();
+   out(['committed'=>(bool)$r,'pk'=>$r['pk']??null,'state'=>!$r?'missing':($r['deleted_at']?'deleted':($r['archived']?'archived':((int)$r['publish_at']>time()?'scheduled':'published')))]);
+ }
  if($a==='p_media')p_media($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
  if($a==='p_voice_media')p_voice_media($uid);
