@@ -8,6 +8,7 @@ function check($v,$label){if(!$v)throw new RuntimeException($label);echo "PASS $
 function err($m,$c=400){throw new RuntimeException($m,$c);}
 define('MAYURIC_POSTS',true);define('POST_MANUAL_MIGRATION',true);require __DIR__.'/../posts.php';
 $mode=$argv[1]??'';
+if($mode==='--worker'){q('USE mayuric_rehearsal');posts_init(true);check(p_migration_ready(),'concurrent migration worker ready');exit;}
 if($mode==='--verify-restore'){
  q('USE mayuric_rehearsal_restore');
  check(p_migration_ready()&&!p_migration_issues(),'restored schema passes V13 preflight');
@@ -15,6 +16,7 @@ if($mode==='--verify-restore'){
  check(q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel','backup restores legacy account');
  check((int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1,'backup restores moderation backfill');
  check((int)q('SELECT COUNT(*) FROM mv_post_reacts')->fetchColumn()===1,'backup restores interaction');
+ check(q('SELECT file FROM mv_post_media WHERE post_id=1')->fetchColumn()===str_repeat('c',32).'.jpg','backup restores media reference');
  check(!p_enabled(),'restored backup remains feature-disabled');
  exit;
 }
@@ -34,6 +36,7 @@ foreach($counts as $version=>$count){
  for($i=1;$i<=$version;$i++)q('INSERT INTO settings VALUES(?,?)',['mv_posts_v'.$i,'1']);
  q("INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES('Rehearsal01',1,?,'Preserve this post',1,1)",[str_repeat('a',32)]);
  q('INSERT INTO mv_post_reacts VALUES(1,2,1)');
+ $file=str_repeat('c',32).'.jpg';q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(1,0,0,?,?,?,64,64,?)',[$file,$file,$file,'fixture']);
  q("INSERT INTO mv_post_reports VALUES(2,0,1,'spam',1)");
  if($version>=9)q("INSERT INTO mv_post_review VALUES(0,1,?,0,1)",[str_repeat('b',32)]);
  if($version===13)p_performance_indexes();
@@ -44,6 +47,8 @@ foreach($counts as $version=>$count){
   try{posts_init(true);throw new LogicException('incompatible migration unexpectedly allowed');}
   catch(RuntimeException $e){check(strpos($e->getMessage(),'Incompatible index')!==false&&!p_migration_ready(),'failed DDL leaves readiness marker unset');}
   q('ALTER TABLE mv_posts DROP INDEX active_timeline');
+  $workers=[];for($i=0;$i<2;$i++){$proc=proc_open([PHP_BINARY,__FILE__,'--worker'],[['pipe','r'],['pipe','w'],['pipe','w']],$pipes);if(!is_resource($proc))throw new RuntimeException('Cannot start worker');fclose($pipes[0]);$workers[]=[$proc,$pipes];}
+  foreach($workers as [$proc,$pipes]){$out=stream_get_contents($pipes[1]);$stderr=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);check(proc_close($proc)===0&&$stderr===''&&strpos($out,'PASS concurrent migration worker ready')!==false,'parallel migration worker completes safely');}
  }
  posts_init(true);posts_init(true);
  check(p_migration_ready()&&!p_migration_issues()&&!p_enabled()&&q("SELECT caption FROM mv_posts WHERE pk='Rehearsal01'")->fetchColumn()==='Preserve this post'&&q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel'&&(int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1&&(int)q('SELECT COUNT(*) FROM mv_post_reacts')->fetchColumn()===1,'V'.$version.' to V13 preserves fixture and disabled flag on repeated migration');
