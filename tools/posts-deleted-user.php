@@ -9,6 +9,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
 // Refuse to delete active accounts; the operator must quiesce account creation
 // and deletion during this cleanup. Numeric IDs must never be recycled.
+if(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()!=='1')throw new RuntimeException('Apply Posts v11 migration before cleanup');
 if(q('SELECT 1 FROM users WHERE id=?',[$target])->fetchColumn())throw new RuntimeException('Account still exists; no changes made');
 $files=[];$db->beginTransaction();
 try{
@@ -35,7 +36,7 @@ try{
  }
  // Reconcile remaining comment-like counters (operator-only maintenance scan).
  q('UPDATE mv_post_comments c SET like_c=(SELECT COUNT(*) FROM mv_post_comment_likes l WHERE l.comment_id=c.id)');
- $db->commit();
+ p_queue_files($files);$db->commit();
 }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
-foreach($files as $f)p_remove_files($f);
+p_gc_files(100);
 echo "Deleted-user post cleanup complete. Moderation audit logs are retained for review.\n";
