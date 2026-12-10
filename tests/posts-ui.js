@@ -22,3 +22,41 @@ console.log('PASS bounded window search geometry work on 10000 synthetic slots')
 const v={dataset:{lazyPoster:'private-poster'}};ensureVideoPoster(v);assert.equal(v.poster,'private-poster');assert(!v.dataset.lazyPoster);
 console.log('PASS video poster is activated only by visibility handler');
 `,perf);
+const queueContext=vm.createContext({console,assert,CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts.detail}}});
+vm.runInContext(`
+let me={id:1},accountGeneration=1,cfg={enabled:true},n=0,notices=[],writes=[],failure=null;
+const storage=new Map(),localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},navigator={onLine:false},window={addEventListener(){},dispatchEvent(){}},Q=()=>null;
+const key=()=>String(++n).padStart(32,'0'),valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),toast=s=>notices.push(s);
+async function write(a,d){writes.push([a,d]);if(failure)throw failure;return {ok:1}}
+`+section('let queueBusy=false;','\nfunction card(')+`
+(async()=>{
+ const pk='AaBbCcDd123',d={pk,body:'Queued comment',parent:0,client_key:key()};
+ assert((await writeOrQueue('p_cmt_add',d)).queued);
+ assert(enqueue('p_cmt_add',d));assert.equal(readQueue(1).length,1);
+ assert(enqueue('p_cmt_add',{...d,client_key:key()}));assert.equal(readQueue(1).length,2);
+ assert(enqueue('p_poll_vote',{pk,pos:0}));assert(enqueue('p_poll_vote',{pk,pos:1}));assert.equal(readQueue(1).length,3);
+ assert(!enqueue('send',{pk,body:'Do not retry chat'}));assert(!enqueue('p_cmt_add',{pk,body:'No stable key',parent:0}));
+ assert.deepEqual(readQueue(2),[]);me={id:2};assert.deepEqual(readQueue(1),[]);me={id:1};
+ for(let i=0;i<77;i++)assert(enqueue('p_share',{pk,client_key:key()}));
+ assert.equal(readQueue(1).length,80);assert(!enqueue('p_share',{pk,client_key:key()}));assert.equal(readQueue(1).length,80);
+ console.log('PASS queue validates idempotency, deduplicates attempts, isolates accounts and refuses overflow');
+ navigator.onLine=true;failure=Object.assign(Error('Rate limited'),{status:429});await syncQueue();assert.equal(readQueue(1).length,80);
+ failure=null;await syncQueue();assert.equal(readQueue(1).length,0);assert.equal(writes.filter(x=>x[0]==='p_cmt_add').length,3);
+ console.log('PASS reconnect preserves rate-limited actions then drains stable queue entries');
+})()
+`,queueContext).catch(e=>{console.error(e);process.exitCode=1});
+vm.runInContext(`
+const img=node('div'),tiny='data:image/png;base64,AAAA';
+mediaPlaceholder(img,{sensitive:0},{lqip:tiny});assert(img.style.backgroundImage.includes(tiny));
+const hidden=node('div');mediaPlaceholder(hidden,{sensitive:1},{lqip:tiny});assert(!hidden.style.backgroundImage);
+const unsafe=node('div');mediaPlaceholder(unsafe,{sensitive:0},{lqip:'data:image/svg+xml,<svg>'});assert(!unsafe.style.backgroundImage);
+console.log('PASS placeholder renderer accepts only bounded PNG and suppresses sensitive previews');
+`,sandbox);
+const noticeContext=vm.createContext({console,assert});
+vm.runInContext(`const valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),E=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');`+section('function groupNotifs(','\nwindow.MVPosts=')+`
+const pk='AaBbCcDd123',rows=[{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:1,mpOthers:1}];
+assert.equal(groupNotifs(rows).length,2);assert.equal(groupNotifs(rows)[0].mpOthers,83);
+assert(notif({type:'pcomment',data:pk,comment_id:'42',name:'<img>'}).includes('#/p/'+pk+'/42'));
+assert(!notif({type:'pcomment',data:pk,comment_id:'42" onclick="bad',name:'A'}).includes('onclick'));
+console.log('PASS aggregation retains server actor count and comment deep links reject injection');
+`,noticeContext);
