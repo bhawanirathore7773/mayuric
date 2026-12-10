@@ -68,6 +68,12 @@ jobs:
           cmp "$RUNNER_TEMP/mv-backup-media/cccccccccccccccccccccccccccccccc.jpg" "$RUNNER_TEMP/mv-restored-media/cccccccccccccccccccccccccccccccc.jpg"
           echo 'PASS private media backup bytes restored'
           rm -f "$dump" "$RUNNER_TEMP/mv-media.tar.gz"
+      - name: Actual Apache release rule rehearsal
+        env:
+          MV_APACHE_REHEARSAL: 'YES'
+        run: |
+          if ! command -v apache2 >/dev/null; then sudo apt-get update && sudo apt-get install -y apache2; fi
+          bash tests/apache-release.sh
   browser-e2e:
     # Playwright 1.56 supports Ubuntu 24.04; ubuntu-latest moved to 26.04.
     runs-on: ubuntu-24.04
