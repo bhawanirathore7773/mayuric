@@ -319,3 +319,40 @@ Current feature branch is a draft staging candidate. Keep the feature disabled b
 - `0ef9496`, `0c16c73`: verified source gap in quote publishing allowed cancelled/purged attempt replay to bypass normal durable receipt fence. Quote now uses the same account lock/receipt check and writes receipt atomically; partial post edits no longer default omitted audience to public or reset other privacy settings. Revoked reactions filtered from post notification eligibility. `3b74f08`: voice comment media combines current post audience, author policy and comment visibility with byte selection in one SQL snapshot. In-flight bytes cannot be recalled. `164c95a`, `70589a7`: regression assertions for these paths. No schema version bump; V13 retained.
 - `db66c09`, `bb2e376`, `540eadf`: isolated Chromium CI rollback rehearsal disables Posts, verifies denied reads/writes/private bytes and working legacy reads, swaps exact prior hardened runtime d866c33 (same V13 DB/storage), then restores candidate and verifies post/receipt/media preservation and idempotent retry. Prior version is only a disabled-state compatibility target; it lacks current fixes, never an approved enabled rollback. No production traffic or schema downgrade.
 - `89ce6b9`, `4b53b4d`: read-only immutable Git runtime inventory with SHA-256 for each allowlisted file, CI rejects unclassified tracked paths; do not include docs/tools/tests/config backups in public webroot. Exact release delta, staging checklist and rollback gates in RELEASE-ACCEPTANCE.md, operational procedure in RELEASE-HOSTINGER.md. Latest CI results must be checked before approval; no merge, deploy, production migration, enablement or cron changes.
+
+## V1 continuation 26 — immutable final-audit CI evidence
+- Reverified `d866c33` (214 actual labeled core assertions, 30 browser passes, all five jobs in push and PR), then inspected current branch head `4126ca2b9c76555fc3e4597a485b6262f65151df` including continuation 25's existing fixes and acceptance documents; no duplicate changes applied. [Push 48525088232](https://github.com/bhawanirathore7773/mayuric/actions/runs/48525088232) and [PR 48525100505](https://github.com/bhawanirathore7773/mayuric/actions/runs/48525100505) both completed successfully, five jobs each, 221 core assertions and 30 Playwright passes per run; two expected Chromium-only CDP skips, no failures. Quote cancellation/purge receipt fencing, partial audience preservation, unlike notification revocation and voice privacy regressions are covered by passing core checks.
+- [Chromium rollback job 149077680216](https://github.com/bhawanirathore7773/mayuric/actions/runs/48525100505/job/149077680216) and push counterpart 149077598538 each recorded three additional PASS checks: candidate disable blocks existing private media and writes while legacy reads work; prior hardened d866c33 bundle runs disabled on candidate V13 schema; forward recovery preserves receipt, post and private bytes. This is not approval to enable prior code, downgrade schema or restore production.
+- Rechecked the original Master Prompt against RELEASE-ACCEPTANCE.md. Unresolved MUST implementation and verification gaps remain release blockers: full optimistic/offline interactions, LQIP, card/feed parity, complete notification events/aggregation, account reporting and automatic account deletion cascade, moderation threshold deviation, large-scale performance and full device/accessibility/legacy behavior. No scope waiver assumed. Prior report auto-hide threshold substitution with moderator-controlled quarantine remains a deliberate unapproved scope deviation. No production certification.
+- The following exact 26-file runtime inventory is copied from the successful immutable-tree inventory output in [core PR job 149077680298](https://github.com/bhawanirathore7773/mayuric/actions/runs/48525100505/job/149077680298). It pins runtime bytes for the tested commit; the documentation-only continuation does not change any runtime blob. Generate again from the final approved commit before any later transfer. Preserve installed config, uploads and private files; do not deploy tooling or docs.
+
+```text
+c70f69a382df9e6429678823ef6c22b7afc2a4914eb2745415bee200320f25a2  .htaccess
+ece9fe2ddc8870dd409800d4c409eaa90e306f92620c30f3b1e554936bd916d7  api.php
+5c6db6486f133a3e0a093600f1bc4164d3a97d6cee365022e2e4eaa0f4020d73  apple-touch-icon.png
+7208aace5d84fc631824c063a9483a3def1bd449549365726972b20f06f04fe8  auth_security.php
+854aef4831417b9cf60175fc56f8e3138476c18221dccb2220ecaa8d2e199a43  chat_privacy.php
+0543af79f6cb119c29b1816d296c8e064f8e5ea3ef407ff23366b3e6bbee4493  db_retry.php
+2b25177ea87aba8762f96d8cff0eda58c5c11dfd02bb7f7bc6dd646ad4479004  gifs/catalog.json
+35bda6d0301112baa6b0be8b138bea5d3eb78a2340c81712deabffeb8a4063e0  gifs/heart.gif
+333e2efdd437b25a235204d120800b6a76262ac367d48d9db04cc9a3a46d63eb  gifs/laugh.gif
+2a56352c32aa2a518a8ff881bbfd56a80c342c0f74e246c52697ae4ed793c562  gifs/party.gif
+559fec84dae43e3d803c9308d63717c37b5107ece8f3512e4e47114894b45c53  gifs/sad.gif
+21a1ec65b3b2f7580d9feb4e101b31468d0851e82a5135056ef1982670414125  gifs/spark.gif
+7e89e7f44d9847310570606e3ea1bdc996fdb941fa28abd642e815db9252db0b  gifs/yes.gif
+5a52a61ad131063dbed4631295682404df68ae44fdb06a24d5a62eea9291ab42  icon-192.png
+c2e929ffb253eeb0ae1a045f75105ffcd26ea51230267ae42db0c975167756ea  icon-512.png
+3a4f787adc77321352bba6ad4a87132f562dbbfea0701a5a31de9f4fba285266  index.html
+16a80336de20eb9a6b654a81c9aef6e05085868810f05a3cfb44e7e1be4a48a1  legacy_media.php
+aeac0b5bbe0cd015b3857adc65da262da66ab23188a6fa214f37e6432f254565  manifest.json
+37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  music/tracks.json
+dbf1196f1174991a22bcb2b08b9eebce1d7daeaac22a3879add0918b2ddf7cef  posts-schema.sql
+323b8c01b29b35166b69b96ecded2d6112f04ef87bb98fc64299da6e8fa5a569  posts.css
+ed975f3b10503cf6990d6157e2e707f8db94f9105658413e87bc16e3e2a69f0e  posts.js
+37ce83176b5584e5db1289d21f71d48813537c8402e907ea02c360f1c5240a17  posts.php
+d4a552b2d6f5118add8748b7d299aacad9675308e2aa06bd9af5f64903e73226  rate_limit.php
+a08043fcff0e98c049570f8f68fc7282387f89fd6a614025b3159b07b0329234  sw.js
+dbdf47f62a27badc00789cd9369768de4d210117e6b04d534677154701c19435  uploads/posts/.htaccess
+```
+
+- Staging checklist: [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md); migration/backup/rollback operations: [RELEASE-HOSTINGER.md](RELEASE-HOSTINGER.md). Actual Hostinger schema, HTTPS/rewrites, physical devices, real media/push, realistic load and approved recovery still unverified. This follow-up is documentation-only; no merge, deployment, production DB or cron action. Verify any newly triggered CI separately.
