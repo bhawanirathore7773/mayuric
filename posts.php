@@ -509,27 +509,27 @@ function p_cards($rows,$uid) {
     // One followed liker for active public posts only, never hidden counts.
     $previewGate=p_comment_visible('cx',$u);
     $vis=p_vis($u);
-    $meta="SELECT p.id post_id,r.emoji,s.post_id saved,v.pos vote,m.enabled remix,mu.track,mu.start_sec,preview.id preview_id,preview.body preview_body,pcu.username preview_username,lu.username liker_username
+    $meta="SELECT p.id post_id,r.emoji,s.post_id saved,v.pos vote,m.enabled remix,mu.track,mu.start_sec,preview.id preview_id,preview.body preview_body,pcu.username preview_username,lu.username liker_username,lu.name liker_name,lu.avatar liker_avatar
       FROM mv_posts p JOIN users a ON a.id=p.user_id
       LEFT JOIN mv_post_reacts r ON r.post_id=p.id AND r.user_id=? LEFT JOIN mv_post_saves s ON s.post_id=p.id AND s.user_id=? LEFT JOIN mv_post_votes v ON v.post_id=p.id AND v.user_id=? LEFT JOIN mv_post_remix_prefs m ON m.post_id=p.id LEFT JOIN mv_post_music mu ON mu.post_id=p.id
       LEFT JOIN mv_post_comments preview ON preview.id=(SELECT cx.id FROM mv_post_comments cx WHERE cx.post_id=p.id AND cx.parent_id IS NULL AND cx.body NOT LIKE '[[%' AND NOT EXISTS(SELECT 1 FROM mv_post_voice vx WHERE vx.comment_id=cx.id) AND $previewGate ORDER BY cx.id DESC LIMIT 1) AND p.sensitive=0 AND $vis
       LEFT JOIN users pcu ON pcu.id=preview.user_id
-      LEFT JOIN users lu ON lu.id=(SELECT lr.user_id FROM mv_post_reacts lr JOIN follows lf ON lf.followee_id=lr.user_id AND lf.follower_id=$u AND lf.status=1 JOIN users live_liker ON live_liker.id=lr.user_id WHERE lr.post_id=p.id AND lr.user_id<>$u
+      LEFT JOIN users lu ON lu.id=(SELECT lr.user_id FROM mv_post_reacts lr JOIN users live_liker ON live_liker.id=lr.user_id WHERE lr.post_id=p.id AND lr.user_id<>$u AND (EXISTS(SELECT 1 FROM follows lf WHERE lf.followee_id=lr.user_id AND lf.follower_id=$u AND lf.status=1) OR (live_liker.priv=0 AND EXISTS(SELECT 1 FROM follows lf WHERE lf.follower_id=lr.user_id AND lf.followee_id=$u AND lf.status=1)))
         AND NOT EXISTS(SELECT 1 FROM blocks lb WHERE (lb.blocker=$u AND lb.blocked=lr.user_id) OR (lb.blocked=$u AND lb.blocker=lr.user_id) OR (lb.blocker=p.user_id AND lb.blocked=lr.user_id) OR (lb.blocked=p.user_id AND lb.blocker=lr.user_id))
         AND NOT EXISTS(SELECT 1 FROM mv_post_collabs lc JOIN users cu ON cu.id=lc.user_id WHERE lc.post_id=p.id AND lc.status=1 AND EXISTS(SELECT 1 FROM blocks cb WHERE (cb.blocker=lr.user_id AND cb.blocked=cu.id) OR (cb.blocked=lr.user_id AND cb.blocker=cu.id)))
-        ORDER BY lr.user_id LIMIT 1) AND p.audience=0 AND a.priv=0 AND p.sensitive=0 AND p.hide_likes=0 AND $vis
+        ORDER BY EXISTS(SELECT 1 FROM follows pref WHERE pref.followee_id=lr.user_id AND pref.follower_id=$u AND pref.status=1) DESC,lr.user_id LIMIT 1) AND p.audience=0 AND a.priv=0 AND p.sensitive=0 AND p.hide_likes=0 AND $vis
       WHERE p.id IN ($ph)";
     foreach(q($meta,array_merge([$uid,$uid,$uid],$ids))->fetchAll() as $r){
       if($r['preview_id']!==null&&$r['preview_username']!==null)$previews[$r['post_id']]=['id'=>(string)$r['preview_id'],'username'=>$r['preview_username'],'body'=>mb_substr($r['preview_body'],0,120)];
-      if(!$hideForViewer&&$r['liker_username']!==null)$likers[$r['post_id']]=$r['liker_username'];
+      if(!$hideForViewer&&$r['liker_username']!==null)$likers[$r['post_id']]=['username'=>$r['liker_username'],'name'=>$r['liker_name'],'avatar'=>$r['liker_avatar']];
       $id=$r['post_id'];if($r['emoji']!==null)$react[$id]=(int)$r['emoji'];if($r['saved']!==null)$save[$id]=true;if($r['vote']!==null)$votes[$id]=(int)$r['vote'];$remix[$id]=(bool)$r['remix'];
       if($r['track']!==null){$library=$library??p_music_library();if(isset($library[$r['track']]))$music[$id]=$library[$r['track']]+['start'=>(int)$r['start_sec']];}
     }
     foreach(q('SELECT z.post_id,p.pk,a.username FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.source_id JOIN mv_posts quoted ON quoted.id=z.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_remix_prefs m ON m.post_id=p.id AND m.enabled=1 WHERE z.post_id IN ('.$ph.') AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=p.user_id AND b.blocked=quoted.user_id) OR (b.blocker=quoted.user_id AND b.blocked=p.user_id)) AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid),$ids)->fetchAll() as $m){$quote[$m['post_id']]=['pk'=>$m['pk'],'username'=>$m['username']];}
     foreach(q('SELECT c.post_id,cu.username FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id IN ('.$ph.') AND '.p_collab_active().' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=cu.id) OR (b.blocker=cu.id AND b.blocked=?)) ORDER BY c.created',array_merge($ids,[$uid,$uid]))->fetchAll() as $m)$collabs[$m['post_id']][]=$m['username'];
     foreach(q('SELECT c.post_id,c.status FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id IN ('.$ph.') AND c.user_id=? AND '.p_collab_eligible(),array_merge($ids,[$uid]))->fetchAll() as $m)$collabState[$m['post_id']]=(int)$m['status'];
-    foreach($rows as &$r){$id=$r['id'];$r['collabs']=$collabs[$id]??[];$r['collab_state']=$collabState[$id]??null;$r['quote']=$quote[$id]??null;$r['allow_remix']=($remix[$id]??false);$r['can_quote']=$r['allow_remix']&&!(int)$r['is_quote']&&!(int)$r['author_private']&&(int)$r['audience']===0&&!(int)$r['sensitive']&&!(int)$r['archived']&&!$r['deleted_at']&&(int)$r['publish_at']<=time()&&($r['expires']===null||(int)$r['expires']>time());unset($r['is_quote'],$r['author_private']);$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['vote']=$votes[$id]??null;$r['comment_preview']=$previews[$id]??null;$r['followed_liker']=$likers[$id]??null;
-      if(($r['hide_likes']||$hideForViewer)&&!$r['mine']){$r['like_c']=null;$r['followed_liker']=null;}
+    foreach($rows as &$r){$id=$r['id'];$r['collabs']=$collabs[$id]??[];$r['collab_state']=$collabState[$id]??null;$r['quote']=$quote[$id]??null;$r['allow_remix']=($remix[$id]??false);$r['can_quote']=$r['allow_remix']&&!(int)$r['is_quote']&&!(int)$r['author_private']&&(int)$r['audience']===0&&!(int)$r['sensitive']&&!(int)$r['archived']&&!$r['deleted_at']&&(int)$r['publish_at']<=time()&&($r['expires']===null||(int)$r['expires']>time());unset($r['is_quote'],$r['author_private']);$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['vote']=$votes[$id]??null;$r['comment_preview']=$previews[$id]??null;$r['liker_profile']=$likers[$id]??null;$r['followed_liker']=$r['liker_profile']['username']??null;
+      if(($r['hide_likes']||$hideForViewer)&&!$r['mine']){$r['like_c']=null;$r['followed_liker']=null;$r['liker_profile']=null;}
       if(!$r['mine'])unset($r['save_c'],$r['view_c']);unset($r['id'],$r['user_id']);}unset($r);return $rows;
 }
 function p_select() { return 'p.id,p.pk,p.user_id,p.caption,p.audience,p.comments_mode,p.hide_likes,p.sensitive,p.vibe,p.place,p.publish_at,p.expires,p.edited_at,p.archived,p.deleted_at,p.pinned_at,p.like_c,p.cmt_c,p.save_c,p.share_c,p.view_c,a.username,a.name,a.avatar,a.priv author_private,EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id) is_quote'; }
@@ -766,7 +766,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -885,6 +885,15 @@ function posts_action($a,$in,$post) {
    if($a==='p_pin'){if($r['deleted_at']||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL AND archived=0 AND (expires IS NULL OR expires>UNIX_TIMESTAMP()) AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
    if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$id]);q('DELETE FROM mv_posts WHERE id=?',[$id]);}
    p_queue_files($files);$db->commit();if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}p_push_many($targets,['ok'=>1]);
+ }
+ if($a==='p_likers'){
+   rl('postlikers:'.$uid,60,60);$r=p_available($pk,$uid);$u=(int)$uid;
+   // Same conservative identity policy as feed previews. No identity enumeration on restricted/sensitive posts or hidden counts.
+   $before=filter_var($_GET['before']??0,FILTER_VALIDATE_INT);if($before===false||$before<0)err('Invalid cursor');
+   $args=[$r['id']];$cursor='';if($before){$cursor=' AND lr.user_id>?';$args[]=$before;}
+   $items=q("SELECT lr.user_id,lu.username,lu.name,lu.avatar,lr.emoji FROM mv_post_reacts lr JOIN users lu ON lu.id=lr.user_id JOIN mv_posts p ON p.id=lr.post_id JOIN users a ON a.id=p.user_id WHERE p.id=? AND p.audience=0 AND a.priv=0 AND p.sensitive=0 AND p.hide_likes=0 AND ".p_vis($u)." AND (lu.priv=0 OR lu.id=$u OR EXISTS(SELECT 1 FROM follows lf WHERE lf.follower_id=$u AND lf.followee_id=lu.id AND lf.status=1)) AND NOT EXISTS(SELECT 1 FROM blocks lb WHERE (lb.blocker=$u AND lb.blocked=lu.id) OR (lb.blocked=$u AND lb.blocker=lu.id) OR (lb.blocker=p.user_id AND lb.blocked=lu.id) OR (lb.blocked=p.user_id AND lb.blocker=lu.id)) AND NOT EXISTS(SELECT 1 FROM mv_post_collabs lc JOIN users cu ON cu.id=lc.user_id WHERE lc.post_id=p.id AND lc.status=1 AND EXISTS(SELECT 1 FROM blocks cb WHERE (cb.blocker=lu.id AND cb.blocked=cu.id) OR (cb.blocked=lu.id AND cb.blocker=cu.id)))".$cursor." ORDER BY lr.user_id LIMIT 31",$args)->fetchAll();
+   if(p_wellbeing($uid)['hide_counts'])out(['items'=>[],'before'=>null]);
+   $more=count($items)>30;if($more)array_pop($items);$last=end($items);$next=$more?(int)$last['user_id']:null;foreach($items as &$x)unset($x['user_id']);unset($x);out(['items'=>$items,'before'=>$next]);
  }
  if($a==='p_cmt_list'){
    $r=p_available($pk,$uid);$focus=$_GET['focus']??null;
