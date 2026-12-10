@@ -320,7 +320,7 @@ function bh(m){
  const fm=FXR.exec(m.body);if(fm){const k=fm[1];return f+q+`<div class="fxc" data-fx="${k}" data-m="${fm[2]?1:''}"><span class="fe">${FXS[k][0]}</span><div><b>${FXS[k][1]}${fm[2]?' · over chat':''}</b><em>Tap to play ▶</em></div></div>`}
  if(m.pre||x){const u=m.pre||'api.php?a=img&f='+x[1];return f+q+`<img class="pic" data-z="${E(u)}" src="${E(u)}" ${x&&x[2]?`width="${x[2]}" height="${x[3]}"`:''} alt="Photo">`}
  return f+q+(emojiOnly(m.body)?emojiArt(m.body):E(m.body).replace(/\n/g,'<br>'))}
-function rxh(m){if(m.d||!m.rx||!m.rx.length)return'';const g={};m.rx.forEach(r=>(g[r.e]=g[r.e]||[]).push(r.u));
+function rxh(m){if(m.d||!m.rx||!m.rx.length)return'';const g=Object.create(null);m.rx.forEach(r=>{if(EM.includes(r.e))(g[r.e]=g[r.e]||[]).push(r.u)});
  return '<div class="rxs">'+Object.entries(g).map(([e,u])=>`<i class="${u.includes(me.id)?'my':''}">${e}${u.length>1?' '+u.length:''}</i>`).join('')+'</div>'}
 const hue=s=>{let h=0;for(const c of String(s))h=(h*31+c.charCodeAt(0))%360;return h};
 const tm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
@@ -328,11 +328,15 @@ const ago=t=>new Date(t*1000).toDateString()===new Date().toDateString()?tm(t):n
 const av=(u,c='')=>u.avatar?`<img class="av ${c}${u.live?' live':''}" src="uploads/${E(u.avatar)}" alt="">`:`<div class="av ${c}${u.live?' live':''}" style="--h:${hue(u.username||u.name)}">${E((u.name||'?')[0]).toUpperCase()}</div>`;
 const sk=n=>Array(n).fill('<div class="row sk"><div class="av"></div><div class="mid"><b></b><small></small></div></div>').join('');
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),2800)}
+let authGeneration=0,logoutBusy=false;
 async function api(a,d,f){
- const o={headers:{'X-Req':1}};
+ const account=me?.id,stamp=authGeneration,action=a.split('&')[0];
+ const o={headers:{'X-Req':1},credentials:'same-origin',cache:'no-store'};
+ if(account&&!['me','login','signup'].includes(action))o.headers['X-Mayuric-Account']=String(account);
  if(d||f){o.method='POST';if(f)o.body=f;else{o.headers['Content-Type']='application/json';o.body=JSON.stringify(d)}}
  let r,j;try{r=await fetch('api.php?a='+a,o);j=await r.json()}catch{throw new Error('No connection. Check your internet.')}
- if(!r.ok){if(r.status===401&&me){me=null;boot()}throw new Error(j.error||'Something went wrong')}
+ if(stamp!==authGeneration||account!==me?.id)throw new Error('Account changed');
+ if(!r.ok){if(me&&(r.status===401||(r.status===409&&j.error==='Account changed. Refresh and try again.'))){authGeneration++;window.MVPosts?.logout();me=null;location.reload()}throw new Error(j.error||'Something went wrong')}
  return j}
 async function boot(){
  try{const r=await api('me');me=r.me;if(me){lastId=r.last_id;unread=r.unread;nu=r.nu||0;mr=r.mr||0}}catch{me=null}
@@ -427,7 +431,14 @@ function myProfile(){
  const pb=$('#pb'),pc=$('#pc'),fit2=()=>{pb.style.height='auto';pb.style.height=Math.max(112,pb.scrollHeight+2)+'px';pc.textContent=pb.value.length+'/150'};pb.oninput=fit2;fit2();
  $('#pw').onclick=async()=>{try{await api('password',{old:$('#o').value,new:$('#n').value});$('#o').value=$('#n').value='';toast('Password updated')}catch(x){toast(x.message)}};
  }
-async function logout(){window.MVPosts?.logout();voiceCancel();typingIds.clear();try{await api('chat_relock',{})}catch{}try{const g=await navigator.serviceWorker.getRegistration(),sb=g&&await g.pushManager.getSubscription();if(sb)await api('push_unsub',{endpoint:sb.endpoint})}catch{}try{await api('logout',{})}catch{}me=peer=null;inbox=[];msgs=[];clearTimeout(pt);history.replaceState(null,'',location.pathname);boot()}
+async function logout(){
+ if(logoutBusy)return;logoutBusy=true;const button=$('#lo');if(button)button.disabled=true;
+ let reg=null,sb=null;try{if('serviceWorker'in navigator){reg=await navigator.serviceWorker.getRegistration();sb=await reg?.pushManager.getSubscription()}}catch{}
+ try{await api('logout',sb?{endpoint:sb.endpoint}:{})}catch(e){logoutBusy=false;if(button)button.disabled=false;toast('Log out failed. '+e.message);return}
+ authGeneration++;window.MVPosts?.logout();voiceCancel();typingIds.clear();me=peer=null;inbox=[];msgs=[];clearTimeout(pt);
+ try{reg?.active?.postMessage({type:'clear-private-notifications'});(await reg?.getNotifications())?.forEach(n=>n.close());await sb?.unsubscribe()}catch{}
+ history.replaceState(null,'',location.pathname);location.reload()
+}
 document.addEventListener('click',e=>{if(e.target.closest('#lo'))logout();else if(e.target.closest('#nbtn'))enablePush();else if(e.target.closest('#nt'))testPush();else if(e.target.closest('#nx')){try{localStorage.nbx=1}catch{}nst='';inbSig='';drawInbox()}});
 async function openChat(tok){
  const k=rt,P_=$('#pane');P_.innerHTML='<div class="empty"><div class="spin"></div></div>';
@@ -825,7 +836,7 @@ async function loadReqs(){
  const box=$('#list'),hd='<div class="ah"><a class="back2" href="#/chats">'+ic(BK)+'</a><h2>Message requests</h2></div>';
  box.innerHTML=hd+sk(3);
  try{const r=await api('reqs');if(lm!=='reqs')return;mr=r.length;renderNav();
-  box.innerHTML=hd+(r.length?r.map(u=>`<a class="row" href="#/chat/${u.tk}">${av(u)}<div class="mid"><b>${E(u.name)}</b><small>${E(pv(u.body||''))}</small></div><div class="end"><small>${ago(u.t)}</small></div></a>`).join(''):'<div class="empty sm">No message requests</div>')}catch(e){toast(e.message)}}
+  box.innerHTML=hd+(r.length?r.map(u=>`<a class="row" href="#/chat/${E(u.tk)}">${av(u)}<div class="mid"><b>${E(u.name)}</b><small>${E(pv(u.body||''))}</small></div><div class="end"><small>${ago(u.t)}</small></div></a>`).join(''):'<div class="empty sm">No message requests</div>')}catch(e){toast(e.message)}}
 const urow=u=>`<a class="row" href="#/u/${E(u.username)}">${av(u)}<div class="mid"><b>${E(u.username)}</b><small>${E(u.name)}</small></div>${u.id==me.id?'':`<button class="fb ${u.rel?'on':''}" data-f="${u.id}">${fl(u.rel)}</button>`}</a>`;
 async function listsView(un,t){
  const k=rt,P_=$('#pane');t=t==='following'?'following':'followers';
@@ -1218,7 +1229,7 @@ async function openGroup(gk){
  if(k!==rt)return;
  const G=gcur={gk,name:r.g.name,img:r.g.img,code:r.g.code,role:r.role,mem:r.members,pend:r.pending,msgs:r.msgs,more:r.more,gcall:r.gcall,gcs:JSON.stringify(r.gcall||null),loading:false};
  unread=r.unread;renderNav('chats');
- P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><a class="who" href="#/ginfo/${gk}">${av({avatar:G.img,name:G.name})}<div><b id="gnm">${E(G.name)}</b><small id="gsub"></small></div></a><button class="cb" id="gcv" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="gcvv" aria-label="Video call">${ic(VID)}</button></header><div class="gcb" id="gcb"></div><div class="msgs" id="gms"><div class="olds" id="golds"></div></div><div class="sst" id="gsst"></div><div class="rp" id="grp"></div><div class="comp"><button class="att" id="gat" aria-label="Photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="tx" id="gtx" contenteditable="plaintext-only" role="textbox" aria-label="Message" data-ph="Message…"></div><button class="send" id="gsd" aria-label="Send">${ic(SD)}</button></div><input type="file" id="gfi" accept="image/*" multiple hidden>`;
+ P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><a class="who" href="#/ginfo/${E(gk)}">${av({avatar:G.img,name:G.name})}<div><b id="gnm">${E(G.name)}</b><small id="gsub"></small></div></a><button class="cb" id="gcv" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="gcvv" aria-label="Video call">${ic(VID)}</button></header><div class="gcb" id="gcb"></div><div class="msgs" id="gms"><div class="olds" id="golds"></div></div><div class="sst" id="gsst"></div><div class="rp" id="grp"></div><div class="comp"><button class="att" id="gat" aria-label="Photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="tx" id="gtx" contenteditable="plaintext-only" role="textbox" aria-label="Message" data-ph="Message…"></div><button class="send" id="gsd" aria-label="Send">${ic(SD)}</button></div><input type="file" id="gfi" accept="image/*" multiple hidden>`;
  gSub();gBanner();gdraw(1);
  setTimeout(()=>{const M0=$('#gms');if(M0&&G.more&&M0.scrollHeight<=M0.clientHeight+20)gOlder()},80);
  const tx=$('#gtx'),M=$('#gms');
@@ -1297,7 +1308,7 @@ async function groupInfo(gk){
 async function joinView(code){
  const k=rt,P_=$('#pane');P_.innerHTML='<div class="empty"><div class="spin"></div></div>';
  try{const r=await api('g_preview&code='+encodeURIComponent(code));if(k!==rt)return;
-  P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><b>Group invite</b></header><div class="pf"><div class="pb" style="padding-top:40px">${av({avatar:r.img,name:r.name},'xl')}<h1>${E(r.name)}</h1><span class="mut">${r.n} member${r.n>1?'s':''}</span>${r.gk?`<a class="btn" href="#/g/${r.gk}">Open group</a>`:r.ok?`<button class="btn" data-gj="${E(code)}">Join group</button>`:'<div class="lockc">🔒<b>You cannot join yet</b><span>Only people connected with a group admin can join. Ask an admin to invite you.</span></div>'}</div></div>`}
+  P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><b>Group invite</b></header><div class="pf"><div class="pb" style="padding-top:40px">${av({avatar:r.img,name:r.name},'xl')}<h1>${E(r.name)}</h1><span class="mut">${r.n} member${r.n>1?'s':''}</span>${r.gk?`<a class="btn" href="#/g/${E(r.gk)}">Open group</a>`:r.ok?`<button class="btn" data-gj="${E(code)}">Join group</button>`:'<div class="lockc">🔒<b>You cannot join yet</b><span>Only people connected with a group admin can join. Ask an admin to invite you.</span></div>'}</div></div>`}
  catch(e){if(k===rt)P_.innerHTML=`<div class="empty">${E(e.message)}<br><a class="btn ghost" style="margin-top:14px" href="#/chats">Back to chats</a></div>`}}
 async function joinGo(b){b.disabled=true;try{const r=await api('g_join',{code:b.dataset.gj});location.hash='#/g/'+r.gk}catch(e){toast(e.message);b.disabled=false}}
 async function ginv(b,ok){
@@ -1573,7 +1584,8 @@ function fit(k){const height=vv?vv.height:innerHeight;if(!gifDockOpen&&!gifRetur
 if(vv){vv.addEventListener('resize',()=>fit(1));vv.addEventListener('scroll',()=>fit())}addEventListener('resize',()=>fit(1));fit();
 const kbd=on=>{document.documentElement.classList.toggle('kb',on);[0,120,350,700].forEach(t=>setTimeout(()=>fit(1),t))};
 document.addEventListener('focusin',e=>{if(['tx','gtx','gifquery'].includes(e.target.id))kbd(1)});document.addEventListener('focusout',e=>{if(['tx','gtx','gifquery'].includes(e.target.id))kbd(0)});addEventListener('orientationchange',()=>{fullViewport=0;lastKeyboardHeight=300;closeGifDock(false);setTimeout(()=>fit(1),350)});
-if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js?v=12').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.go)location.hash=e.data.go})}
+function safePushRoute(h){return typeof h==='string'&&/^#\/(?:home|alerts|chats|dm\/[a-z0-9_.]{3,20}|g\/[a-f0-9]{16}|p\/[A-Za-z0-9]{11})$/.test(h)?h:'#/home'}
+if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js?v=13').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.source!==navigator.serviceWorker.controller||!me||!e.data?.go)return;location.hash=safePushRoute(e.data.go)})}
 setInterval(()=>{if(peer)drawSeen()},15000);
 setInterval(()=>{if(me&&!document.hidden){if(lm==='home')loadTray();else if(lm==='inbox')loadInbox()}},30000);
 document.addEventListener('click',e=>{
