@@ -220,7 +220,7 @@ async function restoreDraft(id){await draftWrites.catch(e=>console.warn(e));try{
 let publishJob=null,publishRecovery=null;
 function publishCurrent(j){return !!j&&publishJob===j&&me?.id===j.account&&accountGeneration===j.generation}
 function stopPublishing(){const j=publishJob;publishJob=null;publishRecovery=null;if(j){j.stopped=true;j.model.slides.forEach(s=>s.xhr?.abort())}paintPublishing()}
-function publishCanCancel(j){return !j.model.intent?.committing&&j.state!=='done'&&j.state!=='saving'}
+function publishCanCancel(j){return !!j.model.intent&&!j.model.intent.committing&&!j.returning&&j.state!=='done'&&j.state!=='saving'}
 function publishLabel(j){return ({saving:'Saving draft…',queued:'Ready to publish',uploading:'Uploading media',offline:'Waiting for connection',committing:'Publishing — checking server',failed:'Could not publish',recovered:'Unfinished post',cancelled:'Draft retained',done:'Post saved'})[j.state]||'Publishing'}
 function paintPublishing(){
  const j=publishCurrent(publishJob)?publishJob:null;
@@ -233,7 +233,7 @@ function paintPublishing(){
    card=node('article','mp-card mp-publish-card');card.dataset.attempt=j.model.key;const header=node('div','mp-head'),label=node('strong','','Your pending post');header.append(label,node('small','mp-muted','Only you can see this'));card.append(header);
    const sl=j.model.slides[0];if(sl?.preview){const im=node('img','mp-publish-preview');im.src=sl.preview;im.alt=sl.alt||'Your draft media preview';card.append(im)}
    const caption=node('p','mp-publish-caption',j.model.details.caption|| (j.model.slides.length?'Media post':'Poll post'));card.append(caption);
-   if(j.model.intent.publishAt>Math.floor(Date.now()/1000))card.append(node('small','mp-muted','Scheduled · '+new Date(j.model.intent.publishAt*1000).toLocaleString()));
+   if(j.model.intent?.publishAt>Math.floor(Date.now()/1000))card.append(node('small','mp-muted','Scheduled · '+new Date(j.model.intent.publishAt*1000).toLocaleString()));
    const state=node('p','mp-publish-state');state.setAttribute('role','status');state.setAttribute('aria-live','polite');
    const bar=node('progress','mp-publish-progress');bar.max=1;bar.setAttribute('aria-label','Upload progress');
    const actions=node('div','mp-actions'),retry=btn('Retry',()=>runPublishing(j),'mp-primary'),cancel=btn('Cancel · keep draft',()=>cancelPublishing(j));
@@ -243,7 +243,7 @@ function paintPublishing(){
   const value=Math.max(0,Math.min(1,j.progress||0));if(j.state==='committing')p.removeAttribute('value');else p.value=value;
   const label=publishLabel(j)+(j.state==='uploading'?' · '+Math.round(value*100)+'%':'')+(j.error?' · '+j.error:'');
   if(state.textContent!==label)state.textContent=label;
-  Q('[data-publish-retry]',card).hidden=j.running||!['failed','offline','recovered','queued'].includes(j.state);
+  Q('[data-publish-retry]',card).hidden=j.running||j.returning||!['failed','offline','recovered','queued'].includes(j.state);
   Q('[data-publish-cancel]',card).hidden=!publishCanCancel(j);
  }
 }
@@ -256,7 +256,7 @@ async function recoverPublishing(){
  const account=me.id,g=accountGeneration;
  const promise=(async()=>{const model=await restoreDraft(account);
   if(me?.id!==account||g!==accountGeneration||draft||publishJob){disposeDraft(model);return null}
-  if(!model.intent||typeof model.intent.publishAt!=='number'||!Number.isFinite(model.intent.publishAt)||!/^[a-f0-9]{32}$/.test(model.key)){disposeDraft(model);return null}
+  if(!model.intent||typeof model.intent.committing!=='boolean'||typeof model.intent.publishAt!=='number'||!Number.isFinite(model.intent.publishAt)||!/^[a-f0-9]{32}$/.test(model.key)){disposeDraft(model);return null}
   draft=model;publishJob=newPublishJob(model,account,g,'recovered');paintPublishing();return publishJob
  })();publishRecovery=promise;try{return await promise}finally{if(publishRecovery===promise)publishRecovery=null}
 }
@@ -266,9 +266,9 @@ async function publishCheckpoint(j){
 }
 async function returnPublishDraft(j){
  if(!publishCurrent(j)||!publishCanCancel(j))return;
- const intent=j.model.intent;j.model.intent=null;j.model.publishing=false;
- try{await publishCheckpoint(j)}catch(e){j.model.intent=intent;j.state='failed';j.error='Could not save draft. Retry cancellation.';paintPublishing();return}
- if(!publishCurrent(j))return;publishJob=null;paintPublishing();toast('Publishing cancelled. Draft retained.')
+ j.returning=true;const intent=j.model.intent;j.model.intent=null;j.model.publishing=false;
+ try{await publishCheckpoint(j)}catch(e){j.model.intent=intent;j.returning=false;j.state='failed';j.error='Could not save draft. Retry cancellation.';paintPublishing();return}
+ if(!publishCurrent(j))return;publishJob=null;paintPublishing();if(dialog&&Q('.mp-publish-area',dialog))close();toast('Publishing cancelled. Draft retained.')
 }
 function cancelPublishing(j){
  if(!publishCurrent(j)||!publishCanCancel(j))return;
@@ -282,12 +282,12 @@ async function finishPublishing(j,receipt){
  try{await clearDraft(j.account,j.model.key)}catch(e){console.warn('Published draft cleanup pending',e)}
  if(!publishCurrent(j))return;
  try{const old=JSON.parse(localStorage.getItem('mpdraft:'+j.account)||'null');if(old?.key===j.model.key)store('mpdraft:'+j.account,null)}catch(e){console.warn(e)}
- if(draft===j.model)draft=null;disposeDraft(j.model);publishJob=null;paintPublishing();
+ if(draft===j.model)draft=null;disposeDraft(j.model);publishJob=null;paintPublishing();if(dialog&&Q('.mp-publish-area',dialog))close();
  toast(receipt.state==='scheduled'?'Post scheduled':receipt.state==='deleted'?'Post was already published and deleted':'Post saved');
  if(home?.isConnected&&lm==='home')renderHome()
 }
 async function runPublishing(j){
- if(!publishCurrent(j)||j.running||j.stopped)return;
+ if(!publishCurrent(j)||j.running||j.stopped||j.returning||!j.model.intent)return;
  j.running=true;j.cancel=false;j.error='';j.model.publishing=true;
  const check=()=>{if(!publishCurrent(j)||j.stopped)throw Error('Account changed');if(j.cancel)throw Error('Cancelled')};
  async function work(){
@@ -303,8 +303,8 @@ async function runPublishing(j){
    if(!slide.token){
     j.state='uploading';const progress=v=>{if(publishCurrent(j)&&!j.cancel){j.progress=(i+v)/model.slides.length;paintPublishing()}};
     const checkpoint=()=>{check();return publishCheckpoint(j)};
-    slide.token=slide.video&&cfg.chunk_bytes>=65536?await resumeVideo(slide,progress,checkpoint,()=>j.cancel||!publishCurrent(j)):await upload(slide,progress);
-    check();slide.tokenAt=Date.now();await checkpoint();
+    const token=slide.video&&cfg.chunk_bytes>=65536?await resumeVideo(slide,progress,checkpoint,()=>j.cancel||!publishCurrent(j)):await upload(slide,progress);
+    if(!publishCurrent(j))return;slide.token=token;slide.tokenAt=Date.now();await publishCheckpoint(j);check();
    }
    j.progress=(i+1)/model.slides.length;paintPublishing()
   }
