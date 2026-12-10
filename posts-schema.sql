@@ -111,3 +111,20 @@ CREATE TABLE IF NOT EXISTS mv_post_collabs (
  PRIMARY KEY(post_id,user_id),KEY collaborator(user_id,status,post_id),
  FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS mv_post_uploads (
+ token CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,
+ total INT UNSIGNED NOT NULL,received INT UNSIGNED NOT NULL DEFAULT 0,created INT UNSIGNED NOT NULL,updated INT UNSIGNED NOT NULL,
+ completed TINYINT UNSIGNED NOT NULL DEFAULT 0,
+ KEY owner_updated(user_id,updated),KEY expiry(updated)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS mv_post_chunks (
+ token CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,off INT UNSIGNED NOT NULL,
+ data MEDIUMBLOB NOT NULL, digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ PRIMARY KEY(token,off),FOREIGN KEY(token) REFERENCES mv_post_uploads(token) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS mv_post_drafts (
+ user_id BIGINT UNSIGNED PRIMARY KEY,client_key CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ revision CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ payload MEDIUMTEXT NOT NULL,updated INT UNSIGNED NOT NULL,KEY expiry(updated)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -2,13 +2,13 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v5'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v6'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1')");
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1')");
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v5') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v6') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -137,6 +137,8 @@ function p_cleanup() {
     $db->beginTransaction();
     try {
       q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 LIMIT 100');
+      q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 50');
+      q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 10');
       $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 LIMIT 20 FOR UPDATE')->fetchAll();
       foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
       $old=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.deleted_at<UNIX_TIMESTAMP()-2592000 OR a.id IS NULL LIMIT 10 FOR UPDATE')->fetchAll();
@@ -305,19 +307,114 @@ function p_media($uid) {
     $ext=pathinfo($name,PATHINFO_EXTENSION);header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));
     $f=fopen($path,'rb');fseek($f,$start);$left=$end-$start+1;while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
 }
+
+function p_chunk_size(){return max(0,min(524288,p_limit()));}
+function p_video_limit(){return p_chunk_size()>=65536?24000000:0;}
+function p_upload_row($token,$uid,$lock=false){
+ $r=q('SELECT token,total,received,completed,updated FROM mv_post_uploads WHERE token=? AND user_id=? AND updated>UNIX_TIMESTAMP()-86400'.($lock?' FOR UPDATE':''),[$token,$uid])->fetch();
+ if(!$r)err('Upload session expired or unavailable',404);return $r;
+}
+function p_stage_bytes($uid){
+ return (int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn();
+}
+function p_pending_bytes($uid,$except=''){
+ return (int)q('SELECT COALESCE(SUM(total),0) FROM mv_post_uploads WHERE user_id=? AND completed=0 AND updated>UNIX_TIMESTAMP()-86400 AND token<>?',[$uid,$except])->fetchColumn();
+}
+function p_upload_actions($a,$in,$uid){
+ global $db;
+ if($a==='p_chunk_status'){$r=p_upload_row(p_key($_GET['token']??''),$uid);out(['received'=>(int)$r['received'],'total'=>(int)$r['total'],'completed'=>(bool)$r['completed']]);}
+ $multipart=in_array($a,['p_chunk_put','p_chunk_finish'],true);$input=$multipart?$_POST:$in;
+ $token=p_key($input['token']??'');
+ if($a==='p_chunk_start'){
+   rl('postchunkstart:'.$uid,30,3600);$total=filter_var($in['total']??null,FILTER_VALIDATE_INT);if(!$total||$total<1||$total>p_video_limit())err('Video exceeds upload limit',413);
+   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   $old=q('SELECT user_id,total,received,completed,updated FROM mv_post_uploads WHERE token=? FOR UPDATE',[$token])->fetch();
+   if($old){if((int)$old['user_id']!==(int)$uid)err('Upload session unavailable',404);if((int)$old['total']!==$total)err('Upload size changed',409);
+      if((int)$old['updated']<=time()-86400)err('Upload session expired or unavailable',404);
+      $db->commit();out(['received'=>(int)$old['received'],'completed'=>(bool)$old['completed']]);}
+   if(p_stage_bytes($uid)+p_pending_bytes($uid)+$total>100000000)err('Upload quota reached',429);
+   if((int)q('SELECT COUNT(*) FROM mv_post_uploads WHERE user_id=? AND completed=0 AND updated>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=10)err('Too many active uploads',429);
+   q('INSERT INTO mv_post_uploads(token,user_id,total,created,updated) VALUES(?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$token,$uid,$total]);$db->commit();out(['received'=>0,'completed'=>false]);
+ }
+ if($a==='p_chunk_cancel'){
+   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   q('DELETE FROM mv_post_uploads WHERE token=? AND user_id=? AND completed=0',[$token,$uid]);$db->commit();out(['ok'=>1]);
+ }
+ if($a==='p_chunk_put'){
+   $f=$_FILES['chunk']??null;p_upload_file($f,p_chunk_size());$data=file_get_contents($f['tmp_name']);if($data===false)throw new RuntimeException('Chunk read failed');
+   $offset=filter_var($input['offset']??null,FILTER_VALIDATE_INT);if($offset===false||$offset<0)err('Invalid upload offset');
+   $digest=hash('sha256',$data);$n=strlen($data);
+   $db->beginTransaction();$r=p_upload_row($token,$uid,true);$received=(int)$r['received'];$total=(int)$r['total'];
+   if($r['completed']){$db->commit();out(['received'=>$received,'completed'=>true]);}
+   if($offset<$received){$old=q('SELECT digest FROM mv_post_chunks WHERE token=? AND off=?',[$token,$offset])->fetchColumn();if($old!==$digest)err('Chunk conflicts with saved bytes',409);$db->commit();out(['received'=>$received]);}
+   if($offset!==$received||$n!==min(p_chunk_size(),$total-$received))err('Unexpected upload offset or chunk length',409);
+   q('INSERT INTO mv_post_chunks VALUES(?,?,?,?)',[$token,$offset,$data,$digest]);q('UPDATE mv_post_uploads SET received=received+?,updated=UNIX_TIMESTAMP() WHERE token=?',[$n,$token]);$db->commit();out(['received'=>$received+$n]);
+ }
+ if($a==='p_chunk_finish'){
+   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_upload_row($token,$uid,true);
+   if($r['completed']){if(!q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetchColumn())err('Upload expired or unavailable',409);$db->commit();out(['token'=>$token]);}
+   if((int)$r['received']!==(int)$r['total'])err('Upload incomplete',409);
+   $poster=$_FILES['poster']??null;p_upload_file($poster,min(p_limit(),10000000));
+   $tmp=tmpfile();if(!$tmp)throw new RuntimeException('Video staging unavailable');$made=[];
+   try{
+     // Fetch one bounded chunk at a time, not the entire movie into PHP memory.
+     $at=0;$total=(int)$r['total'];while($at<$total){$b=q('SELECT data FROM mv_post_chunks WHERE token=? AND off=?',[$token,$at])->fetchColumn();if(!is_string($b)||$b===''||strlen($b)>p_chunk_size()||$at+strlen($b)>$total||fwrite($tmp,$b)!==strlen($b))throw new RuntimeException('Chunk assembly failed');$at+=strlen($b);}
+     fflush($tmp);$path=stream_get_meta_data($tmp)['uri'];$mime=(new finfo(FILEINFO_MIME_TYPE))->file($path);$dur=p_mp4_duration($path);if($mime!=='video/mp4'||$dur<=0||$dur>120){fclose($tmp);err('Use a standard MP4 video up to 2 minutes');}
+     [$unused,$thumb,$full,$w,$h]=p_image($poster,$made);unlink(p_path($unused));$made=array_values(array_diff($made,[$unused]));
+     $file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!copy($path,p_path($file)))throw new RuntimeException('Video store failed');
+     $bytes=0;foreach($made as $name)$bytes+=filesize(p_path($name));
+     if(p_stage_bytes($uid)+p_pending_bytes($uid,$token)+$bytes>100000000){foreach($made as $name)if(is_file(p_path($name)))unlink(p_path($name));fclose($tmp);$db->rollBack();err('Upload quota reached',429);}
+     q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,1,$file,$thumb,$full,$w,$h,$bytes]);
+     q('DELETE FROM mv_post_chunks WHERE token=?',[$token]);q('UPDATE mv_post_uploads SET completed=1,updated=UNIX_TIMESTAMP() WHERE token=?',[$token]);
+     $db->commit();fclose($tmp);out(['token'=>$token]);
+   }catch(Throwable $e){if(is_resource($tmp))fclose($tmp);if($db->inTransaction())$db->rollBack();foreach($made as $name)if(is_file(p_path($name)))unlink(p_path($name));throw $e;}
+ }
+ err('Unknown upload action',404);
+}
+function p_draft_actions($a,$in,$uid){
+ global $db;
+ if($a==='p_draft_get'){
+   $r=q('SELECT client_key,revision,payload,updated FROM mv_post_drafts WHERE user_id=? AND updated>UNIX_TIMESTAMP()-86400',[$uid])->fetch();if(!$r)out(['draft'=>null]);
+   $data=json_decode($r['payload'],true,512,JSON_THROW_ON_ERROR);$tokens=array_column($data['media'],'token');$available=[];
+   if($tokens){$ph=implode(',',array_fill(0,count($tokens),'?'));foreach(q('SELECT token,kind,created FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400 AND token IN ('.$ph.')',array_merge([$uid],$tokens))->fetchAll() as $m)$available[$m['token']]=$m;}
+   foreach($data['media'] as &$m){$m['available']=isset($available[$m['token']]);$m['created']=$available[$m['token']]['created']??0;$m['kind']=$available[$m['token']]['kind']??null;}unset($m);
+   out(['draft'=>['client_key'=>$r['client_key'],'revision'=>$r['revision'],'updated'=>(int)$r['updated'],'data'=>$data]]);
+ }
+ if($a==='p_draft_media'){
+   $token=p_key($_GET['token']??'');$v=$_GET['v']??'feed';if(!in_array($v,['feed','full'],true))err('Draft media unavailable',404);
+   $m=q('SELECT file,fullfile FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetch();if(!$m)err('Draft media unavailable',404);
+   $name=$m[$v==='full'?'fullfile':'file'];$path=p_path($name);if(!is_file($path))err('Draft media unavailable',404);
+   header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][pathinfo($name,PATHINFO_EXTENSION)]));header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');header('Content-Length: '.filesize($path));readfile($path);exit;
+ }
+ rl('postdraft:'.$uid,60,3600);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ $old=q('SELECT client_key,revision,updated FROM mv_post_drafts WHERE user_id=? FOR UPDATE',[$uid])->fetch();
+ if($old&&(int)$old['updated']<=time()-86400){q('DELETE FROM mv_post_drafts WHERE user_id=?',[$uid]);$old=false;}
+ $rev=$in['revision']??null;if(($old&&$old['revision']!==$rev)||(!$old&&$rev!==null))err('Cloud draft changed on another device',409);
+ if($a==='p_draft_del'){q('DELETE FROM mv_post_drafts WHERE user_id=?',[$uid]);$db->commit();out(['ok'=>1]);}
+ $key=p_key($in['client_key']??'');if(q('SELECT 1 FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn())err('This draft has already been published',409);
+ $data=$in['data']??null;if(!is_array($data))err('Invalid draft');$slides=$data['media']??[];$poll=$data['poll']??[];
+ if(!is_array($slides)||count($slides)>10||!is_array($poll)||count($poll)>4)err('Invalid draft');
+ $media=[];$seen=[];foreach($slides as $m){if(!is_array($m))err('Invalid slide');$token=p_key($m['token']??'');if(isset($seen[$token]))err('Duplicate slide');$seen[$token]=true;if(!q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetchColumn())err('Upload expired or unavailable',409);$media[]=['token'=>$token,'alt'=>p_text($m['alt']??'',300)];}
+ $safe=['caption'=>p_text($data['caption']??'',2200),'place'=>p_text($data['place']??'',60),'vibe'=>p_text($data['vibe']??'',24),'audience'=>p_enum($data['audience']??0,3),'comments_mode'=>p_enum($data['comments_mode']??0,2),'hide_likes'=>!empty($data['hide_likes']),'sensitive'=>!empty($data['sensitive']),'allow_remix'=>!empty($data['allow_remix']),'music'=>p_text($data['music']??'',64),'music_start'=>max(0,min(3600,(int)($data['music_start']??0))),'expire_days'=>p_enum($data['expire_days']??0,7),'poll'=>array_map(fn($v)=>p_text($v,40),array_values($poll)),'poll_days'=>p_enum($data['poll_days']??1,7),'schedule'=>p_text($data['schedule']??'',32),'media'=>$media];
+ $new=bin2hex(random_bytes(16));q('INSERT INTO mv_post_drafts VALUES(?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE client_key=VALUES(client_key),revision=VALUES(revision),payload=VALUES(payload),updated=VALUES(updated)',[$uid,$key,$new,json_encode($safe,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE)]);$db->commit();out(['revision'=>$new,'updated'=>time()]);
+}
+
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media'];
  if(!is_array($in))err('Invalid request body');if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
- if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_media')p_media($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
  if($a==='p_for_you')p_discover_page($uid);
+ if(in_array($a,['p_chunk_status','p_draft_get','p_draft_media'],true)){if($a==='p_chunk_status')p_upload_actions($a,$in,$uid);else p_draft_actions($a,$in,$uid);}
  if($a==='p_preview'){
   $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
  }
- if($post){rl('posts:'.$uid,180,60);p_cleanup();}
+ if($post){rl('posts:'.$uid,180,60);if($a!=='p_chunk_put')p_cleanup();}
+ if(in_array($a,['p_chunk_start','p_chunk_put','p_chunk_finish','p_chunk_cancel'],true))p_upload_actions($a,$in,$uid);
+ if(in_array($a,['p_draft_save','p_draft_del'],true))p_draft_actions($a,$in,$uid);
  if(in_array($a,['p_collab_list','p_collab_inbox','p_collab_invite','p_collab_remove','p_collab_accept','p_collab_leave'],true))p_collab_actions($a,$in,$uid);
  if($a==='p_discover_start')p_discover_start($uid);
  if($a==='p_quote_create')p_quote_create($in,$uid);
@@ -347,12 +444,12 @@ function posts_action($a,$in,$post) {
    rl('postup:'.$uid,60,3600);$f=$_FILES['media']??null;$mime=p_upload_file($f,p_limit());$made=[];$kind=0;
    // Serialize quota check per account, including simultaneous tabs.
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
-   if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+filesize($f['tmp_name'])>100000000)err('Upload quota reached',429);
+   if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+filesize($f['tmp_name'])>100000000)err('Upload quota reached',429);
    try{
      if($mime==='video/mp4'){$dur=p_mp4_duration($f['tmp_name']);if($dur<=0||$dur>120)err('Use a standard MP4 video up to 2 minutes');$poster=$_FILES['poster']??null; // Validate before generating any files.
        p_upload_file($poster,min(p_limit(),10000000));[$unused,$thumb,$full,$w,$h]=p_image($poster,$made);unlink(p_path($unused));$made=array_values(array_diff($made,[$unused]));$file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!move_uploaded_file($f['tmp_name'],p_path($file)))throw new RuntimeException('Video store failed');$kind=1;
      }else{[$file,$thumb,$full,$w,$h]=p_image($f,$made);}
-     $token=bin2hex(random_bytes(16));$bytes=0;foreach($made as $n)$bytes+=filesize(p_path($n));if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+$bytes>100000000){$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));err('Upload quota reached',429);}q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,$kind,$file,$thumb,$full,$w,$h,$bytes]);$db->commit();out(['token'=>$token]);
+     $token=bin2hex(random_bytes(16));$bytes=0;foreach($made as $n)$bytes+=filesize(p_path($n));if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+$bytes>100000000){$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));err('Upload quota reached',429);}q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,$kind,$file,$thumb,$full,$w,$h,$bytes]);$db->commit();out(['token'=>$token]);
    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));throw $e;}
  }
  if($a==='p_create'){
@@ -371,7 +468,7 @@ function posts_action($a,$in,$post) {
    foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
      q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
-   p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);$db->commit();out(['pk'=>$pk]);
+   p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();out(['pk'=>$pk]);
  }
  $pk=$post?($in['pk']??''):($_GET['pk']??'');
  if(in_array($a,['p_edit','p_del','p_restore','p_archive','p_pin','p_purge','p_insights'],true)){
