@@ -108,7 +108,7 @@ function p_notify($to,$type,$pk) {
     notify($to,$type,$uid,$pk);return true;
 }
 function p_event_push($to,$data) { global $uid;finish($data);if($to!=$uid){try{push_to($to);}catch(Throwable $e){error_log('Mayuric post push: '.$e->getMessage());}}exit; }
-function p_cursor($v) { if(!is_string($v)||!preg_match('/^(\d{1,10}):([A-Za-z0-9]{11})$/D',$v,$m))return [PHP_INT_MAX,PHP_INT_MAX];$id=q('SELECT id FROM mv_posts WHERE pk=? AND publish_at=?',[$m[2],(int)$m[1]])->fetchColumn();return [(int)$m[1],$id?(int)$id:0]; }
+function p_cursor($v) { if(!is_string($v)||!preg_match('/^(\d{1,10}):([A-Za-z0-9]{11})$/D',$v,$m))return [PHP_INT_MAX,PHP_INT_MAX];$id=q('SELECT id FROM mv_posts WHERE pk=?',[$m[2]])->fetchColumn();return [(int)$m[1],$id?(int)$id:0]; }
 function p_cards($rows,$uid) {
     if(!$rows)return [];$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$media=$poll=$react=$save=$votes=[];
     foreach(q("SELECT post_id,pos,kind,w,h,alt FROM mv_post_media WHERE post_id IN ($ph) ORDER BY post_id,pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$media[$id][]=$m;}
@@ -131,8 +131,9 @@ function p_feed($a,$uid) {
     if($a==='p_manage'){$mode=$_GET['mode']??'archive';$where="p.user_id=$u AND ".($mode==='deleted'?'p.deleted_at IS NOT NULL AND p.deleted_at>=UNIX_TIMESTAMP()-2592000':'p.deleted_at IS NULL AND (p.archived=1 OR p.publish_at>UNIX_TIMESTAMP() OR p.expires<=UNIX_TIMESTAMP())');}
     if(in_array($a,['p_feed','p_feed_new','p_explore','p_tag'],true))$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id=$u AND m.peer_id=p.user_id) AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id=$u AND h.post_id=p.id)";
     if($a==='p_feed_new'){out(['new'=>(bool)q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND p.publish_at>? LIMIT 1',array_merge($params,[(int)($_GET['since']??0)]))->fetchColumn()]);}
-    $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND (p.publish_at<? OR (p.publish_at=? AND p.id<?)) ORDER BY p.publish_at DESC,p.id DESC LIMIT 13',array_merge($params,[$t,$t,$id]))->fetchAll();
-    $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);out(['items'=>p_cards($rows,$uid),'cursor'=>$more?$last['publish_at'].':'.$last['pk']:null,'now'=>time()]);
+    $sort=$a==='p_user'?'IF(p.pinned_at IS NULL,p.publish_at,4294967295)':'p.publish_at';
+    $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND ('.$sort.'<? OR ('.$sort.'=? AND p.id<?)) ORDER BY '.$sort.' DESC,p.id DESC LIMIT 13',array_merge($params,[$t,$t,$id]))->fetchAll();
+    $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?(($a==='p_user'&&$last['pinned_at'])?'4294967295':$last['publish_at']).':'.$last['pk']:null;out(['items'=>p_cards($rows,$uid),'cursor'=>$next,'now'=>time()]);
 }
 function p_media($uid) {
     $pk=$_GET['pk']??'';$pos=(int)($_GET['pos']??-1);$v=$_GET['v']??'feed';
@@ -148,16 +149,19 @@ function p_media($uid) {
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview'];
  if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
  if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_media')p_media($uid);
+ if($a==='p_preview'){
+  $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
+ }
  if($post){rl('posts:'.$uid,180,60);p_cleanup();}
  if(in_array($a,['p_feed','p_feed_new','p_user','p_saved','p_manage','p_explore','p_tag'],true))p_feed($a,$uid);
  if($a==='p_get'){$r=p_available($_GET['pk']??'',$uid);$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($uid),[$r['id']])->fetchAll();if(!$rows)err("This post isn't available",404);out(p_cards($rows,$uid)[0]);}
  if($a==='p_suggest'){
-   $s=p_text($_GET['q']??'',60);$like=str_replace(['!','%','_'],['!!','!%','!_'],$s).'%';
+   $s=p_text($_GET['q']??'',60);if($s==='')out(['people'=>[],'tags'=>[]]);$like=str_replace(['!','%','_'],['!!','!%','!_'],$s).'%';
    $people=q("SELECT username,name FROM users a WHERE username LIKE ? ESCAPE '!' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=a.id) OR (b.blocker=a.id AND b.blocked=?)) ORDER BY EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=? AND f.followee_id=a.id AND f.status=1) DESC,username LIMIT 8",[$like,$uid,$uid,$uid])->fetchAll();
    $tags=q("SELECT DISTINCT h.tag FROM mv_post_tags h JOIN mv_posts p ON p.id=h.post_id JOIN users a ON a.id=p.user_id WHERE h.tag LIKE ? ESCAPE '!' AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND ".p_vis($uid).' LIMIT 8',[$like])->fetchAll(PDO::FETCH_COLUMN);out(['people'=>$people,'tags'=>$tags]);
  }
@@ -201,14 +205,14 @@ function posts_action($a,$in,$post) {
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];
    if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??'',2200);q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,sensitive=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??0,3),p_enum($in['comments_mode']??0,2),!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,p_text($in['place']??'',60),p_text($in['vibe']??'',24),$id]);p_tags($id,$caption);}
    if($a==='p_del')q('UPDATE mv_posts SET deleted_at=COALESCE(deleted_at,UNIX_TIMESTAMP()),pinned_at=NULL WHERE id=?',[$id]);
-   if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);q('UPDATE mv_posts SET deleted_at=NULL,archived=0 WHERE id=?',[$id]);}
+   if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
    if($a==='p_pin'){if($r['deleted_at']||$r['archived'])err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
    if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('DELETE FROM mv_posts WHERE id=?',[$id]);}
    $db->commit();foreach($files as $f)p_remove_files($f);out(['ok'=>1]);
  }
  if($a==='p_cmt_list'){
-   $r=p_available($pk,$uid);$parent=(int)($_GET['parent']??0);$before=max(1,(int)($_GET['before']??PHP_INT_MAX));$u=(int)$uid;
+   $r=p_available($pk,$uid);$parent=(int)($_GET['parent']??0);if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$r['id'],$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);$before=max(1,(int)($_GET['before']??PHP_INT_MAX));$u=(int)$uid;
    $rows=q('SELECT c.id,c.parent_id,c.body,c.created,c.edited_at,c.pinned,c.like_c,a.username,a.name,a.avatar,(c.user_id=?) mine,(c.user_id=?) creator,EXISTS(SELECT 1 FROM mv_post_comment_likes l WHERE l.comment_id=c.id AND l.user_id=?) liked FROM mv_post_comments c JOIN users a ON a.id=c.user_id WHERE c.post_id=? AND COALESCE(c.parent_id,0)=? AND c.id<? AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?)) ORDER BY c.id DESC LIMIT 21',[$uid,$r['user_id'],$uid,$r['id'],$parent,$before,$uid,$uid,$uid])->fetchAll();
    $more=count($rows)>20;if($more)array_pop($rows);$last=end($rows);out(['items'=>$rows,'before'=>$more?$last['id']:null]);
  }
@@ -243,11 +247,11 @@ function posts_action($a,$in,$post) {
    $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if(!$c||$c['deleted_at']||($c['hidden']&&$uid!=$c['user_id']&&$uid!=$to)||is_blocked($uid,$c['user_id']))err('Comment unavailable',404);
    if($a==='p_cmt_edit'){if($uid!=$c['user_id']||$c['created']<time()-900)err('Edit window ended',403);$b=p_text($in['body']??'',1000);if($b==='')err('Write a comment');$hidden=0;$words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($b,trim($word))!==false)$hidden=1;q('UPDATE mv_post_comments SET body=?,hidden=?,edited_at=UNIX_TIMESTAMP() WHERE id=?',[$b,$hidden,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)+?,0) WHERE id=?',[(int)$c['hidden']-$hidden,$id]);}
-   if($a==='p_cmt_del'){if($uid!=$c['user_id']&&$uid!=$to)err('Not allowed',403);q('UPDATE mv_post_comments SET deleted_at=UNIX_TIMESTAMP() WHERE id=?',[$cid]);if(!$c['hidden'])q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)-1,0) WHERE id=?',[$id]);}
+   if($a==='p_cmt_del'){if($uid!=$c['user_id']&&$uid!=$to)err('Not allowed',403);$n=(int)q('SELECT COUNT(*) FROM mv_post_comments WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL AND hidden=0',[$id,$cid,$cid])->fetchColumn();q('UPDATE mv_post_comments SET deleted_at=UNIX_TIMESTAMP() WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL',[$id,$cid,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)-?,0) WHERE id=?',[$n,$id]);}
    if($a==='p_cmt_like'){$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':
-   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=(int)($in['comment']??0);if($cid&&!q('SELECT 1 FROM mv_post_comments WHERE id=? AND post_id=? AND deleted_at IS NULL AND hidden=0',[$cid,$id])->fetchColumn())err('Comment unavailable',404);
+   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=(int)($in['comment']??0);if($cid&&!q('SELECT 1 FROM mv_post_comments c WHERE id=? AND post_id=? AND deleted_at IS NULL AND hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$cid,$id,$uid,$uid])->fetchColumn())err('Comment unavailable',404);
    q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason]);if(!$cid)q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
  default:err('Unknown posts action',404);
  }

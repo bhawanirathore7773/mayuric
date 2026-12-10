@@ -474,7 +474,7 @@ function drawMsgs(mode=0){
    m.el.className='b '+(m.s==me.id?'me':'th')+(m.tmp?' pend':'')+(m.fail?' fail':'')+(m.in?' in':'')+(!m.d&&(m.pre||IM.test(m.body))?' imgb':'')+(m.d?' dl':'')+(!m.d&&FXR.test(m.body)?' fxb':'')+(CALLR.test(m.body)?' callb':'')+(!m.d&&!m.pre&&emojiOnly(m.body)?' emoji-only':'')+(!m.d&&GIFR.test(m.body)?' gif-msg':'');
    if(m.fail)m.el.dataset.r=i;else delete m.el.dataset.r;
    m.el.innerHTML=bh(m)+(last?`<small>${m.fail?'Not sent · tap to retry':m.tmp?'Sending…':tm(m.t)}</small>`:'')+rxh(m)}});
- hydrateGifs(M);drawSeen();
+ hydrateGifs(M);window.MVPosts?.hydrateChat(M);drawSeen();
  if(near)M.scrollTo({top:M.scrollHeight,behavior:mode===1?'auto':'smooth'});
  else if(added)$('#nm').classList.add('on')}
 function send(){
@@ -1146,7 +1146,7 @@ function gdraw(mode=0){
   if(m.sig!==sig){m.sig=sig;
    m.el.className='b '+(m.sys?'callb':mine?'me':'th')+(m.tmp?' pend':'')+(m.fail?' fail':'')+(m.in?' in':'')+(!m.d&&!m.sys&&(m.pre||IM.test(m.body))?' imgb':'')+(!m.d&&!m.sys&&!m.pre&&emojiOnly(m.body)?' emoji-only':'');
    m.el.innerHTML=(first&&!mine&&!m.sys?`<div class="gn" style="color:hsl(${gHue(m.s)} 75% 62%)">${E(m.sn||gOf(G,m.s).name)}</div>`:'')+gbody(G,m)+(last&&!m.sys?`<small>${m.fail?'Not sent · tap to retry':m.tmp?'Sending…':tm(m.t)}</small>`:'')}});
- gSeen();
+ window.MVPosts?.hydrateChat(M);gSeen();
  if(near)M.scrollTo({top:M.scrollHeight,behavior:mode===1?'auto':'smooth'})}
 function gSeen(){
  const G=gcur,st=$('#gsst');if(!G||!st)return;
