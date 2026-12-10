@@ -166,6 +166,7 @@ function p_review_public($r,$uid){
  $u=(int)$uid;$type=(int)$r['target_type'];
  $base="a.priv=0 AND p.audience=0 AND p.deleted_at IS NULL AND p.archived=0 AND p.publish_at<=UNIX_TIMESTAMP() AND (p.expires IS NULL OR p.expires>UNIX_TIMESTAMP()) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=p.user_id) OR (b.blocker=p.user_id AND b.blocked=$u)) AND NOT EXISTS(SELECT 1 FROM mv_post_collabs co WHERE co.post_id=p.id AND co.status=1 AND EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=co.user_id) OR (b.blocker=co.user_id AND b.blocked=$u)))";
  if($type===0)return q('SELECT p.pk,p.caption preview,p.user_id owner,p.user_id author FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.$base,[$r['target_id']])->fetch();
+ if($type===2)return q('SELECT NULL pk,CONCAT(\'@\',a.username) preview,a.id owner,a.id author FROM users a WHERE a.id=? AND a.priv=0 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=a.id) OR (b.blocker=a.id AND b.blocked=?))',[$r['target_id'],$u,$u])->fetch();
  if($type!==1)return false;
  return q('SELECT p.pk,IF(EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id),NULL,c.body) preview,p.user_id owner,c.user_id author FROM mv_post_comments c JOIN users cu ON cu.id=c.user_id JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id WHERE c.id=? AND '.$base.' AND '.p_comment_visible('c',$uid,false),[$r['target_id']])->fetch();
 }
@@ -190,8 +191,15 @@ function p_review_actions($a,$in,$uid){
    $version=$in['version']??null;if(!is_string($version)||!preg_match('/^[a-f0-9]{64}$/D',$version))err('Reload the review queue',409);
    $candidate=q('SELECT target_type,target_id FROM mv_post_review WHERE case_key=?',[$key])->fetch();if(!$candidate)err('Case unavailable',404);
    $db->beginTransaction();
-   $postId=(int)$candidate['target_type']===0?$candidate['target_id']:q('SELECT post_id FROM mv_post_comments WHERE id=?',[$candidate['target_id']])->fetchColumn();
-   if(!$postId||!q('SELECT id FROM mv_posts WHERE id=? FOR UPDATE',[$postId])->fetchColumn())err('Case unavailable',404);
+   $accountCase=(int)$candidate['target_type']===2;
+   if($accountCase){
+     if($state===2)err('Account sanctions require separate operator review',409);
+     if(!q('SELECT id FROM users WHERE id=? FOR UPDATE',[$candidate['target_id']])->fetchColumn())err('Case unavailable',404);
+     $postId=null;
+   }else{
+     $postId=(int)$candidate['target_type']===0?$candidate['target_id']:q('SELECT post_id FROM mv_post_comments WHERE id=?',[$candidate['target_id']])->fetchColumn();
+     if(!$postId||!q('SELECT id FROM mv_posts WHERE id=? FOR UPDATE',[$postId])->fetchColumn())err('Case unavailable',404);
+   }
    $r=q('SELECT case_key,target_type,target_id,state FROM mv_post_review WHERE case_key=? FOR UPDATE',[$key])->fetch();if(!$r)err('Case unavailable',404);
    $public=p_review_public($r,$uid);
    if(!hash_equals(p_review_version($r,$public),$version))err('Review changed. Reload the queue.',409);
@@ -752,6 +760,19 @@ function posts_action($a,$in,$post) {
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
  if($a==='p_voice_media')p_voice_media($uid);
  if($a==='p_review_list')p_review_actions($a,$in,$uid);
+ if($a==='p_account_report'){
+   rl('postreport:'.$uid,20,3600);rl('postreportday:'.$uid,100,86400);
+   $name=p_text($in['username']??'',20);if(!preg_match('/^[A-Za-z0-9_]{1,20}$/D',$name))err('Account unavailable',404);
+   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');
+   $peer=q('SELECT id FROM users WHERE username=?',[$name])->fetchColumn();if(!$peer||(int)$peer===(int)$uid)err('Account unavailable',404);
+   mv_db_transaction(function()use($uid,$peer,$name,$reason){
+     // Current visible profile only; no existence distinction for blocked users.
+     $target=q('SELECT id FROM users WHERE id=? AND username=? FOR UPDATE',[$peer,$name])->fetchColumn();
+     if(!$target||is_blocked($uid,(int)$target))err('Account unavailable',404);
+     $fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,2,$target,$reason])->rowCount();
+     p_review_enqueue(2,$target);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=2 AND target_id=? AND state=1',[$target]);
+   });out(['ok'=>1]);
+ }
  if($a==='p_grid_get'){$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.user_id=? AND p.pinned_at IS NULL AND '.p_vis($uid).' ORDER BY COALESCE((SELECT 5000000000+g.rank_no FROM mv_post_grid_order g WHERE g.post_id=p.id),p.publish_at) DESC,p.id DESC LIMIT 100',[$uid])->fetchAll();out(['items'=>p_cards($rows,$uid)]);}
  if($a==='p_wellbeing_get')out(p_wellbeing($uid)+['voice_comments'=>(bool)q('SELECT enabled FROM mv_post_voice_policy WHERE user_id=?',[$uid])->fetchColumn()]);
  if($a==='p_prompt')out(['prompt'=>p_wellbeing($uid)['prompts']?p_daily_prompt():null]);
