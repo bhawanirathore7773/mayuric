@@ -279,9 +279,9 @@ function p_set_music($id,$in) {
     $start=$in['music_start']??0;if(!is_numeric($start)||(int)$start<0||(int)$start>3600)err('Invalid music start');
     q('INSERT INTO mv_post_music VALUES(?,?,?) ON DUPLICATE KEY UPDATE track=VALUES(track),start_sec=VALUES(start_sec)',[$id,$track,(int)$start]);
 }
-function p_collection($ck,$uid) {
+function p_collection($ck,$uid,$lock=false) {
     if(!is_string($ck)||!preg_match('/^[A-Za-z0-9]{11}$/D',$ck))err('Collection unavailable',404);
-    $c=q('SELECT id,ck,name FROM mv_post_collections WHERE ck=? AND user_id=?',[$ck,$uid])->fetch();if(!$c)err('Collection unavailable',404);return $c;
+    $c=q('SELECT id,ck,name FROM mv_post_collections WHERE ck=? AND user_id=?'.($lock?' FOR UPDATE':''),[$ck,$uid])->fetch();if(!$c)err('Collection unavailable',404);return $c;
 }
 function p_gif($body) {
     if(strpos($body,'[[gif:')!==0)return false;
@@ -394,16 +394,20 @@ function p_feed($a,$uid) {
     $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['sort_value'].':'.$last['pk']:null;foreach($rows as &$row)unset($row['sort_value']);unset($row);out(['items'=>p_cards($rows,$uid),'cursor'=>$next,'now'=>time()]);
 }
 function p_media($uid) {
-    $pk=$_GET['pk']??'';$pos=(int)($_GET['pos']??-1);$v=$_GET['v']??'feed';
-    $r=p_available($pk,$uid);$m=q('SELECT kind,file,thumb,fullfile FROM mv_post_media WHERE post_id=? AND pos=?',[$r['id'],$pos])->fetch();
-    if(!$m||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
-    $name=$m[['feed'=>'file','thumb'=>'thumb','full'=>'fullfile'][$v]];$path=p_path($name);if(!is_file($path))err("This post isn't available",404);
-    $len=filesize($path);$start=0;$end=$len-1;$range=$_SERVER['HTTP_RANGE']??'';
+    $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';
+    if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||$pos===false||$pos===null||$pos<0||$pos>9||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
+    // Visibility and file selection share a single SQL snapshot.
+    $m=q('SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.p_vis($uid),[$pk,$pos])->fetch();
+    if(!$m)err("This post isn't available",404);
+    $name=$m[['feed'=>'file','thumb'=>'thumb','full'=>'fullfile'][$v]];$path=p_path($name);
+    $f=@fopen($path,'rb');if(!$f)err("This post isn't available",404);
+    $stat=fstat($f);$len=$stat['size']??0;if($len<1||($stat['mode']&0170000)!==0100000){fclose($f);err("This post isn't available",404);}
+    $start=0;$end=$len-1;$range=$_SERVER['HTTP_RANGE']??'';
     if($range!==''){if(!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&$x[2]==='')){header("Content-Range: bytes */$len");http_response_code(416);exit;}
       if($x[1]===''){$start=max(0,$len-(int)$x[2]);}else{$start=(int)$x[1];if($x[2]!=='')$end=min($end,(int)$x[2]);}
       if($start>$end||$start>=$len){header("Content-Range: bytes */$len");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$len");}
     $ext=pathinfo($name,PATHINFO_EXTENSION);header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));
-    $f=fopen($path,'rb');fseek($f,$start);$left=$end-$start+1;while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
+    fseek($f,$start);$left=$end-$start+1;while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
 }
 
 function p_chunk_size(){return max(0,min(524288,p_limit()));}
@@ -436,6 +440,7 @@ function p_upload_actions($a,$in,$uid){
  }
  if($a==='p_chunk_cancel'){
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   // Cancellation is intentionally idempotent and does not disclose foreign tokens.
    q('DELETE FROM mv_post_uploads WHERE token=? AND user_id=? AND completed=0',[$token,$uid]);$db->commit();out(['ok'=>1]);
  }
  if($a==='p_chunk_put'){
@@ -662,8 +667,8 @@ function posts_action($a,$in,$post) {
  }
  if($a==='p_story')rl('sp:'.$uid,20,3600);if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report')rl('postreport:'.$uid,20,3600);
  $db->beginTransaction();
- // Serialize comment attempt keys per actor even when simultaneous submissions target different posts.
- if($a==='p_cmt_add')q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ // Serialize comment attempts and collection membership against actor-owned edits/deletion.
+ if(in_array($a,['p_cmt_add','p_col_item'],true))q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
  $r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;$targets=[];
  switch($a){
  case 'p_react':
@@ -674,7 +679,7 @@ function posts_action($a,$in,$post) {
  case 'p_save':
    $on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount():q('DELETE FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->rowCount();if($n)q('UPDATE mv_posts SET save_c=GREATEST(CAST(save_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$id]);$result=['saved'=>$on];break;
  case 'p_col_item':
-   $c=p_collection($in['collection']??'',$uid);if(!empty($in['on'])){if(q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount())q('UPDATE mv_posts SET save_c=save_c+1 WHERE id=?',[$id]);q('INSERT IGNORE INTO mv_post_collection_items VALUES(?,?,?)',[$uid,$c['id'],$id]);}else q('DELETE FROM mv_post_collection_items WHERE user_id=? AND collection_id=? AND post_id=?',[$uid,$c['id'],$id]);$result=['saved'=>(bool)q('SELECT 1 FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->fetchColumn()];break;
+   $c=p_collection($in['collection']??'',$uid,true);if(!empty($in['on'])){if(q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount())q('UPDATE mv_posts SET save_c=save_c+1 WHERE id=?',[$id]);q('INSERT IGNORE INTO mv_post_collection_items VALUES(?,?,?)',[$uid,$c['id'],$id]);}else q('DELETE FROM mv_post_collection_items WHERE user_id=? AND collection_id=? AND post_id=?',[$uid,$c['id'],$id]);$result=['saved'=>(bool)q('SELECT 1 FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->fetchColumn()];break;
  case 'p_hide':q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
  case 'p_story':
    $attempt=p_key($in['client_key']??'');if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,$attempt])->rowCount()){q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,\'txt\',NULL,?,0,NULL,\'\',UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,'[[post:'.$pk.']]']);q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);}break;
