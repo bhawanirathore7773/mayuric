@@ -30,10 +30,10 @@ function p_collab_actions($action,$in,$uid) {
  global $db;
  if($action==='p_collab_list'){
    $r=p_owner($_GET['pk']??'',$uid);
-   out(['items'=>q('SELECT cu.username,c.status,('.p_collab_eligible().') eligible FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id=? AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=cu.id) OR (b.blocker=cu.id AND b.blocked=?)) ORDER BY c.created LIMIT 3',[$r['id'],$uid,$uid])->fetchAll()]);
+   out(['items'=>q('SELECT cu.username,c.status,('.p_collab_eligible().' AND p.deleted_at IS NULL AND p.archived=0 AND p.publish_at<=UNIX_TIMESTAMP() AND (p.expires IS NULL OR p.expires>UNIX_TIMESTAMP())) eligible FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id=? AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=cu.id) OR (b.blocker=cu.id AND b.blocked=?)) ORDER BY c.created LIMIT 3',[$r['id'],$uid,$uid])->fetchAll()]);
  }
  if($action==='p_collab_inbox'){
-   out(['items'=>q('SELECT p.pk,a.username,c.status FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.user_id=? AND c.status IN(0,1) AND '.p_collab_eligible().' AND '.p_vis($uid).' ORDER BY c.created DESC LIMIT 100',[$uid])->fetchAll()]);
+   $visible='('.p_collab_eligible().' AND '.p_vis($uid).')';out(['items'=>q('SELECT p.pk,CASE WHEN '.$visible.' THEN a.username ELSE NULL END username,c.status FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.user_id=? AND c.status IN(0,1) ORDER BY c.created DESC LIMIT 100',[$uid])->fetchAll()]);
  }
  rl('postcollab:'.$uid,20,3600);
  $pk=$in['pk']??'';if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err('Post unavailable',404);
@@ -379,7 +379,7 @@ function posts_action($a,$in,$post) {
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];
    if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??'',2200);q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,sensitive=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??0,3),p_enum($in['comments_mode']??0,2),!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,p_text($in['place']??'',60),p_text($in['vibe']??'',24),$id]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);}
    if($a==='p_del')q('UPDATE mv_posts SET deleted_at=COALESCE(deleted_at,UNIX_TIMESTAMP()),pinned_at=NULL WHERE id=?',[$id]);
-   if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL WHERE id=?',[$id]);}
+   if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL,pinned_at=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
    if($a==='p_pin'){if($r['deleted_at']||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL AND archived=0 AND (expires IS NULL OR expires>UNIX_TIMESTAMP()) AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
    if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('DELETE FROM mv_posts WHERE id=?',[$id]);}
