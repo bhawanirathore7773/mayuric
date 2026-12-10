@@ -217,7 +217,7 @@ async function route(v,x,commentId){const n=epoch,c=await config(),pane=Q('#pane
    catch(e){console.warn(e);if(n===epoch&&r.isConnected){placeholder.remove();state.classList.add('mp-empty-state');state.textContent=e.status===404||e.unavailable?"This post isn't available":'Could not load this post. Check your connection.';if(e.status!==404&&!e.unavailable)state.append(btn('Retry',()=>route(v,x)));state.append(btn('Back to feed',viewerBack))}}
  }else{let tag='';try{tag=decodeURIComponent(x||'')}catch(e){console.debug(e)}const body=node('section');if(tag)r.append(node('h3','','#'+tag));r.append(body);mount(body,v==='tag'?'p_tag':'p_explore',v==='tag'?{tag}:{},true)}
 }
-const shortcutMap=[['J / K','Next / previous post'],['L','Like or unlike'],['C','Open comments'],['S','Save or unsave'],['N','Create post'],['?','Show shortcuts']];
+const shortcutMap=[['J / K','Next / previous post'],['L','Like or unlike'],['C','Open comments'],['S','Save or unsave'],['N','Create (Home only)'],['?','Show shortcuts']];
 function shortcutSheet(){sheet('Keyboard shortcuts',m=>{const list=node('div','mp-pad mp-shortcuts');for(const [keys,label] of shortcutMap){const r=node('div'),k=node('kbd','',keys);r.append(k,node('span','',label));list.append(r)}m.append(list)})}
 function currentFeedSlots(){const root=feed?.root;if(!root?.isConnected||!['p_feed','p_for_you','p_close_feed'].includes(feed.action))return [];return A('.mp-slot',root).filter(x=>!x.hidden)}
 function closestPost(nodes){const scroll=Q('#list'),line=(scroll?.getBoundingClientRect().top||0)+80;let index=0,best=Infinity;for(let i=0;i<nodes.length;i++){const rect=nodes[i].getBoundingClientRect();const distance=rect.top<=line&&rect.bottom>=line?0:Math.min(Math.abs(rect.top-line),Math.abs(rect.bottom-line));if(distance<best){best=distance;index=i}}return index}
@@ -227,7 +227,7 @@ d.addEventListener('keydown',e=>{
  const route=location.hash.split('/')[1];if(!['home','p'].includes(route)||!d.body.dataset.postRoute)return;
  // Keep legacy story overlays and other modal surfaces in control of their own keys.
  if(Q('#sv,.story-layer,.story-view,.sview,.lock-panel,.sh,.fx,.cl,dialog[open],[aria-modal=true]'))return;
- const k=e.key.toLowerCase();if(route==='p'&&k==='escape'){e.preventDefault();viewerBack();return}if(route==='p'&&['j','k','arrowdown','arrowup'].includes(k)&&viewerStep(k==='j'||k==='arrowdown'?1:-1)){e.preventDefault();return}if(k==='?'){e.preventDefault();shortcutSheet();return}if(k==='n'){e.preventDefault();composer();return}
+ const k=e.key.toLowerCase();if(route==='p'&&k==='escape'){e.preventDefault();viewerBack();return}if(route==='p'&&['j','k','arrowdown','arrowup'].includes(k)&&viewerStep(k==='j'||k==='arrowdown'?1:-1)){e.preventDefault();return}if(k==='?'){e.preventDefault();shortcutSheet();return}if(k==='n'&&route==='home'){e.preventDefault();createMenu();return}
  const slots=route==='home'?currentFeedSlots():[],i=closestPost(slots);
  if((k==='j'||k==='k')&&slots.length){e.preventDefault();const at=Math.min(slots.length-1,Math.max(0,i+(k==='j'?1:-1)));slots[at].scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});return}
  const c=route==='home'?Q('.mp-card',slots[i]||d):Q('.mp-page .mp-card');if(!c)return;if(route==='p'&&['arrowleft','arrowright'].includes(k)){const carousel=Q('.mp-carousel',c);if(carousel&&carousel.children.length>1){e.preventDefault();carousel.scrollBy({left:carousel.clientWidth*(k==='arrowright'?1:-1),behavior:slideMotion()});return}}
@@ -235,7 +235,7 @@ d.addEventListener('keydown',e=>{
 });
 
 function createMenu(){
- if(!me||!cfg?.enabled||Q('#scomp'))return;
+ if(!me||!cfg?.enabled||Q('#scomp')||(location.hash||'#/home')!=='#/home')return;
  sheet('Create',m=>{
   m.classList.add('mp-create-menu');const list=node('div','mp-create-options');
   function option(label,description,path,action){const b=btn('',()=>{close();action()},'mp-create-option');const glyph=node('span','mp-create-glyph');glyph.innerHTML=ic(path);glyph.setAttribute('aria-hidden','true');const copy=node('span','mp-create-copy');copy.append(node('strong','',label),node('small','',description));b.append(glyph,copy,node('span','mp-create-chevron','›'));b.setAttribute('aria-label',label);list.append(b)}
@@ -244,9 +244,9 @@ function createMenu(){
   m.append(list)
  })
 }
-function nav(){const nav=Q('#nav');if(!cfg?.enabled||!nav)return;const header=lm==='home'?Q('#list .hh'):null;nav.classList.toggle('mp-home-nav',!!header);
+function nav(){const nav=Q('#nav');if(!nav)return;A('[data-mp-create],.mp-nav',nav).forEach(b=>b.remove());const isHome=(location.hash||'#/home')==='#/home'&&lm==='home';const header=isHome&&cfg?.enabled?Q('#list .hh'):null;nav.classList.toggle('mp-home-nav',!!header);if(!header){A('#list .mp-top-create,#list .mp-header-actions').forEach(b=>b.remove());const fallback=Q('#list .mp-story-fallback');if(fallback)fallback.hidden=!isHome;return}
  if(header){Q('[data-mp-create]',nav)?.remove();const fallback=Q('.mp-story-fallback',header);if(fallback)fallback.hidden=true;let actions=Q('.mp-header-actions',header);if(!actions){const create=btn('＋',createMenu,'mp-top-create');create.dataset.mpCreate='1';create.setAttribute('aria-label','Create');create.setAttribute('aria-haspopup','dialog');const logo=Q('.logo2',header);if(logo)logo.after(create);else header.prepend(create);actions=node('div','mp-header-actions');const alerts=node('a','mp-top-alerts');alerts.href='#/alerts';alerts.innerHTML=ic(BELL);actions.append(alerts);header.append(actions)}const alerts=Q('.mp-top-alerts',actions);Q('.mp-alert-badge',alerts)?.remove();if(nu)alerts.append(node('span','mp-alert-badge',nu>99?'99+':nu));alerts.setAttribute('aria-label',nu?'Notifications, '+nu+' unread':'Notifications')}
- else if(!Q('[data-mp-create]',nav)){const b=btn('＋',createMenu,'mp-nav');b.dataset.mpCreate='1';b.setAttribute('aria-label','Create');b.setAttribute('aria-haspopup','dialog');nav.insertBefore(b,Q('#nav a:nth-of-type(3)'))}paintPublishing()}
+ paintPublishing()}
 function search(){const n=epoch;config().then(c=>{if(c?.enabled&&n===epoch&&Q('#sr')&&!Q('.mp-search-link'))Q('#sr').after(btn('Explore posts and hashtags ↗',()=>location.hash='#/explore','mp-compose mp-search-link'))})}
 
 function collectionSheet(p,c){sheet('Save to collection',m=>{const list=node('div','mp-comments'),form=node('form','mp-pad'),name=field(form,'New collection name');name.maxLength=60;const create=node('button','mp-primary','Create collection');create.type='submit';form.append(create);m.append(list,form);

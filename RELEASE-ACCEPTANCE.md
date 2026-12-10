@@ -88,3 +88,5 @@ Full-screen mobile three-step composer: OS picker, swipeable selected media, ind
 Composer follow-up: added multi-selection/back-navigation browser regression and corrected a dynamic text-based locator in the earlier offline-comment test. Updated publishing unit fixture for byte-weighted progress and blocked changing media while an editor is open. Browser/device verification still required.
 
 Unified creation entry: Home plus immediately follows Mayuric branding; separate header camera removed. Create menu offers Post and Story (existing composer), including pending post status while keeping Story available. Notification bell stays on the right; story-only plus fallback retained when Posts is disabled. Browser regression covers header placement and both destinations. No DB or API changes.
+
+Home-only creation entry: removed fallback global plus injection from navigation; only Home header can open unified Create menu, and N shortcut is Home-only. Retained normal non-Home navigation, alerts and uploads. Added cross-route browser regression. No API/schema changes.

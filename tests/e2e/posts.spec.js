@@ -247,3 +247,8 @@ test('home plus beside brand opens unified post and story menu',async({page})=>{
  await expect(page.locator('#scomp')).toBeVisible();await expect(page.locator('#scomp').getByRole('heading',{name:'Create story'})).toBeVisible();await page.locator('#scomp').getByRole('button',{name:'Close',exact:true}).click();
  await expect(plus).toBeVisible();await plus.click();await menu.getByRole('button',{name:'Post',exact:true}).click();await expect(page.locator('.mp-composer-dialog')).toBeVisible();
 });
+
+ test('create plus is restricted to Home header across primary navigation',async({page})=>{
+  await uiLogin(page);const top=page.locator('#list .hh .mp-top-create'),nav=page.locator('#nav');await expect(top).toBeVisible();await expect(nav.locator('[data-mp-create],.mp-nav')).toHaveCount(0);
+  for(const route of ['chats','search','alerts','me']){if(route==='alerts')await page.locator('.mp-top-alerts').click();else await nav.locator('a[href="#/'+route+'"]').click();await expect(page).toHaveURL(new RegExp('#/'+route+'$'));await expect(nav.locator('[data-mp-create],.mp-nav')).toHaveCount(0);await expect(page.locator('[data-mp-create]')).toHaveCount(0);await nav.locator('a[href="#/home"]').click();await expect(top).toBeVisible();await expect(top).toHaveCount(1);await expect(nav.locator('[data-mp-create],.mp-nav')).toHaveCount(0);}
+ });
