@@ -9,6 +9,12 @@ function posts_init() {
     q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
     q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1')");
 }
+// HTTP-only guard; CLI dispatcher tests exercise this separately.
+function p_request_guard($method,$header,$site) {
+    if(!in_array($method,['GET','POST'],true))err('Method not allowed',405);
+    if(in_array($site,['cross-site','same-site'],true))err('Cross-origin request denied',403);
+    if($method==='POST'&&$header!=='1')err('Bad request',403);
+}
 function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v10') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
@@ -163,17 +169,24 @@ function p_available($pk,$viewer,$lock=false) {
     if(!$r) err("This post isn't available",404);return $r;
 }
 function p_owner($pk,$uid,$lock=false) {
+    if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err("This post isn't available",404);
     $r=q('SELECT id,pk,user_id,deleted_at,archived,publish_at,expires,caption FROM mv_posts WHERE pk=? AND user_id=?'.($lock?' FOR UPDATE':''),[$pk,$uid])->fetch();
     if(!$r)err("This post isn't available",404);return $r;
 }
 function p_dir() {
     $d=defined('POST_PRIVATE_DIR')?POST_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/posts';
     if(!is_dir($d)&&!mkdir($d,0700,true)&&!is_dir($d))throw new RuntimeException('Post storage unavailable');
-    $real=realpath($d);$root=realpath(__DIR__);
-    if(!$real||$real===$root||strpos($real,$root.DIRECTORY_SEPARATOR)===0)throw new RuntimeException('Post storage must be outside the web root');
+    $real=realpath($d);
+    if(!$real)throw new RuntimeException('Post storage unavailable');
+    // Check both the application directory and the HTTP document root (subdirectory deployments).
+    foreach([__DIR__,$_SERVER['DOCUMENT_ROOT']??''] as $candidate){
+      if($candidate==='')continue;$root=realpath($candidate);
+      if(!$root)throw new RuntimeException('Cannot verify post storage boundary');
+      if($real===$root||strpos($real,rtrim($root,DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)===0)throw new RuntimeException('Post storage must be outside the web root');
+    }
     return $real;
 }
-function p_path($f) { if(!preg_match('/^[a-f0-9]{32}\.(jpg|webp|mp4)$/D',$f))throw new RuntimeException('Invalid stored filename');return p_dir().'/'.$f; }
+function p_path($f) { if(!preg_match('/^[a-f0-9]{32}\.(jpg|webp|mp4)$/D',$f))throw new RuntimeException('Invalid stored filename');$path=p_dir().'/'.$f;if(is_link($path))throw new RuntimeException('Post storage symlink denied');return $path; }
 function p_size($v) { $v=trim((string)$v);if($v==='-1')return PHP_INT_MAX;$n=(float)$v;return (int)($n*(['g'=>1073741824,'m'=>1048576,'k'=>1024][strtolower(substr($v,-1))]??1)); }
 function p_limit() { $post=p_size(ini_get('post_max_size'));if($post===0)$post=PHP_INT_MAX;return max(0,min(24000000,p_size(ini_get('upload_max_filesize')),$post-1500000)); }
 function p_upload_file($f,$limit) {
@@ -533,7 +546,13 @@ function p_memories($uid){
 function posts_action($a,$in,$post) {
  global $uid,$db;
  $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get'];
- if(!is_array($in))err('Invalid request body');if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
+ if(!is_array($in))err('Invalid request body');
+ if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
+ $read=in_array($a,$reads,true);
+ if(!$read&&!$post)err('POST required',405);
+ if($read&&$post)err('GET required',405);
+ // Shared read budgets stop action hopping; media has its own budget for Range requests.
+ if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
  if($a==='p_config')out(['enabled'=>p_enabled(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_media')p_media($uid);
@@ -633,10 +652,14 @@ function posts_action($a,$in,$post) {
  }
  if($a==='p_view'){
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
-   foreach(array_unique($keys) as $k){if(!is_string($k)||!preg_match('/^[A-Za-z0-9]{11}$/D',$k))continue;$db->beginTransaction();$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);$db->commit();}out(['ok'=>1]);
+   $keys=array_values(array_unique(array_filter($keys,fn($k)=>is_string($k)&&preg_match('/^[A-Za-z0-9]{11}$/D',$k))));
+   foreach($keys as $k){$db->beginTransaction();$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);$db->commit();}out(['ok'=>1]);
  }
  if($a==='p_story')rl('sp:'.$uid,20,3600);if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report')rl('postreport:'.$uid,20,3600);
- $db->beginTransaction();$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;$targets=[];
+ $db->beginTransaction();
+ // Serialize comment attempt keys per actor even when simultaneous submissions target different posts.
+ if($a==='p_cmt_add')q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ $r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;$targets=[];
  switch($a){
  case 'p_react':
    $emoji=p_enum($in['emoji']??0,6);$old=q('SELECT emoji FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();
@@ -660,7 +683,7 @@ function posts_action($a,$in,$post) {
    $body=p_text($in['body']??'',1000);if($body==='')err('Write a comment');p_gif($body);$key=p_key($in['client_key']??'');$parent=(int)($in['parent']??0);
    if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE id=? AND post_id=? AND parent_id IS NULL AND deleted_at IS NULL AND (hidden=0 OR user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$id,$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
-   $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
+   $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
    if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk);}$targets=p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid);}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
