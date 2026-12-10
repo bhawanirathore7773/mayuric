@@ -349,7 +349,7 @@ function renderNav(tab=curTab){
  $('#nav').innerHTML='<div class="brand">G</div>'+[['home','Home',HOME,0],['chats','Chats',C,unread],['search','Search',S,0],['alerts','Alerts',BELL,nu],['me','Profile',P,0]].map(([k,l,p,b])=>`<a href="#/${k}" class="${tab===k?'on':''}">${ic(p)}<span>${l}</span>${b?`<i class="bdg">${b>99?'99+':b}</i>`:''}</a>`).join('')}
 let inboxMode='normal',chatPrivateRoute=false,chatMenuHoldUntil=0,typingIds=new Set();
 function route(){
- const [,v,x,y]=(location.hash||'#/home').split('/');
+ cancelNativeHold();const [,v,x,y]=(location.hash||'#/home').split('/');
  const wasPrivate=chatPrivateRoute;chatPrivateRoute=v==='locked'||v==='locked-chat';if(wasPrivate&&!chatPrivateRoute)api('chat_relock',{}).catch(()=>{});const mode=chatPrivateRoute?'locked':v==='archived'?'archived':'normal';if(mode!==inboxMode){inbox=[];inbSig='';inboxMode=mode}if(wasPrivate&&!chatPrivateRoute)msgs=[];
  if(v==='chat'&&/^\d+$/.test(x||'')){location.replace(x==='0'?'#/alerts':'#/chats');return}
  stopTyping();voiceCancel();closeGifDock(false);rt++;peer=null;gStop();
@@ -369,8 +369,9 @@ async function loadInbox(){
  drawInbox()}
 function drawInbox(){
  if(lm!=='inbox')return;
+ if(nativeHold&&!nativeHold.fired)return;const list=$('#list'),oldScroll=list.scrollTop;
  const sg=JSON.stringify([inbox,peer&&peer.id,nst,mr,Math.floor(Date.now()/60000)]);if(sg===inbSig)return;inbSig=sg;
- $('#list').innerHTML=(inboxMode==='locked'?'<div class="ah"><h2>Locked chats</h2><a class="btn ghost sm" href="#/home">Lock</a></div>':INBH+'<div class="chat-mode"><a href="#/chats" class="'+(inboxMode==='normal'?'on':'')+'">Inbox</a><a href="#/archived" class="'+(inboxMode==='archived'?'on':'')+'">Archived</a></div>'+nb()+mrb())+(inbox.length?inbox.map(c=>`<button type="button" class="row ${peer&&peer.id==c.id?'on':''}" data-chat-route="#/${c.g?'g':inboxMode==='locked'?'locked-chat':'chat'}/${E(c.tk)}" data-chat-key="${E(c.tk)}" ${c.g?'':'data-direct="1"'}>${av({...c,live:c.online})}<div class="mid"><b>${E(c.name)}${c.blk?' <i class="blkt">Blocked</i>':''}</b><small class="${c.unread?'un':''}">${c.typing?'<span class="typing-preview">typing…</span>':`${c.sender_id==me.id?'You: ':''}${E(c.d?'Message unsent':pv(c.body))}${c.sender_id==me.id&&!c.d?` · <span class="ist${c.rd?' sn':''}">${c.rd?'Seen '+ago2(c.rts||c.t):'Sent '+ago2(c.t)}</span>`:''}`}</small></div><div class="end"><small>${ago(c.t)}</small>${c.unread?`<i class="bdg">${c.unread}</i>`:''}</div></button>`).join(''):'<div class="empty sm">No chats yet.<br>Use Search to find people.</div>')}
+ $('#list').innerHTML=(inboxMode==='locked'?'<div class="ah"><h2>Locked chats</h2><a class="btn ghost sm" href="#/home">Lock</a></div>':INBH+'<div class="chat-mode"><a href="#/chats" class="'+(inboxMode==='normal'?'on':'')+'">Inbox</a><a href="#/archived" class="'+(inboxMode==='archived'?'on':'')+'">Archived</a></div>'+nb()+mrb())+(inbox.length?inbox.map(c=>`<button type="button" class="row ${peer&&peer.id==c.id?'on':''}" data-chat-route="#/${c.g?'g':inboxMode==='locked'?'locked-chat':'chat'}/${E(c.tk)}" data-chat-key="${E(c.tk)}" ${c.g?'':'data-direct="1"'}>${av({...c,live:c.online})}<div class="mid"><b>${E(c.name)}${c.blk?' <i class="blkt">Blocked</i>':''}</b><small class="${c.unread?'un':''}">${c.typing?'<span class="typing-preview">typing…</span>':`${c.sender_id==me.id?'You: ':''}${E(c.d?'Message unsent':pv(c.body))}${c.sender_id==me.id&&!c.d?` · <span class="ist${c.rd?' sn':''}">${c.rd?'Seen '+ago2(c.rts||c.t):'Sent '+ago2(c.t)}</span>`:''}`}</small></div><div class="end"><small>${ago(c.t)}</small>${c.unread?`<i class="bdg">${c.unread}</i>`:''}</div></button>`).join(''):'<div class="empty sm">No chats yet.<br>Use Search to find people.</div>');list.scrollTop=oldScroll}
 function searchList(){
  $('#list').innerHTML=`<h2>Search</h2><div class="sb">${ic(S)}<input id="si" placeholder="Search name or username" value="${E(sq)}" autocomplete="off" autocapitalize="none"></div><div id="sr"></div>`;
  drawSearch();
@@ -1389,11 +1390,11 @@ function chatMenu(c){if(!c||c.g)return;const locked=inboxMode==='locked',arch=in
 
 let nativeHold=null,nativeHoldTimer=0,nativeSuppress=0;
 function nativeTarget(e){return e.target.closest('#list [data-direct],#list .logo2')}
-function cancelNativeHold(){clearTimeout(nativeHoldTimer);nativeHold=null}
+function cancelNativeHold(){clearTimeout(nativeHoldTimer);const had=nativeHold;nativeHold=null;if(had&&!had.logo&&lm==='inbox')queueMicrotask(()=>{if(lm==='inbox'&&!nativeHold)drawInbox()})}
 function nativeAction(g){if(!g||g.route!==rt||g.fired)return;g.fired=true;nativeSuppress=Date.now()+1100;window.getSelection()?.removeAllRanges();navigator.vibrate?.(10);if(g.logo){if(lm==='home')privateUnlock(()=>{location.hash='#/locked'})}else{const c=inbox.find(x=>x.tk===g.key);if(c&&!$('.chat-menu'))chatMenu(c)}}
 document.addEventListener('pointerdown',e=>{const el=nativeTarget(e);if(!el||e.button!==0||!e.isPrimary)return;cancelNativeHold();nativeHold={id:e.pointerId,x:e.clientX,y:e.clientY,key:el.dataset.chatKey,logo:el.classList.contains('logo2'),route:rt,fired:false};const g=nativeHold;nativeHoldTimer=setTimeout(()=>nativeAction(g),g.logo?520:430)},{capture:true});
 document.addEventListener('pointermove',e=>{const g=nativeHold;if(g&&g.id===e.pointerId&&Math.hypot(e.clientX-g.x,e.clientY-g.y)>12)cancelNativeHold()},{capture:true,passive:true});
-for(const event of ['pointerup','pointercancel'])document.addEventListener(event,e=>{if(nativeHold?.id===e.pointerId){if(nativeHold.fired)nativeSuppress=Date.now()+600;cancelNativeHold()}},{capture:true});
+for(const event of ['pointerup','pointercancel'])document.addEventListener(event,e=>{if(nativeHold?.id===e.pointerId){if(nativeHold.fired)nativeSuppress=Date.now()+600;clearTimeout(nativeHoldTimer);nativeHold=null;setTimeout(()=>{if(lm==='inbox'&&!nativeHold)drawInbox()},250)}},{capture:true});
 document.addEventListener('contextmenu',e=>{const el=nativeTarget(e);if(!el)return;e.preventDefault();e.stopImmediatePropagation();if(Date.now()<nativeSuppress||$('.chat-menu'))return;const g=nativeHold||{logo:el.classList.contains('logo2'),key:el.dataset.chatKey,route:rt};clearTimeout(nativeHoldTimer);nativeAction(g)},{capture:true});
 document.addEventListener('selectstart',e=>{if(nativeTarget(e))e.preventDefault()},{capture:true});
 document.addEventListener('dragstart',e=>{if(nativeTarget(e))e.preventDefault()},{capture:true});
@@ -1413,13 +1414,26 @@ function hinglishGif(s){const terms={'hasi':'laugh','hasna':'laugh','pyaar':'lov
 const GIF_ICON='<rect x="2" y="5" width="20" height="14" rx="4"/><path d="M8 10H5v4h3v-2H7m4-2v4m3 0v-4h4m-4 2h3"/>';
 const KEY_ICON='<rect x="2" y="5" width="20" height="14" rx="4"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15h8"/>';
 const GIF_CAT_ICONS={Trending:'<path d="m3 17 6-6 4 4 8-10m-6 0h6v6"/>',Bollywood:'<rect x="3" y="8" width="18" height="13" rx="2"/><path d="m3 8 17-5M8 6l3 3m4-5 3 3"/>','Indian memes':'<path d="M4 5h16v11H9l-5 4z"/><path d="M8 10h8m-8 3h5"/>',Funny:'<circle cx="12" cy="12" r="9"/><path d="M8 10h.01M16 10h.01M7 14q5 6 10 0"/>',Love:'<path d="M20 5c-3-3-6-1-8 2-2-3-5-5-8-2-5 5 1 10 8 16 7-6 13-11 8-16z"/>',Reaction:'<path d="M7 10v10H3V10zm0 10h11l3-9a2 2 0 0 0-2-2h-5l1-5q-3-3-5 3l-3 3"/>',Celebration:'<path d="m3 21 4-12 8 8zm10-17v4m4 1 4-4m-2 8h3"/>',Mood:'<circle cx="12" cy="12" r="9"/><path d="M8 10h.01M16 10h.01M8 16q4-4 8 0"/>',Greetings:'<path d="M7 12V7a2 2 0 0 1 4 0v4-7a2 2 0 0 1 4 0v7-5a2 2 0 0 1 4 0v8a7 7 0 0 1-14 0l-2-3q-1-4 3-2z"/>'};
-let gifDockOpen=false,gifDockDispose=null,fullViewport=0,lastKeyboardHeight=300,gifSwitchTimer=0;
+let gifDockOpen=false,gifDockDispose=null,fullViewport=0,lastKeyboardHeight=300,gifSwitchTimer=0,gifReturnDispose=null;
 function composerState(){const tx=$('#tx'),vm=$('#vm'),sd=$('#sd'),g=$('#gifpick');if(!tx||!vm||!sd||!g)return;const typed=!!tx.innerText.trim();vm.hidden=typed&&!voiceSession;sd.hidden=!typed;g.innerHTML=ic(gifDockOpen?KEY_ICON:GIF_ICON);g.setAttribute('aria-label',gifDockOpen?'Show keyboard':'Search GIFs');vm.classList.toggle('recording',!!voiceSession&&voiceSession.rec?.state==='recording')}
-function closeGifDock(focus=false){clearTimeout(gifSwitchTimer);const dock=$('#gifdock'),tx=$('#tx');const wasOpen=gifDockOpen;gifDockOpen=false;if(gifDockDispose){gifDockDispose();gifDockDispose=null}document.documentElement.classList.remove('gif-open');if(dock){dock.hidden=true;dock.replaceChildren()}composerState();if(focus&&tx){tx.focus({preventScroll:true})}if(wasOpen)requestAnimationFrame(()=>fit(1))}
+function closeGifDock(focus=false,returning=false){
+ clearTimeout(gifSwitchTimer);if(gifReturnDispose){gifReturnDispose();gifReturnDispose=null}
+ const dock=$('#gifdock'),tx=$('#tx'),wasOpen=gifDockOpen;gifDockOpen=false;
+ if(gifDockDispose){gifDockDispose();gifDockDispose=null}document.documentElement.classList.remove('gif-open');
+ const remove=()=>{if(dock){dock.hidden=true;dock.replaceChildren();dock.classList.remove('searching')}};
+ if(wasOpen&&dock&&tx&&(focus||returning)&&touch){
+  const from=window.visualViewport?.height||innerHeight,initial=dock.getBoundingClientRect().height;
+  dock.replaceChildren();dock.classList.remove('searching');
+  const shrink=()=>{const height=window.visualViewport?.height||innerHeight;dock.style.setProperty('--gif-h',Math.max(0,initial-Math.max(0,from-height))+'px')};
+  const finish=()=>{window.visualViewport?.removeEventListener('resize',shrink);clearTimeout(timer);remove();gifReturnDispose=null;fit(1)};
+  const timer=setTimeout(finish,460);window.visualViewport?.addEventListener('resize',shrink);gifReturnDispose=finish;
+ }else remove();
+ composerState();if(focus&&tx)tx.focus({preventScroll:true});if(wasOpen)requestAnimationFrame(()=>fit(1))
+}
 function bindComposer(tx){
  const gif=$('#gifpick'),mic=$('#vm');
  gif.addEventListener('pointerdown',e=>{e.preventDefault()});gif.addEventListener('mousedown',e=>e.preventDefault());gif.onclick=()=>gifDockOpen?closeGifDock(true):gifPicker();
- tx.addEventListener('focus',()=>{if(gifDockOpen)closeGifDock(false)});
+ tx.addEventListener('focus',()=>{if(gifDockOpen)closeGifDock(false,true)});
  mic.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary||voiceSession)return;e.preventDefault();try{mic.setPointerCapture(e.pointerId)}catch{}voiceRecord(e.pointerId)});
  mic.addEventListener('mousedown',e=>e.preventDefault());
  mic.addEventListener('contextmenu',e=>e.preventDefault());
@@ -1429,7 +1443,7 @@ function bindComposer(tx){
  composerState();
 }
 async function gifPicker(){
- if(!peer||gifDockOpen)return;const target=peer,o=$('#gifdock'),tx=$('#tx');if(!o||!tx)return;
+ if(!peer||gifDockOpen)return;if(gifReturnDispose){gifReturnDispose();gifReturnDispose=null}const target=peer,o=$('#gifdock'),tx=$('#tx');if(!o||!tx)return;
  const before=window.visualViewport?.height||innerHeight,baseline=Math.max(fullViewport,innerHeight,before),gap=baseline-before;
  if(gap>100)lastKeyboardHeight=gap;
  const goal=Math.max(180,Math.min(lastKeyboardHeight,Math.floor(baseline*.57)));
@@ -1500,10 +1514,10 @@ async function poll(){
 addEventListener('hashchange',()=>me&&route());
 document.addEventListener('visibilitychange',()=>{if(!me)return;if(document.hidden){voiceCancel();closeGifDock(false);if(chatPrivateRoute){msgs=[];inbox=[];peer=null;$('#pane').replaceChildren();$('#list').replaceChildren();fetch('api.php?a=chat_relock',{method:'POST',headers:{'X-Req':1,'Content-Type':'application/json'},body:'{}',keepalive:true}).catch(()=>{});location.hash='#/home'}}if(document.hidden)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{});else poll()});addEventListener('pagehide',()=>{if(me)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{})});
 const vv=window.visualViewport,R=document.documentElement.style;
-function fit(k){const height=vv?vv.height:innerHeight;if(!gifDockOpen&&!document.documentElement.classList.contains('kb'))fullViewport=Math.max(fullViewport,height,innerHeight);if(fullViewport-height>100&&!gifDockOpen)lastKeyboardHeight=fullViewport-height;R.setProperty('--vh',height+'px');R.setProperty('--top',(vv?vv.offsetTop:0)+'px');if(k){const M=$('#ms');if(M)M.scrollTop=M.scrollHeight}}
+function fit(k){const height=vv?vv.height:innerHeight;if(!gifDockOpen&&!gifReturnDispose&&!document.documentElement.classList.contains('kb'))fullViewport=Math.max(fullViewport,height,innerHeight);if(fullViewport-height>100&&!gifDockOpen)lastKeyboardHeight=fullViewport-height;R.setProperty('--vh',height+'px');R.setProperty('--top',(vv?vv.offsetTop:0)+'px');if(k){const M=$('#ms');if(M)M.scrollTop=M.scrollHeight}}
 if(vv){vv.addEventListener('resize',()=>fit(1));vv.addEventListener('scroll',()=>fit())}addEventListener('resize',()=>fit(1));fit();
 const kbd=on=>{document.documentElement.classList.toggle('kb',on);[0,120,350,700].forEach(t=>setTimeout(()=>fit(1),t))};
-document.addEventListener('focusin',e=>{if((e.target.id==='tx'||e.target.id==='gtx'))kbd(1)});document.addEventListener('focusout',e=>{if((e.target.id==='tx'||e.target.id==='gtx'))kbd(0)});
+document.addEventListener('focusin',e=>{if(['tx','gtx','gifquery'].includes(e.target.id))kbd(1)});document.addEventListener('focusout',e=>{if(['tx','gtx','gifquery'].includes(e.target.id))kbd(0)});addEventListener('orientationchange',()=>{fullViewport=0;lastKeyboardHeight=300;closeGifDock(false);setTimeout(()=>fit(1),350)});
 if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js?v=11').catch(()=>{});navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.go)location.hash=e.data.go})}
 setInterval(()=>{if(peer)drawSeen()},15000);
 setInterval(()=>{if(me&&!document.hidden){if(lm==='home')loadTray();else if(lm==='inbox')loadInbox()}},30000);
