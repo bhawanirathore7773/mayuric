@@ -1,4 +1,4 @@
-# Mayuric / Hostinger release runbook — V13 candidate
+# Mayuric / Hostinger release runbook — V14 candidate
 
 **Not authorization to deploy.** Draft PR #3; no merge, release, cron installation or production changes performed. This runbook supersedes the historical deployment instructions in POSTS-DELIVERY.md. All commands below are for an isolated staging copy first. Do not execute against live users without a separately approved maintenance window, verified backups and release decision.
 
@@ -8,7 +8,7 @@ Use one reviewed commit as a complete bundle: index.html, api.php, posts.php, po
 
 Mandatory gates:
 - Inventory exact Hostinger plan, PHP web and CLI versions, actual document roots for all domains/subdomains, MySQL/MariaDB engine/version, database size, storage quota, upload limits, open_basedir, TLS termination, rewrite and header support. Do not assume CI MySQL 8 equals the host engine.
-- Obtain a sanitized schema-only export and compare all legacy table columns/keys/engines and installed migration markers. The repository lacks the original installer/production schema and credentials. Reconstructed V1–V13 CI fixtures are not proof against production schema drift.
+- Obtain a sanitized schema-only export and compare all legacy table columns/keys/engines and installed migration markers. The repository lacks the original installer/production schema and credentials. Reconstructed V1–V14 CI fixtures are not proof against production schema drift.
 - Verify restore on separate DB and private media directory; measure actual restoration time, agree RPO/RTO and freeze window. Test realistic data volume and disk/index build overhead. No destructive restore over a database containing newer writes.
 - Complete physical iPhone/Android PWA, actual WebRTC audio/video/TURN, voice/MP4, real push, staging HTTPS/rewrite, private cache, and concurrent load acceptance. CI tests do not certify these.
 
@@ -49,17 +49,18 @@ Use a supported PHP version (release preflight requires >=8.1; choose a currentl
 | V11 | Durable file-GC queue |
 | V12 | Publish receipts and cancellation fences |
 | V13 | Twelve performance indexes |
+| V14 | Bounded 12×12 PNG media preview metadata, current-visibility gate and durable GC |
 
 Current schema is cumulative CREATE TABLE IF NOT EXISTS plus index additions. It does not automatically reconcile arbitrary incompatible existing definitions. MySQL DDL implicitly commits; a failed migration can leave partial tables/indexes. Readiness is written only after schema/critical uniqueness checks and idempotent report backfill. A DB-scoped advisory lock serializes Posts migrations. Existing enable flag preserved by initialization; fresh default is disabled. Never manually fake version markers or blindly drop/recreate a table. Existing legacy automatic migrations v3–v8 now serialize under a separate advisory lock and write markers only after successful DDL; duplicate-column errors alone are tolerated. Other lazy tables are distinct; warm and verify them on the staging copy with actual authenticated flows. Manual Posts mode does not suppress legacy DDL.
 
 ## 5. Preflight and staging migration
 
-Install tools/posts-release.php outside public_html, set MV_APP_DIR to the staging app directory. Explicitly name the staging DB and absolute document root, which must contain the app. The preflight is read-only. It checks required release files, PHP extensions, storage boundary and permissions, DB target, legacy minimum columns/engines, SQL mode and flag. --check additionally validates V1–V13 markers, cumulative column/table contract and critical indexes and warmed legacy columns/markers. It cannot fully validate all production schema constraints, host settings or FPM behavior.
+Install tools/posts-release.php outside public_html, set MV_APP_DIR to the staging app directory. Explicitly name the staging DB and absolute document root, which must contain the app. The preflight is read-only. It checks required release files, PHP extensions, storage boundary and permissions, DB target, legacy minimum columns/engines, SQL mode and flag. --check additionally validates V1–V14 markers, cumulative column/table contract and critical indexes and warmed legacy columns/markers. It cannot fully validate all production schema constraints, host settings or FPM behavior.
 
 Example, replace placeholders (never run against live DB by mistake):
     MV_APP_DIR=/absolute/staging/public_html php /absolute/private/tools/posts-release.php --preflight staging_db /absolute/staging/public_html
 
-After backup and write freeze, disable Posts using the exact settings key mv_posts_enabled (update v to '0'; check result). Set POST_MANUAL_MIGRATION=true in staging config, then transfer the complete new bundle. The API returns disabled config/503 for Posts until V13 readiness exists; ordinary legacy routes are not gated by this flag.
+After backup and write freeze, disable Posts using the exact settings key mv_posts_enabled (update v to '0'; check result). Set POST_MANUAL_MIGRATION=true in staging config, then transfer the complete new bundle. The API returns disabled config/503 for Posts until V14 readiness exists; ordinary legacy routes are not gated by this flag.
 
     MV_APP_DIR=/absolute/staging/public_html php /absolute/private/tools/posts-release.php --migrate staging_db /absolute/staging/public_html --confirm-maintenance
     MV_APP_DIR=/absolute/staging/public_html php /absolute/private/tools/posts-release.php --check staging_db /absolute/staging/public_html
@@ -80,8 +81,10 @@ Use actual Hostinger cron interface/paths; private logs with rotation. Verify ow
 
 ## 8. Rollback decision tree
 
-First disable Posts (v='0'), stop cron and freeze writes at host; reconcile pending jobs via receipts before changing code. Preserve all new tables, indexes, receipt fences, GC queue and media. Prefer forward-fix or a previously verified compatible **security-hardened** bundle while disabled. A rollback to original main/old api.php may reintroduce private media, auth, CSRF and cancellation vulnerabilities; do not restore it as an automatic safe fallback. Preserve hardened rewrite/headers and private media deny rules, ensure bundled API/helpers compatible. Rehearse the exact approved rollback code on isolated copy, test legacy routes, auth and privacy. Do not drop tables/markers to emulate rollback; DDL is additive, not a reversible transaction. Restore DB + files only as coordinated recovery from verified matching snapshot, with explicit business approval of data loss since snapshot. Preserve newer writes via recovery plan, never silently restore stale tokens/private data. Keep maintenance if safety cannot be established. Resume traffic only after documented validation and explicit approval.
+First disable Posts (v='0'), stop cron and freeze writes at host; reconcile pending jobs via receipts before changing code. Preserve all new tables (including mv_post_lqip), indexes, receipt fences, GC queue and media. Prefer forward-fix or a previously verified compatible **security-hardened** bundle while disabled. A rollback to original main/old api.php may reintroduce private media, auth, CSRF and cancellation vulnerabilities; do not restore it as an automatic safe fallback. Preserve hardened rewrite/headers and private media deny rules, ensure bundled API/helpers compatible. Rehearse the exact approved rollback code on isolated copy, test legacy routes, auth and privacy. Do not drop tables/markers to emulate rollback; DDL is additive, not a reversible transaction. Restore DB + files only as coordinated recovery from verified matching snapshot, with explicit business approval of data loss since snapshot. Preserve newer writes via recovery plan, never silently restore stale tokens/private data. Keep maintenance if safety cannot be established. Resume traffic only after documented validation and explicit approval.
 
 ## 9. Sign-off
 
 Record exact commit, backup ID/checksums, restored DB/media evidence, preflight/migration results, PHP/MySQL versions, TLS/headers/rewrite probes, physical devices, load/cron metrics, rollback test, operator and release approver. Reject release on any unauthorized bytes, data mismatch, CI failure, incomplete backups or unclear recovery. No merge or deploy authorized by this document.
+
+V14 does not backfill existing media placeholders. Do not run older maintenance tooling while rolled back: older code is disabled-state compatible only and does not own V14 preview cleanup. Explicit deleted-user cleanup remains CLI-only after the account row is removed; freeze writes and account lifecycle, never reuse IDs. No automatic deletion of a live user or legacy account data is introduced.
