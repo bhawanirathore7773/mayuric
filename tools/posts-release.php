@@ -38,14 +38,16 @@ try{
  foreach(['settings','users','follows','messages'] as $table)if(strtolower((string)q('SELECT engine FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?',[$table])->fetchColumn())!=='innodb')fail('Legacy table must use InnoDB: '.$table);
  $flag=q("SELECT v FROM settings WHERE k='mv_posts_enabled'")->fetchColumn();
  if($flag!==false&&!in_array($flag,['0','1'],true))fail('Invalid Posts feature flag');
+ if($mode!=='--preflight'){
+  $legacy=['users'=>['priv','act'],'follows'=>['status'],'messages'=>['reply_to','deleted','hid_s','hid_r','fwd','upd'],'reactions'=>['msg_id','user_id','emoji'],'calls'=>['id','caller','callee','state'],'call_ice'=>['call_id','from_u','cand'],'notifs'=>['user_id','type','actor','data'],'blocks'=>['blocker','blocked'],'chat_req'=>['sender','target','state'],'threads'=>['tk','a','b'],'stories'=>['id','user_id','file','exp'],'story_views'=>['story_id','user_id','liked'],'story_mentions'=>['story_id','user_id'],'cgroups'=>['id','gk','owner'],'gmembers'=>['group_id','user_id','role'],'ginvites'=>['group_id','user_id','invited_by'],'gmsgs'=>['group_id','sender_id','body'],'gcalls'=>['id','group_id','active'],'gcall_p'=>['call_id','user_id','left_t'],'gsig'=>['call_id','from_u','to_u']];
+  foreach($legacy as $table=>$cols)foreach($cols as $col)if(empty($columns[$table][$col]))fail('Missing upgraded legacy column: '.$table.'.'.$col);
+  for($i=3;$i<=8;$i++)if(q('SELECT v FROM settings WHERE k=?',['v'.$i])->fetchColumn()!=='1')fail('Legacy migration marker missing: v'.$i);
+ }
  if($mode==='--migrate'){
   if($flag==='1')fail('Disable Posts and quiesce writes before migration');
   posts_init(true);
  }
  if($mode!=='--preflight'){
-  $legacy=['users'=>['priv','act'],'follows'=>['status'],'messages'=>['reply_to','deleted','hid_s','hid_r','fwd','upd'],'reactions'=>['msg_id','user_id','emoji'],'calls'=>['id','caller','callee','state'],'call_ice'=>['call_id','from_u','cand'],'notifs'=>['user_id','type','actor','data'],'blocks'=>['blocker','blocked'],'chat_req'=>['sender','target','state'],'threads'=>['tk','a','b'],'stories'=>['id','user_id','file','exp'],'story_views'=>['story_id','user_id','liked'],'story_mentions'=>['story_id','user_id'],'cgroups'=>['id','gk','owner'],'gmembers'=>['group_id','user_id','role'],'ginvites'=>['group_id','user_id','invited_by'],'gmsgs'=>['group_id','sender_id','body'],'gcalls'=>['id','group_id','active'],'gcall_p'=>['call_id','user_id','left_t'],'gsig'=>['call_id','from_u','to_u']];
-  foreach($legacy as $table=>$cols)foreach($cols as $col)if(empty($columns[$table][$col]))fail('Missing upgraded legacy column: '.$table.'.'.$col);
-  for($i=3;$i<=8;$i++)if(q('SELECT v FROM settings WHERE k=?',['v'.$i])->fetchColumn()!=='1')fail('Legacy migration marker missing: v'.$i);
   if(!p_migration_ready())fail('Posts V13 migration marker missing');
   $issues=p_migration_issues();if($issues){foreach($issues as $issue)fwrite(STDERR,$issue.PHP_EOL);exit(1);}
   for($i=1;$i<=13;$i++)if(q('SELECT v FROM settings WHERE k=?',['mv_posts_v'.$i])->fetchColumn()!=='1')fail('Missing historical migration marker: V'.$i);
