@@ -306,19 +306,45 @@ function p_remove_files($r){
  // Compatibility for operator tooling. Prefer p_queue_files inside its transaction.
  global $db;$db->beginTransaction();try{p_queue_files([$r]);$db->commit();}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}p_gc_files();
 }
+// Nonblocking singleton lease: no simultaneous opportunistic/CLI cleanup.
 function p_cleanup($force=false){
- global $db;if(!$force&&random_int(1,20)!==1)return;
- $db->beginTransaction();
+ global $db;if(!$force&&random_int(1,20)!==1)return null;
+ $lock='mv_gc_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
+ if((int)q('SELECT GET_LOCK(?,0)',[$lock])->fetchColumn()!==1)return null;
  try{
-  q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 LIMIT 100');
-  q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 50');
-  q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 10');
-  $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 LIMIT 20 FOR UPDATE')->fetchAll();
+  $db->beginTransaction();
+  $stats=['discovery'=>q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 ORDER BY created LIMIT 100')->rowCount(),
+   'drafts'=>q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 50')->rowCount(),
+   'uploads'=>q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 10')->rowCount()];
+  $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 ORDER BY created LIMIT 20 FOR UPDATE')->fetchAll();
   foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
-  $old=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.deleted_at<UNIX_TIMESTAMP()-2592000 OR a.id IS NULL LIMIT 10 FOR UPDATE')->fetchAll();
-  foreach($old as $r){$rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$r['id']])->fetchAll());q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$r['id']]);q('DELETE FROM mv_posts WHERE id=?',[$r['id']]);}
-  p_queue_files($rows);$db->commit();p_gc_files();
- }catch(Throwable $e){if($db->inTransaction())$db->rollBack();error_log('Mayuric post cleanup: '.$e->getMessage());}
+  $stats['stages']=count($rows);
+  // Indexed aged-deletion path; never combine with an unbounded missing-owner scan.
+  $old=q('SELECT id FROM mv_posts WHERE deleted_at<UNIX_TIMESTAMP()-2592000 ORDER BY deleted_at,id LIMIT 10 FOR UPDATE')->fetchAll(PDO::FETCH_COLUMN);
+  // Sweep only a bounded primary-key window per scheduled run. No table-wide
+  // scan on the publishing request path. Persist cursor after successful commit.
+  if($force){
+   q("INSERT IGNORE INTO settings(k,v) VALUES('mv_gc_cursor','0')");
+   $cursor=q("SELECT v FROM settings WHERE k='mv_gc_cursor' FOR UPDATE")->fetchColumn();
+   if(!ctype_digit((string)$cursor))$cursor='0';
+   $window=q('SELECT p.id,a.id owner_exists FROM (SELECT id,user_id FROM mv_posts WHERE id>? ORDER BY id LIMIT 100) p LEFT JOIN users a ON a.id=p.user_id ORDER BY p.id',[$cursor])->fetchAll();
+   $stats['scanned']=count($window);
+   foreach($window as $r)if($r['owner_exists']===null){
+    $missing=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.id=? AND a.id IS NULL FOR UPDATE',[$r['id']])->fetchColumn();
+    if($missing)$old[]=$missing;
+   }
+   q("UPDATE settings SET v=? WHERE k='mv_gc_cursor'",[count($window)<100?'0':(string)end($window)['id']]);
+  }
+  $old=array_values(array_unique($old));$stats['posts']=count($old);
+  if($old){
+   $ph=implode(',',array_fill(0,count($old),'?'));
+   $rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id IN ('.$ph.')',$old)->fetchAll());
+   q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id IN ('.$ph.')',$old);
+   q('DELETE FROM mv_posts WHERE id IN ('.$ph.')',$old);
+  }
+  p_queue_files($rows);$db->commit();p_gc_files($force?100:20);return $stats;
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();if($force)throw $e;error_log('Mayuric post cleanup: '.$e->getMessage());return null;}
+ finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
 function p_tags($id,$caption) {
     preg_match_all('/#([\p{L}\p{M}\p{N}_]{1,60})/u',$caption,$m);$tags=array_slice(array_unique($m[1]),0,30);
