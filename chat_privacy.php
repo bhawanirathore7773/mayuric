@@ -16,7 +16,12 @@ function chat_grant(){global $uid;$t=bin2hex(random_bytes(32));q('DELETE FROM mv
 function chat_revoke(){global $uid;$t=(string)($_COOKIE['mv_chat_grant']??'');if($t)q('DELETE FROM mv_chat_grants WHERE token_hash=? AND user_id=?',[hash('sha256',$t),$uid]);setcookie('mv_chat_grant','',['expires'=>1,'path'=>'/','httponly'=>true,'samesite'=>'Strict','secure'=>true]);}
 function chat_secret_valid($kind,$secret){return $kind==='pin'?preg_match('/^[0-9]{6,12}$/D',$secret):($kind==='pattern'&&preg_match('/^[1-9]{6,9}$/D',$secret)&&strlen(count_chars($secret,3))===strlen($secret));}
 function chat_message_access($mid){global $uid;$r=q('SELECT IF(sender_id=?,receiver_id,sender_id) p FROM messages WHERE id=? AND (sender_id=? OR receiver_id=?)',[$uid,$mid,$uid,$uid])->fetch();if(!$r)err('Message not found',404);chat_require((int)$r['p']);}
-function chat_media_access($pattern){global $uid;$rs=q('SELECT IF(sender_id=?,receiver_id,sender_id) p FROM messages WHERE (sender_id=? OR receiver_id=?) AND body LIKE ? AND deleted=0 AND NOT(sender_id=? AND hid_s=1) AND NOT(receiver_id=? AND hid_r=1)',[$uid,$uid,$uid,$pattern,$uid,$uid])->fetchAll(PDO::FETCH_COLUMN);if(!$rs)return false;if(chat_granted())return true;foreach($rs as $p)if(!chat_locked($uid,(int)$p))return true;return false;}
+function chat_media_access($pattern,$exact=''){global $uid;
+ $rs=q('SELECT IF(sender_id=?,receiver_id,sender_id) p FROM messages WHERE (sender_id=? OR receiver_id=?) AND (body LIKE ? OR body=?) AND deleted=0 AND NOT(sender_id=? AND hid_s=1) AND NOT(receiver_id=? AND hid_r=1)',[$uid,$uid,$uid,$pattern,$exact,$uid,$uid])->fetchAll(PDO::FETCH_COLUMN);
+ if(!$rs)return false;
+ foreach($rs as $p)if(!is_blocked($uid,(int)$p)&&(!chat_locked($uid,(int)$p)||chat_granted()))return true;
+ return false;
+}
 function chat_privacy_action($a,$in,$post){global $uid;
  if($a==='chat_privacy'){$kind=q('SELECT kind FROM mv_chat_secrets WHERE user_id=?',[$uid])->fetchColumn();out(['kind'=>$kind?:'','unlocked'=>chat_granted()]);}
  if(!$post)err('POST required',405);
