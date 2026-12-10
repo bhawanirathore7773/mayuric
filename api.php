@@ -2,9 +2,11 @@
 require __DIR__.'/config.php';
 ini_set('display_errors',0);
 ini_set('session.gc_maxlifetime',2592000);
-session_set_cookie_params(['lifetime'=>2592000,'httponly'=>true,'samesite'=>'Lax','secure'=>!empty($_SERVER['HTTPS'])]);
+ini_set('session.use_strict_mode','1');ini_set('session.use_only_cookies','1');ini_set('session.use_trans_sid','0');
+define('MAYURIC_AUTH',true);require __DIR__.'/auth_security.php';
+session_set_cookie_params(['lifetime'=>2592000,'path'=>'/','httponly'=>true,'samesite'=>'Lax','secure'=>mv_auth_secure()]);
 session_start();
-header('Content-Type: application/json');header('Cache-Control: no-store');
+header('Content-Type: application/json');header('Cache-Control: private, no-store');header('Cross-Origin-Resource-Policy: same-origin');
 function out($d,$c=200){http_response_code($c);echo json_encode($d);exit;}
 function err($m,$c=400){out(['error'=>$m],$c);}
 if(DB_PASS==="CHANGE_ME")err("Setup pending: open install.php first",500);
@@ -143,17 +145,25 @@ function push_to($to){ // wake-up push (no payload): service worker fetches the 
  return $codes;
 }
 $a=$_GET['a']??'';if(!is_string($a))err('Invalid action');$post=$_SERVER['REQUEST_METHOD']==='POST';
-if($post&&!isset($_SERVER['HTTP_X_REQ']))err('Bad request',403); // CSRF guard
+mv_auth_guard($a,$_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');
 $in=$post?(json_decode(file_get_contents('php://input'),true)?:[]):[];
-$uid=(int)($_SESSION['uid']??0);
-// Stay logged in: 90-day device token (hash stored in DB), works even if PHP session file is cleaned
-function tk($f){try{return $f();}catch(Throwable $e){q('CREATE TABLE IF NOT EXISTS tokens(h CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,exp INT UNSIGNED NOT NULL,KEY(user_id)) ENGINE=InnoDB');return $f();}}
-function remember($id){$t=bin2hex(random_bytes(32));tk(fn()=>q('INSERT INTO tokens VALUES(?,?,UNIX_TIMESTAMP()+7776000)',[hash('sha256',$t),$id]));setcookie('gs_rt',$t,['expires'=>time()+7776000,'path'=>'/','httponly'=>true,'samesite'=>'Lax','secure'=>!empty($_SERVER['HTTPS'])]);}
-if(!$uid&&isset($_COOKIE['gs_rt'])){
- $r=tk(fn()=>q('SELECT user_id FROM tokens WHERE h=? AND exp>UNIX_TIMESTAMP()',[hash('sha256',(string)$_COOKIE['gs_rt'])])->fetchColumn());
- if($r){$_SESSION['uid']=$uid=(int)$r;}else setcookie('gs_rt','',['expires'=>1,'path'=>'/']);
+if(!is_array($in))err('Invalid request body');
+$uid=0;$auth=mv_auth_resolve($_SESSION,$_COOKIE['gs_rt']??null);
+if($auth){
+ $uid=$auth['uid'];if($auth['regenerate']){if(!session_regenerate_id(true))err('Session renewal failed',503);$_SESSION=['uid'=>$uid,'device_hash'=>$auth['hash']];}
+}else{
+ // Keep an active anonymous PHP session for login; never promote an unbound UID.
+ $_SESSION=[];if(isset($_COOKIE['gs_rt']))mv_auth_cookie('gs_rt','',1);
 }
-function start($id){session_regenerate_id(true);$_SESSION['uid']=$id;remember($id);}
+function start($id,$verifiedPass=null){
+ global $db,$uid;mv_auth_tokens_init();$db->beginTransaction();
+ try{
+  $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$id])->fetchColumn();
+  if(!is_string($pass)||($verifiedPass!==null&&!hash_equals($pass,$verifiedPass)))err('Please try logging in again',409);
+  mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);
+  $token=mv_auth_issue($id);$db->commit();mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+}
 function unread(){global $uid;return (int)q('SELECT COUNT(*) FROM messages m WHERE m.receiver_id=? AND m.hid_r=0 AND m.deleted=0 AND m.read_at IS NULL AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=? AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1)',[$uid,$uid])->fetchColumn()+gunread();}
 function seen($w){global $uid;return (int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND receiver_id=? AND read_at IS NOT NULL',[$uid,$w])->fetchColumn();}
 function seen_t($w){global $uid;return (int)q('SELECT COALESCE(UNIX_TIMESTAMP(MAX(read_at)),0) FROM messages WHERE sender_id=? AND receiver_id=? AND read_at IS NOT NULL',[$uid,$w])->fetchColumn();}
@@ -161,30 +171,33 @@ function deliv($w){global $uid;return (int)lz('ALTER TABLE messages ADD COLUMN d
 function touch_seen(){global $uid;q('UPDATE users SET last_seen=NOW() WHERE id=? AND (last_seen IS NULL OR last_seen<NOW()-INTERVAL 5 SECOND)',[$uid]);}
 if($a==='signup'){
  rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);
- $un=strtolower(trim($in['username']??''));$nm=trim($in['name']??'');$pw=(string)($in['password']??'');
+ $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$nm=is_string($in['name']??null)?trim($in['name']):'';$pw=mv_auth_password($in['password']??null,true);
  if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
  if($nm===''||mb_strlen($nm)>40)err('Enter your name (max 40 characters)');
- if(strlen($pw)<8)err('Password must be at least 8 characters');
  if(q('SELECT 1 FROM users WHERE username=?',[$un])->fetch())err('Username already taken');
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,password_hash($pw,PASSWORD_DEFAULT)]);
  $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1]);
 }
 if($a==='login'){
- $un=strtolower(trim((string)($in['username']??'')));$pw=(string)($in['password']??'');
+ $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null);
+ if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
  rl('lg:'.($_SERVER['REMOTE_ADDR']??''),40,600);rl('lu:'.$un,12,600);
  $r=q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch();
  if($r){
   if(!password_verify($pw,$r['pass'])){usleep(500000);err('Wrong password. Try again.',401);}
-  start($r['id']);out(['ok'=>1]);
+  start($r['id'],$r['pass']);out(['ok'=>1]);
  }
- if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
- if(strlen($pw)<8)err('Password must be at least 8 characters');
+ mv_auth_password($pw,true);
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$un,password_hash($pw,PASSWORD_DEFAULT)]);
  $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1,'new'=>1]);
 }
-if($a==='logout'){if(isset($_COOKIE['mv_chat_grant'])){try{q('DELETE FROM mv_chat_grants WHERE token_hash=?',[hash('sha256',(string)$_COOKIE['mv_chat_grant'])]);}catch(Throwable $e){}}setcookie('mv_chat_grant','',['expires'=>1,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);if(isset($_COOKIE['gs_rt'])){try{q('DELETE FROM tokens WHERE h=?',[hash('sha256',(string)$_COOKIE['gs_rt'])]);}catch(Throwable $e){}}setcookie('gs_rt','',['expires'=>1,'path'=>'/']);session_destroy();out(['ok'=>1]);}
+if($a==='logout'){
+ if($uid||mv_auth_token_hash($_COOKIE['gs_rt']??null)){mv_auth_tokens_init();mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);}
+ if(isset($_COOKIE['mv_chat_grant'])&&is_string($_COOKIE['mv_chat_grant'])){try{q('DELETE FROM mv_chat_grants WHERE token_hash=? AND user_id=?',[hash('sha256',$_COOKIE['mv_chat_grant']),$uid]);}catch(Throwable $e){}}
+ mv_auth_clear_session();out(['ok'=>1]);
+}
 if(!$uid){if($a==='me')out(['me'=>null]);err('Please log in',401);}
-session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
+if($a!=='password')session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
  if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post); // sessions lock hote hain; release for faster parallel requests
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
@@ -726,10 +739,10 @@ case 'avatar':
  $n='u'.$uid.'_'.time().'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$n,85);
  q('UPDATE users SET avatar=? WHERE id=?',[$n,$uid]);out(['avatar'=>$n]);
 case 'password':
- if(!password_verify((string)($in['old']??''),q('SELECT pass FROM users WHERE id=?',[$uid])->fetchColumn()))err('Current password is wrong');
- if(strlen((string)($in['new']??''))<8)err('New password must be at least 8 characters');
- q('UPDATE users SET pass=? WHERE id=?',[password_hash($in['new'],PASSWORD_DEFAULT),$uid]);
- try{q('DELETE FROM tokens WHERE user_id=?',[$uid]);}catch(Throwable $e){}
- remember($uid);out(['ok'=>1]);
+ rl('password:'.$uid,5,600);
+ $token=mv_auth_change_password($uid,$in['old']??null,$in['new']??null,$_SESSION['device_hash']??null);
+ mv_auth_bind($uid,$token);mv_auth_cookie('mv_chat_grant','',1,true);
+ try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$uid]);}catch(Throwable $e){}
+ out(['ok'=>1]);
 default:err('Unknown action',404);
 }
