@@ -87,7 +87,7 @@ function p_cleanup() {
     try {
       $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 LIMIT 20 FOR UPDATE')->fetchAll();
       foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
-      $old=q('SELECT id FROM mv_posts WHERE deleted_at<UNIX_TIMESTAMP()-2592000 LIMIT 10 FOR UPDATE')->fetchAll();
+      $old=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.deleted_at<UNIX_TIMESTAMP()-2592000 OR a.id IS NULL LIMIT 10 FOR UPDATE')->fetchAll();
       foreach($old as $r){$rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$r['id']])->fetchAll());q('DELETE FROM mv_posts WHERE id=?',[$r['id']]);}
       $db->commit();foreach($rows as $r)p_remove_files($r);
     }catch(Throwable $e){if($db->inTransaction())$db->rollBack();error_log('Mayuric post cleanup: '.$e->getMessage());}
@@ -150,7 +150,7 @@ function p_media($uid) {
 function posts_action($a,$in,$post) {
  global $uid,$db;
  $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview'];
- if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
+ if(!is_array($in))err('Invalid request body');if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
  if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_media')p_media($uid);
@@ -181,15 +181,17 @@ function posts_action($a,$in,$post) {
      if($mime==='video/mp4'){$dur=p_mp4_duration($f['tmp_name']);if($dur<=0||$dur>120)err('Use a standard MP4 video up to 2 minutes');$poster=$_FILES['poster']??null; // Validate before generating any files.
        p_upload_file($poster,min(p_limit(),10000000));[$unused,$thumb,$full,$w,$h]=p_image($poster,$made);unlink(p_path($unused));$made=array_values(array_diff($made,[$unused]));$file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!move_uploaded_file($f['tmp_name'],p_path($file)))throw new RuntimeException('Video store failed');$kind=1;
      }else{[$file,$thumb,$full,$w,$h]=p_image($f,$made);}
-     $token=bin2hex(random_bytes(16));$bytes=0;foreach($made as $n)$bytes+=filesize(p_path($n));q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,$kind,$file,$thumb,$full,$w,$h,$bytes]);$db->commit();out(['token'=>$token]);
+     $token=bin2hex(random_bytes(16));$bytes=0;foreach($made as $n)$bytes+=filesize(p_path($n));if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+$bytes>100000000){$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));err('Upload quota reached',429);}q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,$kind,$file,$thumb,$full,$w,$h,$bytes]);$db->commit();out(['token'=>$token]);
    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));throw $e;}
  }
  if($a==='p_create'){
    $key=p_key($in['client_key']??'');rl('postcreate:'.$uid,20,3600);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
    $existing=q('SELECT pk FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn();if($existing){$db->commit();out(['pk'=>$existing]);}
+   if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=50)err('Daily post limit reached',429);
    $caption=p_text($in['caption']??'',2200);$slides=$in['media']??[];$opts=$in['poll']??[];
    if(!is_array($slides)||count($slides)>10||!is_array($opts)||(count($opts)!==0&&(count($opts)<2||count($opts)>4)))err('Invalid media or poll');
    if(!$slides&&!$opts&&$caption==='')err('Write something or add media');
+   if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');
    $opts=array_map(fn($v)=>p_text($v,40),$opts);if(in_array('',$opts,true)||count(array_unique($opts))!==count($opts))err('Use distinct non-empty poll choices');
    $aud=p_enum($in['audience']??0,3);$cm=p_enum($in['comments_mode']??0,2);$place=p_text($in['place']??'',60);$vibe=p_text($in['vibe']??'',24);$publish=max(time(),(int)($in['publish_at']??0));if($publish>time()+2592000)err('Schedule within 30 days');
    $days=(int)($in['poll_days']??1);if(!in_array($days,[1,3,7],true))err('Invalid poll duration');
