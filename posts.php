@@ -192,7 +192,7 @@ function posts_action($a,$in,$post) {
   $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
  }
  if($post){rl('posts:'.$uid,180,60);p_cleanup();}
- if($a==='p_collections')out(['items'=>q('SELECT ck,name,created FROM mv_post_collections WHERE user_id=? ORDER BY created DESC,id DESC LIMIT 100',[$uid])->fetchAll()]);
+ if($a==='p_collections'){if(isset($_GET['pk'])){$r=p_available($_GET['pk'],$uid);out(['items'=>q('SELECT c.ck,c.name,c.created,EXISTS(SELECT 1 FROM mv_post_collection_items i WHERE i.collection_id=c.id AND i.post_id=?) member FROM mv_post_collections c WHERE c.user_id=? ORDER BY c.created DESC,c.id DESC LIMIT 100',[$r['id'],$uid])->fetchAll()]);}out(['items'=>q('SELECT ck,name,created FROM mv_post_collections WHERE user_id=? ORDER BY created DESC,id DESC LIMIT 100',[$uid])->fetchAll()]);}
  if(in_array($a,['p_col_create','p_col_rename','p_col_del'],true)){
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
    if($a==='p_col_create'){$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');$old=q('SELECT ck,name FROM mv_post_collections WHERE user_id=? AND name=?',[$uid,$name])->fetch();if($old){$db->commit();out($old);}if((int)q('SELECT COUNT(*) FROM mv_post_collections WHERE user_id=?',[$uid])->fetchColumn()>=100)err('Collection limit reached',409);$ck=p_pk();q('INSERT INTO mv_post_collections(ck,user_id,name,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$ck,$uid,$name]);$db->commit();out(['ck'=>$ck,'name'=>$name]);}
@@ -264,7 +264,7 @@ function posts_action($a,$in,$post) {
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
    foreach(array_unique($keys) as $k){if(!is_string($k)||!preg_match('/^[A-Za-z0-9]{11}$/D',$k))continue;$db->beginTransaction();$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);$db->commit();}out(['ok'=>1]);
  }
- if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report')rl('postreport:'.$uid,20,3600);
+ if($a==='p_story')rl('sp:'.$uid,20,3600);if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report')rl('postreport:'.$uid,20,3600);
  $db->beginTransaction();$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;
  switch($a){
  case 'p_react':
@@ -277,6 +277,8 @@ function posts_action($a,$in,$post) {
  case 'p_col_item':
    $c=p_collection($in['collection']??'',$uid);if(!empty($in['on'])){if(q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount())q('UPDATE mv_posts SET save_c=save_c+1 WHERE id=?',[$id]);q('INSERT IGNORE INTO mv_post_collection_items VALUES(?,?,?)',[$uid,$c['id'],$id]);}else q('DELETE FROM mv_post_collection_items WHERE user_id=? AND collection_id=? AND post_id=?',[$uid,$c['id'],$id]);$result=['saved'=>(bool)q('SELECT 1 FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->fetchColumn()];break;
  case 'p_hide':q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
+ case 'p_story':
+   $attempt=p_key($in['client_key']??'');if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,$attempt])->rowCount()){q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,\'txt\',NULL,?,0,NULL,\'\',UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,'[[post:'.$pk.']]']);q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);}break;
  case 'p_share':
    if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,p_key($in['client_key']??'')])->rowCount())q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);break;
  case 'p_poll_vote':
