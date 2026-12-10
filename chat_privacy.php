@@ -7,6 +7,8 @@ function chat_prefs_init(){
  q('CREATE TABLE IF NOT EXISTS mv_chat_grants(token_hash CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,expires INT UNSIGNED NOT NULL,KEY(user_id,expires)) ENGINE=InnoDB');
  q("INSERT IGNORE INTO settings VALUES('mv_prefs_1','1')");
 }
+function chat_archived($user,$peer){return (bool)q('SELECT 1 FROM mv_chat_prefs WHERE user_id=? AND peer_id=? AND archived=1',[$user,$peer])->fetchColumn();}
+function chat_push($to,$from){if(chat_archived($to,$from))return [];return push_to($to);}
 function chat_locked($user,$peer){return (bool)q('SELECT 1 FROM mv_chat_prefs WHERE user_id=? AND peer_id=? AND locked=1',[$user,$peer])->fetchColumn();}
 function chat_granted(){global $uid;static $v=null;if($v!==null)return $v;$t=(string)($_COOKIE['mv_chat_grant']??'');return $v=preg_match('/^[a-f0-9]{64}$/D',$t)&&q('SELECT 1 FROM mv_chat_grants WHERE token_hash=? AND user_id=? AND expires>UNIX_TIMESTAMP()',[hash('sha256',$t),$uid])->fetchColumn();}
 function chat_require($peer){global $uid;if(chat_locked($uid,$peer)&&!chat_granted())err('Chat is locked',403);}
@@ -26,7 +28,7 @@ function chat_privacy_action($a,$in,$post){global $uid;
  if($a==='chat_relock'){chat_revoke();out(['ok'=>1]);}
  if($a==='chat_pref'){rl('mvpref:'.$uid,20,60);$w=thread_peer((string)($in['tk']??''));if(!$w)err('Chat not found',404);$act=(string)($in['action']??'');chat_require($w);
   if(in_array($act,['lock','unlock'],true)){if(!chat_granted())err('Unlock required',403);q('INSERT INTO mv_chat_prefs(user_id,peer_id,locked) VALUES(?,?,?) ON DUPLICATE KEY UPDATE locked=VALUES(locked)',[$uid,$w,$act==='lock'?1:0]);out(['ok'=>1]);}
-  if(in_array($act,['archive','unarchive'],true)){q('INSERT INTO mv_chat_prefs(user_id,peer_id,archived) VALUES(?,?,?) ON DUPLICATE KEY UPDATE archived=VALUES(archived)',[$uid,$w,$act==='archive'?1:0]);out(['ok'=>1]);}
+  if(in_array($act,['archive','unarchive'],true)){q('INSERT INTO mv_chat_prefs(user_id,peer_id,archived) VALUES(?,?,?) ON DUPLICATE KEY UPDATE archived=VALUES(archived)',[$uid,$w,$act==='archive'?1:0]);out(['ok'=>1,'unread'=>unread(),'nu'=>nunread(),'mr'=>mreq_count()]);}
   if($act==='clear'){q('UPDATE messages SET hid_s=1 WHERE sender_id=? AND receiver_id=?',[$uid,$w]);q('UPDATE messages SET hid_r=1 WHERE receiver_id=? AND sender_id=?',[$uid,$w]);out(['ok'=>1]);}}
  err('Unknown action',404);
 }

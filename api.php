@@ -59,8 +59,8 @@ function notify($to,$type,$actor=0,$data=''){
  q('DELETE FROM notifs WHERE user_id=? AND type=? AND actor=? AND data=?',[$to,$type,$actor,$data]);
  q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$to,$type,$actor,$data]);}
 function milestone($u){$n=(int)q('SELECT COUNT(*) FROM follows WHERE followee_id=? AND status=1',[$u])->fetchColumn();if(in_array($n,[1,10,25,50,100,250,500,1000,5000,10000],true))notify($u,'milestone',0,(string)$n);}
-function nunread(){global $uid;return (int)q('SELECT COUNT(*) FROM notifs WHERE user_id=? AND read_at IS NULL',[$uid])->fetchColumn();}
-function mreq_count(){global $uid;return (int)q('SELECT COUNT(*) FROM chat_req WHERE target=? AND state=0',[$uid])->fetchColumn();}
+function nunread(){global $uid;return (int)q('SELECT COUNT(*) FROM notifs n WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))',[$uid])->fetchColumn();}
+function mreq_count(){global $uid;return (int)q('SELECT COUNT(*) FROM chat_req r WHERE r.target=? AND r.state=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=r.target AND cp.peer_id=r.sender AND cp.archived=1)',[$uid])->fetchColumn();}
 function msg_gate($w){ // ok | first | wait | declined | accept | blocked | blocked_me
  global $uid;
  if(is_blocked($uid,$w))return q('SELECT 1 FROM blocks WHERE blocker=? AND blocked=?',[$uid,$w])->fetch()?'blocked':'blocked_me';
@@ -117,7 +117,7 @@ function lz($ddl,$f){try{return $f();}catch(Throwable $e){q($ddl);return $f();}}
 const SUBS='CREATE TABLE IF NOT EXISTS push_subs(h CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,endpoint TEXT NOT NULL,KEY(user_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4';
 function finish($d){ignore_user_abort(true);$j=json_encode($d);header('Content-Length: '.strlen($j));header('Connection: close');echo $j;while(ob_get_level())ob_end_flush();flush();if(function_exists('fastcgi_finish_request'))fastcgi_finish_request();elseif(function_exists('litespeed_finish_request'))litespeed_finish_request();}
 function done($w,$d){ // reply fast, then wake the receiver's phone if the app is not open
- global $uid;if(!chat_locked($w,$uid)&&q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[$w])->fetch())out($d);
+ global $uid;if(chat_archived($w,$uid))out($d);if(!chat_locked($w,$uid)&&q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[$w])->fetch())out($d);
  finish($d);set_time_limit(20);try{push_to($w);}catch(Throwable $e){}exit;}
 function vapid(){ // VAPID keys: created once, kept in DB
  $g=fn()=>q("SELECT v FROM settings WHERE k='vapid'")->fetchColumn();
@@ -161,7 +161,7 @@ if(!$uid&&isset($_COOKIE['gs_rt'])){
  if($r){$_SESSION['uid']=$uid=(int)$r;}else setcookie('gs_rt','',['expires'=>1,'path'=>'/']);
 }
 function start($id){session_regenerate_id(true);$_SESSION['uid']=$id;remember($id);}
-function unread(){global $uid;return (int)q('SELECT COUNT(*) FROM messages WHERE receiver_id=? AND hid_r=0 AND read_at IS NULL AND sender_id NOT IN(SELECT sender FROM chat_req WHERE target=? AND state IN(0,2))',[$uid,$uid])->fetchColumn()+gunread();}
+function unread(){global $uid;return (int)q('SELECT COUNT(*) FROM messages m WHERE m.receiver_id=? AND m.hid_r=0 AND m.deleted=0 AND m.read_at IS NULL AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=? AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1)',[$uid,$uid])->fetchColumn()+gunread();}
 function seen($w){global $uid;return (int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND receiver_id=? AND read_at IS NOT NULL',[$uid,$w])->fetchColumn();}
 function seen_t($w){global $uid;return (int)q('SELECT COALESCE(UNIX_TIMESTAMP(MAX(read_at)),0) FROM messages WHERE sender_id=? AND receiver_id=? AND read_at IS NOT NULL',[$uid,$w])->fetchColumn();}
 function deliv($w){global $uid;return (int)lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND receiver_id=? AND (delivered_at IS NOT NULL OR read_at IS NOT NULL)',[$uid,$w])->fetchColumn());}
@@ -271,7 +271,7 @@ case 'reqs':
  $rq=q('SELECT x.id,x.username,x.name,x.avatar,(SELECT body FROM messages WHERE sender_id=r.sender AND receiver_id=? AND deleted=0 ORDER BY id DESC LIMIT 1) body,r.created t FROM chat_req r JOIN users x ON x.id=r.sender WHERE r.target=? AND r.state=0 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=r.target AND cp.peer_id=r.sender AND cp.locked=1) ORDER BY r.created DESC',[$uid,$uid,$uid])->fetchAll();foreach($rq as &$r1)$r1['tk']=thread_tk($uid,(int)$r1['id']);unset($r1);out($rq);
 case 'chat_accept':
  $a=(int)($in['id']??0);
- if(q('UPDATE chat_req SET state=1 WHERE sender=? AND target=? AND state=0',[$a,$uid])->rowCount()){q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);notify($a,'maccept',$uid);finish(['ok'=>1]);set_time_limit(20);try{push_to($a);}catch(Throwable $e){}exit;}
+ if(q('UPDATE chat_req SET state=1 WHERE sender=? AND target=? AND state=0',[$a,$uid])->rowCount()){q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);notify($a,'maccept',$uid);finish(['ok'=>1]);set_time_limit(20);try{chat_push($a,$uid);}catch(Throwable $e){}exit;}
  out(['ok'=>1]);
 case 'chat_decline':
  $a=(int)($in['id']??0);q('UPDATE chat_req SET state=2 WHERE sender=? AND target=? AND state=0',[$a,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="mreq"',[$uid,$a]);out(['ok'=>1]);
@@ -534,7 +534,7 @@ case 'gate':
 case 'inbox':
  $mode=(string)($_GET['mode']??'normal');if(!in_array($mode,['normal','archived','locked'],true))$mode='normal';if($mode==='locked'&&!chat_granted())err('Chat is locked',403);
  $filter=$mode==='locked'?'COALESCE(cp.locked,0)=1':($mode==='archived'?'COALESCE(cp.locked,0)=0 AND COALESCE(cp.archived,0)=1':'COALESCE(cp.locked,0)=0 AND COALESCE(cp.archived,0)=0');
- $rows=q('SELECT m.id mid,th.tk,u.id,u.username,u.name,u.avatar,IF(m.deleted,"",m.body) body,m.deleted d,m.sender_id,UNIX_TIMESTAMP(m.created_at) t,(SELECT COUNT(*) FROM messages x WHERE x.sender_id=u.id AND x.receiver_id=:a AND x.read_at IS NULL AND x.hid_r=0) unread,EXISTS(SELECT 1 FROM blocks WHERE blocker=:i AND blocked=u.id) blk,(m.read_at IS NOT NULL) rd,UNIX_TIMESTAMP(m.read_at) rts,u.act uact,TIMESTAMPDIFF(SECOND,u.last_seen,NOW()) ago,(SELECT act FROM users WHERE id=:l) myact FROM messages m JOIN users u ON u.id=IF(m.sender_id=:b,m.receiver_id,m.sender_id) LEFT JOIN mv_chat_prefs cp ON cp.user_id=:p AND cp.peer_id=u.id LEFT JOIN threads th ON th.a=LEAST(u.id,:j) AND th.b=GREATEST(u.id,:k) WHERE m.id IN(SELECT MAX(id) FROM messages WHERE (sender_id=:c AND hid_s=0) OR (receiver_id=:d AND hid_r=0) GROUP BY IF(sender_id=:e,receiver_id,sender_id)) AND '.$filter.' AND u.id NOT IN(SELECT sender FROM chat_req WHERE target=:f AND state IN(0,2)) ORDER BY m.id DESC LIMIT 100',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid,'e'=>$uid,'f'=>$uid,'i'=>$uid,'j'=>$uid,'k'=>$uid,'l'=>$uid,'p'=>$uid])->fetchAll();
+ $rows=q('SELECT m.id mid,th.tk,u.id,u.username,u.name,u.avatar,IF(m.deleted,"",m.body) body,m.deleted d,m.sender_id,UNIX_TIMESTAMP(m.created_at) t,CASE WHEN COALESCE(cp.archived,0)=1 THEN 0 ELSE (SELECT COUNT(*) FROM messages x WHERE x.sender_id=u.id AND x.receiver_id=:a AND x.read_at IS NULL AND x.hid_r=0 AND x.deleted=0) END unread,EXISTS(SELECT 1 FROM blocks WHERE blocker=:i AND blocked=u.id) blk,(m.read_at IS NOT NULL) rd,UNIX_TIMESTAMP(m.read_at) rts,u.act uact,TIMESTAMPDIFF(SECOND,u.last_seen,NOW()) ago,(SELECT act FROM users WHERE id=:l) myact FROM messages m JOIN users u ON u.id=IF(m.sender_id=:b,m.receiver_id,m.sender_id) LEFT JOIN mv_chat_prefs cp ON cp.user_id=:p AND cp.peer_id=u.id LEFT JOIN threads th ON th.a=LEAST(u.id,:j) AND th.b=GREATEST(u.id,:k) WHERE m.id IN(SELECT MAX(id) FROM messages WHERE (sender_id=:c AND hid_s=0) OR (receiver_id=:d AND hid_r=0) GROUP BY IF(sender_id=:e,receiver_id,sender_id)) AND '.$filter.' AND u.id NOT IN(SELECT sender FROM chat_req WHERE target=:f AND state IN(0,2)) ORDER BY m.id DESC LIMIT 100',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid,'e'=>$uid,'f'=>$uid,'i'=>$uid,'j'=>$uid,'k'=>$uid,'l'=>$uid,'p'=>$uid])->fetchAll();
  foreach($rows as &$r1){if(!$r1['tk'])$r1['tk']=thread_tk($uid,(int)$r1['id']);$ok=(int)$r1['uact']&&(int)$r1['myact']&&$r1['ago']!==null;$r1['online']=$ok&&(int)$r1['ago']<40;$r1['ago']=$ok?max(0,(int)$r1['ago']):null;unset($r1['uact'],$r1['myact']);}unset($r1);
  if($mode!=='normal')out($rows);
  $gr=q('SELECT g.id gid,g.gk tk,g.name,g.img avatar,(SELECT COUNT(*) FROM gmsgs x WHERE x.group_id=g.id AND x.id>m.last_read AND x.sender_id<>:a AND x.sys=0 AND x.deleted=0) unread,l.body,l.sender_id lsid,l.sys,l.deleted d,COALESCE(l.created,g.created) t,s.name sname FROM cgroups g JOIN gmembers m ON m.group_id=g.id AND m.user_id=:b LEFT JOIN gmsgs l ON l.id=(SELECT MAX(id) FROM gmsgs WHERE group_id=g.id) LEFT JOIN users s ON s.id=l.sender_id',['a'=>$uid,'b'=>$uid])->fetchAll();
@@ -567,7 +567,7 @@ case 'send':
  q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$b,rtv($w,$in['reply_to']??0)]);
  $id=(int)$db->lastInsertId(); // must be read right after the INSERT
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
- if(msg_gate($w)==='wait'){finish(['id'=>$id]);set_time_limit(20);try{push_to($w);}catch(Throwable $e){}exit;}
+ if(msg_gate($w)==='wait'){finish(['id'=>$id]);set_time_limit(20);try{chat_push($w,$uid);}catch(Throwable $e){}exit;}
  done($w,['id'=>$id]);
 case 'sync':
  $s=(int)($_GET['since']??0);$o=(int)($_GET['open']??0);$expired=(!empty($_GET['private'])||($o&&chat_locked($uid,$o)))&&!chat_granted();if($expired)$o=0;
@@ -600,10 +600,10 @@ case 'push_unsub':
 case 'push_test':out(['result'=>push_to($uid)]);
 case 'notif':
  try{q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]);}catch(Throwable $e){}
- $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
+ $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
  if($cl&&chat_locked($uid,(int)$cl['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'Incoming call','private'=>1,'h'=>'#/home']);
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
- $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages WHERE receiver_id=? AND read_at IS NULL) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
+ $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,m.body,(SELECT COUNT(*) FROM messages z WHERE z.receiver_id=? AND z.read_at IS NULL AND z.hid_r=0 AND z.deleted=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs ap WHERE ap.user_id=z.receiver_id AND ap.peer_id=z.sender_id AND ap.archived=1)) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
 
  if($r)$r['h']='#/dm/'.$r['username'];
  if($r&&strpos($r['body'],'[[gif:')===0)$r['body']='GIF';
@@ -611,7 +611,7 @@ case 'notif':
  if($r)$r['body']=preg_match('/^\[\[img:/',$r['body'])?'📷 Photo':(preg_match('/^\[\[fx:/',$r['body'])?'✨ Sent you a surprise':mb_substr($r['body'],0,120));
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
   if($gm)out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}
- {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL ORDER BY n.created DESC LIMIT 1',[$uid])->fetch();
+ {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1)) ORDER BY n.created DESC LIMIT 1',[$uid])->fetch();
   if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
    out(['n'=>1,'id'=>0,'h'=>'#/alerts','name'=>$n['name']?:'Mayuric','body'=>$tx]);}}
  if($r&&chat_locked($uid,(int)$r['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);if($r)$r['tag']='chat-'.$r['id'];out($r?:['n'=>0]);
@@ -628,7 +628,7 @@ case 'voice_upload':
  $n=bin2hex(random_bytes(16)).'.'.$formats[$mt];if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$n))err('Could not save recording',500);
  $body="[[voice:$n:$sec]]";try{q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(?,?,?)',[$uid,$w,$body]);$id=(int)$db->lastInsertId();}catch(Throwable $e){@unlink($dir.'/'.$n);throw $e;}
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
- finish(['id'=>$id,'body'=>$body]);set_time_limit(20);try{push_to($w);}catch(Throwable $e){}exit;
+ finish(['id'=>$id,'body'=>$body]);set_time_limit(20);try{chat_push($w,$uid);}catch(Throwable $e){}exit;
 case 'voice_get':
  $n=(string)($_GET['f']??'');if(!preg_match('/^[a-f0-9]{32}\\.(webm|m4a|ogg)$/D',$n))err('Not found',404);
  if(!chat_media_access('[[voice:'.$n.':%'))err('Not found',404);
@@ -676,9 +676,9 @@ case 'forward':
  foreach(array_slice(array_unique(array_map('intval',(array)($in['to']??[]))),0,5) as $w){
   if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch()||!may_send($w,$why))continue;
   q('INSERT INTO messages(sender_id,receiver_id,body,fwd) VALUES(?,?,?,1)',[$uid,$w,$m['body']]);
-  if(!q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[$w])->fetch())$go[]=$w;
+  if(!chat_archived($w,$uid)&&(chat_locked($w,$uid)||!q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[$w])->fetch()))$go[]=$w;
  }
- finish(['ok'=>1]);set_time_limit(25);foreach($go as $w){try{push_to($w);}catch(Throwable $e){}}exit;
+ finish(['ok'=>1]);set_time_limit(25);foreach($go as $w){try{chat_push($w,$uid);}catch(Throwable $e){}}exit;
 case 'ice':
  $s=[['urls'=>['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']]];
  $s[]=defined('TURN_URL')?['urls'=>TURN_URL,'username'=>TURN_USER,'credential'=>TURN_PASS]:['urls'=>['turn:openrelay.metered.ca:80','turn:openrelay.metered.ca:443','turns:openrelay.metered.ca:443?transport=tcp'],'username'=>'openrelayproject','credential'=>'openrelayproject'];
