@@ -203,7 +203,11 @@ test('offline poll and comment recovery, account reports and comment notificatio
    const items=(await (await req(owner,'p_cmt_list',{params:{pk:created.pk}})).json()).items;
    const id=items.find(x=>x.body===body).id;
    const me=(await (await req(ctx,'p_get',{params:{pk:created.pk}})).json());expect(me.vote).toBe(0);
-   const alerts=await (await req(owner,'notifs')).json();const n=alerts.find(n=>n.type==='pcomment'&&n.data===created.pk);
+   require('node:child_process').execFileSync('php',[require('node:path').join(__dirname,'fixture.php'),'seed-reactions',created.pk],{stdio:'pipe'});
+   const alerts=await (await req(owner,'notifs')).json();
+   const groups=alerts.filter(n=>n.type==='plike'&&n.data===created.pk);
+   expect(groups).toHaveLength(1);expect(Number(groups[0].mpOthers)).toBe(82);
+   const n=alerts.find(n=>n.type==='pcomment'&&n.data===created.pk);
    expect(n.comment_id).toBe(String(id));
    const ownerPage=await owner.newPage();await restrictExternal(owner);
    await ownerPage.goto('/#/p/'+created.pk+'/'+id);
