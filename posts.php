@@ -2,12 +2,29 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v13'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
     q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1'),('mv_posts_v11','1'),('mv_posts_v12','1')");
+    p_performance_indexes();
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1'),('mv_posts_v11','1'),('mv_posts_v12','1'),('mv_posts_v13','1')");
+}
+// Add indexes to existing installations as well as fresh ones.
+function p_performance_indexes(){
+ $indexes=[
+  'mv_posts'=>['active_timeline'=>'archived,deleted_at,publish_at,id','deleted_expiry'=>'deleted_at,id','owner_created'=>'user_id,created'],
+  'mv_post_stage'=>['gc_file'=>'file','gc_thumb'=>'thumb','gc_fullfile'=>'fullfile'],
+  'mv_post_media'=>['gc_file'=>'file','gc_thumb'=>'thumb','gc_fullfile'=>'fullfile'],
+  'mv_post_comments'=>['author_posts'=>'user_id,post_id'],
+  'mv_post_views'=>['viewer_posts'=>'user_id,post_id'],
+  'mv_post_votes'=>['voter_posts'=>'user_id,post_id']
+ ];
+ foreach($indexes as $table=>$defs)foreach($defs as $name=>$columns){
+  if(q('SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=? LIMIT 1',[$table,$name])->fetchColumn())continue;
+  try{q("ALTER TABLE $table ADD INDEX $name ($columns)");}
+  catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1061)throw $e;}
+ }
 }
 // HTTP-only guard; CLI dispatcher tests exercise this separately.
 function p_request_guard($method,$header,$site) {
@@ -20,7 +37,7 @@ function p_request_guard($method,$header,$site) {
 function p_account_guard($expected,$uid) {
     if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v12') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v13') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -383,12 +400,13 @@ function p_quote_create($in,$uid) {
 function p_cards($rows,$uid) {
     if(!$rows)return [];$hideForViewer=p_wellbeing($uid)['hide_counts'];$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$media=$poll=$react=$save=$votes=$music=$quote=$remix=$collabs=$collabState=[];
     foreach(q("SELECT post_id,pos,kind,w,h,alt FROM mv_post_media WHERE post_id IN ($ph) ORDER BY post_id,pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$media[$id][]=$m;}
-    foreach(q("SELECT post_id,pos,label,ends,votes FROM mv_post_options WHERE post_id IN ($ph) ORDER BY pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$poll[$id][]=$m;}
-    foreach(q("SELECT post_id,emoji FROM mv_post_reacts WHERE user_id=? AND post_id IN ($ph)",array_merge([$uid],$ids))->fetchAll() as $r)$react[$r['post_id']]=(int)$r['emoji'];
-    foreach(q("SELECT post_id FROM mv_post_saves WHERE user_id=? AND post_id IN ($ph)",array_merge([$uid],$ids))->fetchAll() as $r)$save[$r['post_id']]=true;
-    foreach(q("SELECT post_id,pos FROM mv_post_votes WHERE user_id=? AND post_id IN ($ph)",array_merge([$uid],$ids))->fetchAll() as $r)$votes[$r['post_id']]=(int)$r['pos'];
-    $library=p_music_library();foreach(q("SELECT post_id,track,start_sec FROM mv_post_music WHERE post_id IN ($ph)",$ids)->fetchAll() as $m){if(isset($library[$m['track']]))$music[$m['post_id']]=$library[$m['track']]+['start'=>(int)$m['start_sec']];}
-    foreach(q('SELECT post_id,enabled FROM mv_post_remix_prefs WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $m)$remix[$m['post_id']]=(bool)$m['enabled'];
+    foreach(q("SELECT post_id,pos,label,ends,votes FROM mv_post_options WHERE post_id IN ($ph) ORDER BY post_id,pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$poll[$id][]=$m;}
+    // All one-to-one viewer metadata in a single bounded query, without joining
+    // one-to-many media/poll rows. Keep authenticated viewer predicates.
+    foreach(q("SELECT p.id post_id,r.emoji,s.post_id saved,v.pos vote,m.enabled remix,mu.track,mu.start_sec FROM mv_posts p LEFT JOIN mv_post_reacts r ON r.post_id=p.id AND r.user_id=? LEFT JOIN mv_post_saves s ON s.post_id=p.id AND s.user_id=? LEFT JOIN mv_post_votes v ON v.post_id=p.id AND v.user_id=? LEFT JOIN mv_post_remix_prefs m ON m.post_id=p.id LEFT JOIN mv_post_music mu ON mu.post_id=p.id WHERE p.id IN ($ph)",array_merge([$uid,$uid,$uid],$ids))->fetchAll() as $r){
+      $id=$r['post_id'];if($r['emoji']!==null)$react[$id]=(int)$r['emoji'];if($r['saved']!==null)$save[$id]=true;if($r['vote']!==null)$votes[$id]=(int)$r['vote'];$remix[$id]=(bool)$r['remix'];
+      if($r['track']!==null){$library=$library??p_music_library();if(isset($library[$r['track']]))$music[$id]=$library[$r['track']]+['start'=>(int)$r['start_sec']];}
+    }
     foreach(q('SELECT z.post_id,p.pk,a.username FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.source_id JOIN mv_posts quoted ON quoted.id=z.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_remix_prefs m ON m.post_id=p.id AND m.enabled=1 WHERE z.post_id IN ('.$ph.') AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=p.user_id AND b.blocked=quoted.user_id) OR (b.blocker=quoted.user_id AND b.blocked=p.user_id)) AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid),$ids)->fetchAll() as $m){$quote[$m['post_id']]=['pk'=>$m['pk'],'username'=>$m['username']];}
     foreach(q('SELECT c.post_id,cu.username FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id IN ('.$ph.') AND '.p_collab_active().' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=cu.id) OR (b.blocker=cu.id AND b.blocked=?)) ORDER BY c.created',array_merge($ids,[$uid,$uid]))->fetchAll() as $m)$collabs[$m['post_id']][]=$m['username'];
     foreach(q('SELECT c.post_id,c.status FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id IN ('.$ph.') AND c.user_id=? AND '.p_collab_eligible(),array_merge($ids,[$uid]))->fetchAll() as $m)$collabState[$m['post_id']]=(int)$m['status'];
