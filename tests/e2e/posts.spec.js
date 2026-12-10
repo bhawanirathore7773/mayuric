@@ -96,11 +96,20 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
  const caption='E2E recovery '+attempt();await dialog.getByLabel('Caption',{exact:true}).fill(caption);
  await dialog.locator('input[type=file]').first().setInputFiles({name:'photo.png',mimeType:'image/png',buffer:bytes});
  await expect(dialog.locator('.mp-slide-edit')).toHaveCount(1);
- let receipt=null,attemptKey=null;
- await page.route('**/api.php?a=p_create',async route=>{
-  attemptKey=route.request().postDataJSON().client_key;
-  const response=await route.fetch();expect(response.status()).toBe(200);receipt=await response.json();
-  await route.abort('failed');
+ // Intercept at the actual application fetch acknowledgement boundary rather
+ // than Playwright route.fetch/abort, which behaved differently in WebKit.
+ // The original fetch still makes the real authenticated HTTP request.
+ await page.evaluate(()=>{
+  const native=window.fetch.bind(window);
+  window.__e2ePublishAck=null;
+  window.fetch=async(input,options)=>{
+   const url=new URL(typeof input==='string'?input:input.url,location.href);
+   if(url.origin!==location.origin||url.pathname!=='/api.php'||url.searchParams.get('a')!=='p_create'||options?.method!=='POST')return native(input,options);
+   const response=await native(input,options),body=await response.clone().json();
+   window.__e2ePublishAck={status:response.status,receipt:body,attemptKey:JSON.parse(options.body).client_key};
+   if(response.ok)throw new TypeError('E2E simulated lost publishing acknowledgement');
+   return response;
+  };
  });
  await dialog.getByRole('button',{name:'Post',exact:true}).click();
  const pending=page.locator('.mp-publish-card');
@@ -108,12 +117,15 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
   console.log('E2E_COMPOSER_STATE '+JSON.stringify(await page.evaluate(()=>({open:!!document.querySelector('dialog[open]'),footer:document.querySelector('.mp-composer-footer')?.innerText,button:document.querySelector('.mp-composer-footer button')?.disabled,home:!!document.querySelector('.mp-home'),online:navigator.onLine,toast:document.querySelector('#toast')?.innerText}))));
   throw e;
  }
- try{await expect.poll(()=>receipt?.pk).toMatch(/^[A-Za-z0-9]{11}$/)}catch(e){
-  console.log('E2E_PUBLISH_STATE '+JSON.stringify(await page.evaluate(()=>({pending:document.querySelector('.mp-publish-state')?.innerText,locks:typeof navigator.locks?.request,online:navigator.onLine}))));
+ try{await expect.poll(()=>page.evaluate(()=>window.__e2ePublishAck?.receipt?.pk||'')).toMatch(/^[A-Za-z0-9]{11}$/)}catch(e){
+  console.log('E2E_PUBLISH_STATE '+JSON.stringify(await page.evaluate(()=>({pending:document.querySelector('.mp-publish-state')?.innerText,locks:typeof navigator.locks?.request,online:navigator.onLine,httpStatus:window.__e2ePublishAck?.status}))));
   throw e;
  }
+ const {receipt,attemptKey,status:ackStatus}=await page.evaluate(()=>window.__e2ePublishAck);
+ expect(ackStatus).toBe(200);
+ const committed=await (await req(ctx,'p_publish_status',{params:{client_key:attemptKey}})).json();
+ expect(committed.committed).toBe(true);expect(committed.pk).toBe(receipt.pk);
  await expect(pending.getByRole('button',{name:'Retry',exact:true})).toBeVisible();
- await page.unroute('**/api.php?a=p_create');
  await page.reload();await expect(pending).toBeVisible();
  await expect(pending).toContainText('Unfinished post');
  await expect(pending.locator('img.mp-publish-preview')).toBeVisible();
