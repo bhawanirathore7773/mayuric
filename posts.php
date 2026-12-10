@@ -95,7 +95,7 @@ function p_dir() {
 }
 function p_path($f) { if(!preg_match('/^[a-f0-9]{32}\.(jpg|webp|mp4)$/D',$f))throw new RuntimeException('Invalid stored filename');return p_dir().'/'.$f; }
 function p_size($v) { $v=trim((string)$v);if($v==='-1')return PHP_INT_MAX;$n=(float)$v;return (int)($n*(['g'=>1073741824,'m'=>1048576,'k'=>1024][strtolower(substr($v,-1))]??1)); }
-function p_limit() { return max(0,min(24000000,p_size(ini_get('upload_max_filesize')),p_size(ini_get('post_max_size'))-1500000)); }
+function p_limit() { $post=p_size(ini_get('post_max_size'));if($post===0)$post=PHP_INT_MAX;return max(0,min(24000000,p_size(ini_get('upload_max_filesize')),$post-1500000)); }
 function p_upload_file($f,$limit) {
     if(!is_array($f)||($f['error']??1)!==UPLOAD_ERR_OK||!is_uploaded_file($f['tmp_name'])||filesize($f['tmp_name'])<1||filesize($f['tmp_name'])>$limit)err('File is empty or exceeds the upload limit',413);
     return (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
@@ -322,7 +322,7 @@ function p_pending_bytes($uid,$except=''){
 }
 function p_upload_actions($a,$in,$uid){
  global $db;
- if($a==='p_chunk_status'){$r=p_upload_row(p_key($_GET['token']??''),$uid);out(['received'=>(int)$r['received'],'total'=>(int)$r['total'],'completed'=>(bool)$r['completed']]);}
+ if($a==='p_chunk_status'){rl('postchunkstatus:'.$uid,120,60);$r=p_upload_row(p_key($_GET['token']??''),$uid);out(['received'=>(int)$r['received'],'total'=>(int)$r['total'],'completed'=>(bool)$r['completed']]);}
  $multipart=in_array($a,['p_chunk_put','p_chunk_finish'],true);$input=$multipart?$_POST:$in;
  $token=p_key($input['token']??'');
  if($a==='p_chunk_start'){
@@ -374,17 +374,17 @@ function p_upload_actions($a,$in,$uid){
 function p_draft_actions($a,$in,$uid){
  global $db;
  if($a==='p_draft_get'){
-   $r=q('SELECT client_key,revision,payload,updated FROM mv_post_drafts WHERE user_id=? AND updated>UNIX_TIMESTAMP()-86400',[$uid])->fetch();if(!$r)out(['draft'=>null]);
+   rl('postdraftread:'.$uid,60,60);$r=q('SELECT client_key,revision,payload,updated FROM mv_post_drafts WHERE user_id=? AND updated>UNIX_TIMESTAMP()-86400',[$uid])->fetch();if(!$r)out(['draft'=>null]);
    $data=json_decode($r['payload'],true,512,JSON_THROW_ON_ERROR);$tokens=array_column($data['media'],'token');$available=[];
    if($tokens){$ph=implode(',',array_fill(0,count($tokens),'?'));foreach(q('SELECT token,kind,created FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400 AND token IN ('.$ph.')',array_merge([$uid],$tokens))->fetchAll() as $m)$available[$m['token']]=$m;}
    foreach($data['media'] as &$m){$m['available']=isset($available[$m['token']]);$m['created']=$available[$m['token']]['created']??0;$m['kind']=$available[$m['token']]['kind']??null;}unset($m);
    out(['draft'=>['client_key'=>$r['client_key'],'revision'=>$r['revision'],'updated'=>(int)$r['updated'],'data'=>$data]]);
  }
  if($a==='p_draft_media'){
-   $token=p_key($_GET['token']??'');$v=$_GET['v']??'feed';if(!in_array($v,['feed','full'],true))err('Draft media unavailable',404);
+   rl('postdraftmedia:'.$uid,60,60);$token=p_key($_GET['token']??'');$v=$_GET['v']??'feed';if(!in_array($v,['feed','full'],true))err('Draft media unavailable',404);
    $m=q('SELECT file,fullfile FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetch();if(!$m)err('Draft media unavailable',404);
    $name=$m[$v==='full'?'fullfile':'file'];$path=p_path($name);if(!is_file($path))err('Draft media unavailable',404);
-   header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][pathinfo($name,PATHINFO_EXTENSION)]));header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');header('Content-Length: '.filesize($path));readfile($path);exit;
+   header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][pathinfo($name,PATHINFO_EXTENSION)]));header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');header('Content-Disposition: inline; filename="'.$name.'"');header('Content-Length: '.filesize($path));readfile($path);exit;
  }
  rl('postdraft:'.$uid,60,3600);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
  $old=q('SELECT client_key,revision,updated FROM mv_post_drafts WHERE user_id=? FOR UPDATE',[$uid])->fetch();
