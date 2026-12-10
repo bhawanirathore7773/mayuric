@@ -50,4 +50,6 @@ jobs:
           MV_TEST_DSN: mysql:host=127.0.0.1;port=3306;dbname=mayuric_ci;charset=utf8mb4
           MV_TEST_DB_USER: root
           MV_TEST_DB_PASS: ci_disposable_only
-        run: php tests/posts-db-smoke.php
+        run: |
+          php tests/posts-db-smoke.php
+          php tests/posts-performance.php
