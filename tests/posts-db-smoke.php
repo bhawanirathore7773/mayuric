@@ -240,7 +240,7 @@ try{
  check(collect_action(start_action(2,'p_media',null,$query),200,true)==='ci-fixture-bytes','media privacy change denies foreign bytes and retains owner access');
  action(2,'p_edit',['pk'=>$mediaPost,'hide_likes'=>true,'sensitive'=>true,'comments_mode'=>2,'place'=>'Jaipur','vibe'=>'quiet']);
  action(2,'p_edit',['pk'=>$mediaPost,'caption'=>'Caption-only edit']);
- $preserved=q('SELECT audience,hide_likes,sensitive,comments_mode,place,vibe FROM mv_posts WHERE pk=?',[$mediaPost])->fetch();
+ $preserved=q('SELECT audience,hide_likes,`sensitive`,comments_mode,place,vibe FROM mv_posts WHERE pk=?',[$mediaPost])->fetch();
  check((int)$preserved['audience']===3&&(int)$preserved['hide_likes']===1&&(int)$preserved['sensitive']===1&&(int)$preserved['comments_mode']===2&&$preserved['place']==='Jaipur'&&$preserved['vibe']==='quiet','partial edit preserves audience and all omitted privacy settings');
  action(3,'p_get',null,['pk'=>$mediaPost],404);action(3,'p_media',null,$query,404);
  action(2,'p_del',['pk'=>$mediaPost]);action(2,'p_purge',['pk'=>$mediaPost]);check(!is_file($mediaDir.'/'.$file)&&!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$file])->fetchColumn(),'purge drains durable file queue');
