@@ -295,7 +295,26 @@ case 'blocked':
  out(q('SELECT x.id,x.username,x.name,x.avatar FROM blocks b JOIN users x ON x.id=b.blocked WHERE b.blocker=? ORDER BY x.username',[$uid])->fetchAll());
 case 'notifs':
  if(!q('SELECT 1 FROM notifs WHERE user_id=? AND type="welcome"',[$uid])->fetch())q('INSERT INTO notifs(user_id,type,created) SELECT id,"welcome",UNIX_TIMESTAMP(created_at) FROM users WHERE id=?',[$uid]);
- out(q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg FROM notifs n LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=?'.legacy_notif_where($uid).p_notif_where($uid).' ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid])->fetchAll());
+ $rows=q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg FROM notifs n LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=?'.legacy_notif_where($uid).p_notif_where($uid).' ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid])->fetchAll();
+ // Aggregate the distinct, currently authorized actors beyond the loaded list.
+ if(p_enabled()){
+   $keys=[];foreach($rows as $n)if($n['type']==='plike'&&preg_match('/^[A-Za-z0-9]{11}$/D',$n['data']))$keys[$n['data']]=true;
+   if($keys){
+     $keys=array_keys($keys);$ph=implode(',',array_fill(0,count($keys),'?'));$counts=[];
+     foreach(q('SELECT n.data,(n.read_at IS NOT NULL) seen,COUNT(DISTINCT n.actor) actors FROM notifs n WHERE n.user_id=? AND n.type="plike" AND n.data IN ('.$ph.')'.legacy_notif_where($uid).p_notif_where($uid).' GROUP BY n.data,(n.read_at IS NOT NULL)',array_merge([$uid],$keys))->fetchAll() as $group)$counts[$group['data'].':'.(int)$group['seen']]=(int)$group['actors'];
+     foreach($rows as &$n)if($n['type']==='plike')$n['mpOthers']=max(0,($counts[$n['data'].':'.(int)($n['r']!==null)]??1)-1);unset($n);
+   }
+   // Existing notification identity is actor/post/type; resolve the newest
+   // still-visible matching comment, never a hidden/deleted/private target.
+   $commentRows=[];foreach($rows as $n)if(in_array($n['type'],['pcomment','preply','pcmention'],true))$commentRows[]=$n['id'];
+   if($commentRows){
+     $ph=implode(',',array_fill(0,count($commentRows),'?'));$links=[];
+     $sql='SELECT n.id,MAX(c.id) comment_id FROM notifs n JOIN mv_posts p ON p.pk=n.data JOIN users a ON a.id=p.user_id JOIN mv_post_comments c ON c.post_id=p.id AND c.user_id=n.actor WHERE n.user_id=? AND n.id IN ('.$ph.') AND '.p_vis($uid).' AND '.p_comment_visible('c',$uid).' AND ((n.type="pcomment" AND c.parent_id IS NULL) OR (n.type="preply" AND c.parent_id IS NOT NULL) OR (n.type="pcmention" AND EXISTS(SELECT 1 FROM mv_post_comment_mentions cm WHERE cm.comment_id=c.id AND cm.user_id=?))) GROUP BY n.id';
+     foreach(q($sql,array_merge([$uid],$commentRows,[$uid]))->fetchAll() as $link)$links[$link['id']]=(string)$link['comment_id'];
+     foreach($rows as &$n)if(isset($links[$n['id']]))$n['comment_id']=$links[$n['id']];unset($n);
+   }
+ }
+ out($rows);
 case 'notif_read':
  if(!empty($in['id']))q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND id=? AND read_at IS NULL',[$uid,(int)$in['id']]);
  else q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND read_at IS NULL',[$uid]);
