@@ -1,0 +1,137 @@
+const {test,expect}=require('@playwright/test');
+const crypto=require('node:crypto');
+const base='http://127.0.0.1:8765',password='Disposable!123';
+const key=()=>crypto.randomBytes(16).toString('hex');
+async function call(ctx,a,{data,params={},status=200,multipart,headers={}}={}){
+ const url='/api.php?'+new URLSearchParams({a,...params}),opts={headers:{'X-Req':'1',...headers}};
+ const r=data!==undefined||multipart?await ctx.request.post(url,{...opts,...(multipart?{multipart}:{data})}):await ctx.request.get(url,opts);
+ expect(r.status(),a+(r.status()!==status?': '+await r.text():'' )).toBe(status);return r;
+}
+const json=async(c,a,o)=> (await call(c,a,o)).json();
+async function fresh(browser){
+ const c=await browser.newContext({baseURL:base}),username='reg_'+key().slice(0,12);
+ await call(c,'signup',{data:{username,name:username,password}});
+ const me=(await json(c,'me')).me;return {c,id:Number(me.id),username};
+}
+async function image(page){return Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').fillRect(0,0,64,64);return c.toDataURL('image/png').split(',')[1]}),'base64')}
+test('legacy HTTP: profiles, search, requests, direct chat, Stories, notifications and Posts privacy',async({browser,page})=>{
+ const a=await fresh(browser),b=await fresh(browser),x=await fresh(browser);
+ try{
+  await page.goto('about:blank');const bytes=await image(page),photo={name:'fixture.png',mimeType:'image/png',buffer:bytes};
+  await call(a.c,'profile_save',{data:{name:'Regression profile',bio:'Synthetic bio'}});
+  expect((await json(b.c,'profile',{params:{u:a.username}})).bio).toBe('Synthetic bio');
+  expect((await json(b.c,'search',{params:{q:a.username}})).some(u=>Number(u.id)===a.id)).toBe(true);
+  await call(a.c,'set_priv',{data:{priv:true}});
+  expect(Number((await json(b.c,'profile',{params:{u:a.username}})).can_view)).toBe(0);
+  await call(b.c,'conn',{params:{u:a.username,t:'followers'},status:403});
+  expect((await json(b.c,'follow',{data:{id:a.id,on:true}})).rel).toBe(1);
+  expect((await json(a.c,'notifs')).some(n=>n.type==='freq'&&Number(n.actor)===b.id)).toBe(true);
+  await call(a.c,'freq_ok',{data:{id:b.id}});
+  expect(Number((await json(b.c,'profile',{params:{u:a.username}})).can_view)).toBe(1);
+  const {tk}=await json(b.c,'thread',{params:{u:a.username}});
+  await call(x.c,'messages',{params:{t:tk},status:404});
+  const msg=await json(b.c,'send',{data:{to:a.id,body:'Regression chat text'}});
+  const messages=await json(a.c,'messages',{params:{t:tk}});
+  expect(messages.msgs.some(m=>Number(m.id)===msg.id&&m.body==='Regression chat text')).toBe(true);
+  await call(a.c,'react',{data:{id:msg.id,emoji:'👍'}});
+  expect((await json(b.c,'messages',{params:{t:tk}})).msgs.find(m=>Number(m.id)===msg.id).rx.some(r=>r.e==='👍')).toBe(true);
+  const uploaded=await json(b.c,'upload',{multipart:{to:String(a.id),photo}});
+  const file=/^\[\[img:([^:]+):/.exec(uploaded.body)[1];
+  const media=await call(a.c,'img',{params:{f:file}});
+  expect(media.headers()['cache-control']).toContain('no-store');expect((await media.body()).length).toBeGreaterThan(0);
+  await call(x.c,'img',{params:{f:file},status:404});
+  expect((await a.c.request.get('/uploads/chat/'+file)).status()).toBe(404);
+  await call(a.c,'chat_pref',{data:{tk,action:'archive'}});
+  expect((await json(a.c,'inbox',{params:{mode:'normal'}})).some(r=>r.tk===tk)).toBe(false);
+  expect((await json(a.c,'inbox',{params:{mode:'archived'}})).some(r=>r.tk===tk)).toBe(true);
+  await call(a.c,'chat_pref',{data:{tk,action:'unarchive'}});
+  await call(b.c,'unsend',{data:{id:uploaded.id}});
+  await call(a.c,'img',{params:{f:file},status:404});
+  const story=await json(a.c,'s_post',{multipart:{kind:'img',file:photo,text:'Fixture Story',ment:JSON.stringify([x.username])}});
+  const storyData=(await json(b.c,'s_user',{params:{u:a.username}})).stories.find(s=>s.id===story.id);
+  expect(storyData).toBeTruthy();
+  const storyFile=storyData.file;
+  const oldUrl=await b.c.request.get('/uploads/stories/'+storyFile);
+  expect(oldUrl.status()).toBe(200);expect(oldUrl.headers()['cache-control']).toContain('no-store');
+  await call(x.c,'s_media',{params:{f:storyFile}}); // explicit mention
+  expect((await json(x.c,'notifs')).some(n=>n.type==='smention'&&Number(n.data)===story.id)).toBe(true);
+  await call(b.c,'s_view',{data:{id:story.id}});
+  expect((await json(b.c,'s_like',{data:{id:story.id,on:true}})).liked).toBe(1);
+  expect((await json(b.c,'s_like',{data:{id:story.id,on:true}})).liked).toBe(1);
+  expect((await json(a.c,'s_viewers',{params:{id:story.id}})).some(v=>Number(v.id)===b.id&&Number(v.liked)===1)).toBe(true);
+  await call(x.c,'s_viewers',{params:{id:story.id},status:404});
+  const created=await json(a.c,'p_create',{data:{caption:'Follower-only shared fixture',client_key:key(),media:[],poll:[],audience:1,comments_mode:0}});
+  await call(a.c,'send',{data:{to:b.id,body:'[[post:'+created.pk+']]'}});
+  await call(b.c,'p_get',{params:{pk:created.pk}});
+  await call(x.c,'p_get',{params:{pk:created.pk},status:404});
+  await call(b.c,'follow',{data:{id:a.id,on:false}});
+  await call(b.c,'s_media',{params:{f:storyFile},status:404});
+  await call(b.c,'p_get',{params:{pk:created.pk},status:404});
+  await call(a.c,'s_del',{data:{id:story.id}});
+  await call(x.c,'s_media',{params:{f:storyFile},status:404});
+  expect((await json(x.c,'notifs')).some(n=>n.type==='smention'&&Number(n.data)===story.id)).toBe(false);
+  await call(a.c,'block',{data:{id:b.id}});
+  await call(b.c,'profile',{params:{u:a.username},status:404});
+  expect((await json(b.c,'search',{params:{q:a.username}})).length).toBe(0);
+  await call(b.c,'send',{data:{to:a.id,body:'Blocked send'},status:403});
+ }finally{await Promise.all([a.c.close(),b.c.close(),x.c.close()])}
+});
+test('legacy HTTP: group membership, photo access and direct/group call signaling revocation',async({browser,page})=>{
+ const a=await fresh(browser),b=await fresh(browser),x=await fresh(browser);
+ try{
+  await call(b.c,'follow',{data:{id:a.id,on:true}});
+  const g=await json(a.c,'g_create',{multipart:{name:'Regression group',members:JSON.stringify([b.id])}});
+  expect(g.invited).toBe(1);
+  const invite=(await json(b.c,'notifs')).find(n=>n.type==='ginv'&&Number(n.actor)===a.id);expect(invite).toBeTruthy();
+  await call(x.c,'g_open',{params:{gk:g.gk},status:404});
+  expect((await json(b.c,'g_accept',{data:{id:Number(invite.data)}})).gk).toBe(g.gk);
+  expect((await json(b.c,'g_open',{params:{gk:g.gk}})).members.length).toBe(2);
+  await call(b.c,'g_role',{data:{gk:g.gk,id:b.id,admin:true},status:403});
+  const m=await json(b.c,'g_send',{data:{gk:g.gk,body:'Group regression text'}});
+  expect((await json(a.c,'g_open',{params:{gk:g.gk}})).msgs.some(r=>Number(r.id)===m.id)).toBe(true);
+  await page.goto('about:blank');const photo={name:'fixture.png',mimeType:'image/png',buffer:await image(page)};
+  const up=await json(a.c,'g_upload',{multipart:{gk:g.gk,photo}});
+  const file=/^\[\[img:([^:]+):/.exec(up.body)[1];
+  await call(b.c,'img',{params:{f:file}});await call(x.c,'img',{params:{f:file},status:404});
+  const gc=await json(a.c,'gc_start',{data:{gk:g.gk,video:false}});
+  expect((await json(b.c,'gc_start',{data:{gk:g.gk,video:false}})).id).toBe(gc.id);
+  await call(b.c,'gc_sig',{data:{id:gc.id,to:a.id,kind:'offer',data:'synthetic group SDP'}});
+  expect((await json(a.c,'gc_poll',{params:{id:gc.id}})).sigs.some(s=>s.data==='synthetic group SDP')).toBe(true);
+  expect((await json(x.c,'gc_poll',{params:{id:gc.id}})).ended).toBe(1);
+  await call(a.c,'g_kick',{data:{gk:g.gk,id:b.id}});
+  expect((await json(b.c,'gc_poll',{params:{id:gc.id}})).ended).toBe(1);
+  await call(b.c,'gc_sig',{data:{id:gc.id,to:a.id,kind:'ice',data:'revoked'},status:400});
+  expect((await json(a.c,'gc_poll',{params:{id:gc.id}})).peers.some(p=>Number(p.id)===b.id)).toBe(false);
+  await call(b.c,'g_open',{params:{gk:g.gk},status:404});await call(b.c,'img',{params:{f:file},status:404});
+  await call(a.c,'gc_leave',{data:{id:gc.id}});
+  const direct=await json(a.c,'call_start',{data:{to:b.id,offer:'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111'}});
+  expect((await json(x.c,'call_poll',{params:{id:direct.id}})).state).toBe('ended');
+  await call(b.c,'call_answer',{data:{id:direct.id,answer:'synthetic answer'}});
+  await call(b.c,'call_ice',{data:{id:direct.id,cand:'synthetic candidate'}});
+  expect((await json(a.c,'call_poll',{params:{id:direct.id}})).answer).toBe('synthetic answer');
+  await call(b.c,'call_hold',{data:{id:direct.id,hold:1}});
+  expect((await json(a.c,'call_poll',{params:{id:direct.id}})).hold).toBe(1);
+  await call(a.c,'block',{data:{id:b.id}});
+  const revoked=await json(b.c,'call_poll',{params:{id:direct.id}});
+  expect(revoked.state).toBe('ended');expect(revoked.cand).toEqual([]);expect(revoked.answer??null).toBeNull();
+  await call(b.c,'call_start',{data:{to:a.id,offer:'blocked'},status:403});
+ }finally{await Promise.all([a.c.close(),b.c.close(),x.c.close()])}
+});
+test('browser navigation: legacy chat and profile routes coexist with Posts and push-only PWA',async({page})=>{
+ const ctx=page.context();await ctx.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
+ await page.goto('/#/home');
+ await page.locator('[name=username]').fill('e2e_owner');await page.locator('[name=password]').fill(password);
+ await page.getByRole('button',{name:'Log in',exact:true}).click();await expect(page.locator('.mp-home')).toBeVisible();
+ const manifest=await (await ctx.request.get('/manifest.json')).json();expect(manifest.display).toBe('standalone');expect(manifest.start_url).toBe('./#/home');
+ const sw=await page.evaluate(async()=>{const r=await navigator.serviceWorker.ready;return {scope:r.scope,script:r.active.scriptURL}});
+ expect(sw.scope).toBe(base+'/');expect(sw.script).toContain('/sw.js');
+ const {tk}=await json(ctx,'thread',{params:{u:'e2e_follower'}});
+ await page.goto('/#/chat/'+tk);await expect(page.locator('#pane .ch')).toBeVisible();
+ const input=page.getByRole('textbox',{name:'Message',exact:true});await expect(input).toBeVisible();
+ await page.goto('/#/me');await expect(page.getByRole('link',{name:'Edit profile'})).toBeVisible();
+ await page.goto('/#/search');await expect(page.locator('#sr')).toBeVisible();
+ await page.goto('/#/alerts');await expect(page.locator('#nav a[href="#/alerts"]')).toHaveAttribute('aria-current','page');
+ await page.goto('/#/home');await expect(page.locator('.mp-home')).toBeVisible();await expect(page.locator('.tray')).toBeVisible();
+ expect(await page.evaluate(async()=>await caches.keys())).toEqual([]);
+ const me=await ctx.request.get('/api.php?a=me');expect(me.headers()['cache-control']).toContain('no-store');
+});
