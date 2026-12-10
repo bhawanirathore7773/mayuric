@@ -306,7 +306,9 @@ case 's_post':
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
  $dir=__DIR__.'/uploads/stories';
  if(!is_dir($dir)){@mkdir($dir,0755,true);file_put_contents($dir.'/.htaccess',"Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n");}
- $file=null;$f=$_FILES['file']??null;
+ $file=null;$an=null;$stored=false;$f=$_FILES['file']??null;
+ // Remove files left by failed validation or failed story INSERT, not committed stories.
+ register_shutdown_function(function()use(&$file,&$an,&$stored){if(!$stored){if($file)mv_story_unlink($file);if($an)mv_story_unlink($an);}});
  if($kind==='img'){
   $im=mv_decode_image($f,10000000);
   $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1920/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
@@ -325,7 +327,7 @@ case 's_post':
   $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!move_uploaded_file($a['tmp_name'],$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
  q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,$kind,$file,$text,$bg,$music,$mt]);
- $sid=(int)$db->lastInsertId();$go=[];
+ $sid=(int)$db->lastInsertId();$stored=true;$go=[];
  if(isset($_POST['layout'])){try{$lay=story_layout_clean(json_decode((string)$_POST['layout'],true));lz(STORY_LAYOUT,fn()=>q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,json_encode($lay)]));}catch(Throwable $e){}}
  foreach(array_slice(array_unique(array_map(fn($x)=>strtolower((string)$x),(array)json_decode((string)($_POST['ment']??'[]'),true))),0,5) as $un){
   $m=q('SELECT id FROM users WHERE username=?',[$un])->fetch();
@@ -361,7 +363,7 @@ case 's_user':
  $u=q('SELECT id,username,name,avatar FROM users WHERE username=?',[strtolower($_GET['u']??'')])->fetch();
  if(!$u||is_blocked($uid,(int)$u['id']))err('User not found',404);
  $tid=(int)$u['id'];
- $rows=q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.music,s.mt,s.created,s.exp,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.user_id=? AND s.exp>UNIX_TIMESTAMP() AND (s.user_id=? OR EXISTS(SELECT 1 FROM follows WHERE follower_id=? AND followee_id=s.user_id AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=?)) ORDER BY s.created',[$uid,$uid,$tid,$uid,$uid,$uid])->fetchAll();
+ $rows=q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.music,s.mt,s.created,s.exp,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' ORDER BY s.created',[$uid,$uid,$tid])->fetchAll();
  foreach($rows as &$r){
   $r['id']=(int)$r['id'];$r['seen']=(int)$r['seen'];$r['liked']=(int)$r['liked'];
   try{$lay=lz(STORY_LAYOUT,fn()=>q('SELECT layout FROM story_layout WHERE story_id=?',[$r['id']])->fetchColumn());if($lay)$r['layout']=story_layout_clean(json_decode($lay,true));}catch(Throwable $e){}
@@ -454,7 +456,9 @@ case 'g_upload':
  @mkdir(__DIR__.'/uploads/chat',0755,true);
  $n=bin2hex(random_bytes(10)).'.jpg';if(!imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82))err('Could not save photo',500);
  $body="[[img:$n:{$nw}x{$nh}]]";
- q('INSERT INTO gmsgs(group_id,sender_id,body,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$body]);$id=(int)$db->lastInsertId();
+ $stored=false;register_shutdown_function(function()use($n,&$stored){if(!$stored)@unlink(__DIR__.'/uploads/chat/'.$n);});
+ $db->beginTransaction();try{if(!q('SELECT 1 FROM gmembers WHERE group_id=? AND user_id=? FOR UPDATE',[$gid,$uid])->fetchColumn()){$db->rollBack();err('Group not found',404);}
+ q('INSERT INTO gmsgs(group_id,sender_id,body,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$body]);$id=(int)$db->lastInsertId();$db->commit();$stored=true;}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
  q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$id,$gid,$uid]);
  finish(['id'=>$id,'body'=>$body]);set_time_limit(25);gpush($gid,$uid);exit;
 case 'g_unsend':
@@ -663,8 +667,9 @@ case 'upload':
  @mkdir(__DIR__.'/uploads/chat',0755,true);
  $n=bin2hex(random_bytes(10)).'.jpg';if(!imagejpeg($o,__DIR__.'/uploads/chat/'.$n,82))err('Could not save photo',500);
  $body="[[img:$n:{$nw}x{$nh}]]";
+ $stored=false;register_shutdown_function(function()use($n,&$stored){if(!$stored)@unlink(__DIR__.'/uploads/chat/'.$n);});
  if(!may_send($w,$why))err($why,403);
- q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$body,rtv($w,$_POST['reply_to']??0)]);
+ q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$body,rtv($w,$_POST['reply_to']??0)]);$stored=true;
  $id=(int)$db->lastInsertId();
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
  done($w,['id'=>$id,'body'=>$body]);
@@ -688,6 +693,10 @@ case 'forward':
  if(!$post)err('POST required',405);
  chat_message_access((int)($in['id']??0));$m=q('SELECT body FROM messages WHERE id=? AND deleted=0 AND (sender_id=? OR receiver_id=?) AND NOT(sender_id=? AND hid_s=1) AND NOT(receiver_id=? AND hid_r=1)',[(int)($in['id']??0),$uid,$uid,$uid,$uid])->fetch();
  if(!$m)err('Message not found');
+ if(strpos($m['body'],'[[img:')===0&&!preg_match('/^\[\[img:([a-f0-9]{20}\.jpg)(?::\d+x\d+)?\]\]$/D',$m['body']))err('Invalid media reference',404);
+ if(strpos($m['body'],'[[voice:')===0&&!preg_match('/^\[\[voice:([a-f0-9]{32}\.(?:webm|m4a|ogg)):\d{1,3}\]\]$/D',$m['body']))err('Invalid media reference',404);
+ if(strpos($m['body'],'[[img:')===0&&preg_match('/^\[\[img:([a-f0-9]{20}\.jpg)/',$m['body'],$mm)&&!chat_media_access('[[img:'.$mm[1].':%','[[img:'.$mm[1].']]'))err('Not found',404);
+ if(strpos($m['body'],'[[voice:')===0&&preg_match('/^\[\[voice:([a-f0-9]{32}\.(?:webm|m4a|ogg)):/',$m['body'],$mm)&&!chat_media_access('[[voice:'.$mm[1].':%'))err('Not found',404);
  $go=[];
  foreach(array_slice(array_unique(array_map('intval',(array)($in['to']??[]))),0,5) as $w){
   if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch()||!may_send($w,$why))continue;
