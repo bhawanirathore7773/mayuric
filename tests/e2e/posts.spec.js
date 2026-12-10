@@ -88,6 +88,8 @@ test('real responsive viewer, sensitive reveal, keyboard and accessibility',asyn
  expect(violations).toEqual([]);
 });
 test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({page})=>{
+ page.on('pageerror',e=>console.log('E2E_PAGE_ERROR '+e.name+': '+e.message));
+ page.on('console',m=>{if(['warning','error'].includes(m.type()))console.log('E2E_BROWSER '+m.type()+' '+m.text().slice(0,500))});
  await uiLogin(page);const ctx=page.context(),bytes=await png(page);
  await page.getByRole('button',{name:/What’s on your mind/}).click();
  const dialog=page.getByRole('dialog',{name:'Create post'});await expect(dialog).toBeVisible();
@@ -101,7 +103,11 @@ test('actual upload, lost acknowledgement, IndexedDB reload and retry',async({pa
   await route.abort('failed');
  });
  await dialog.getByRole('button',{name:'Post',exact:true}).click();
- const pending=page.locator('.mp-publish-card');await expect(pending).toBeVisible();
+ const pending=page.locator('.mp-publish-card');
+ try{await expect(pending).toBeVisible()}catch(e){
+  console.log('E2E_COMPOSER_STATE '+JSON.stringify(await page.evaluate(()=>({open:!!document.querySelector('dialog[open]'),footer:document.querySelector('.mp-composer-footer')?.innerText,button:document.querySelector('.mp-composer-footer button')?.disabled,home:!!document.querySelector('.mp-home'),online:navigator.onLine,toast:document.querySelector('#toast')?.innerText}))));
+  throw e;
+ }
  await expect.poll(()=>receipt?.pk).toMatch(/^[A-Za-z0-9]{11}$/);
  await expect(pending.getByRole('button',{name:'Retry',exact:true})).toBeVisible();
  await page.unroute('**/api.php?a=p_create');
