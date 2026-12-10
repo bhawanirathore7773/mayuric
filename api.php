@@ -149,7 +149,7 @@ function push_to($to){ // wake-up push (no payload): service worker fetches the 
  foreach($hs as [$c,$id]){$code=curl_getinfo($c,CURLINFO_HTTP_CODE);$codes[]=$code?:curl_error($c);if($code==404||$code==410)q('DELETE FROM push_subs WHERE h=?',[$id]);curl_multi_remove_handle($mh,$c);}
  return $codes;
 }
-$a=$_GET['a']??'';$post=$_SERVER['REQUEST_METHOD']==='POST';
+$a=$_GET['a']??'';if(!is_string($a))err('Invalid action');$post=$_SERVER['REQUEST_METHOD']==='POST';
 if($post&&!isset($_SERVER['HTTP_X_REQ']))err('Bad request',403); // CSRF guard
 $in=$post?(json_decode(file_get_contents('php://input'),true)?:[]):[];
 $uid=(int)($_SESSION['uid']??0);
@@ -195,7 +195,7 @@ session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.
  if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post); // sessions lock hote hain; release for faster parallel requests
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
-if(strpos($a,'p_')===0){try{posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());err('Posts temporarily unavailable (ref '.$rid.')',500);}}
+if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
