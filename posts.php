@@ -309,9 +309,11 @@ function p_remove_files($r){
 // Nonblocking singleton lease: no simultaneous opportunistic/CLI cleanup.
 function p_cleanup($force=false){
  global $db;if(!$force&&random_int(1,20)!==1)return null;
- $lock='mv_gc_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
- if((int)q('SELECT GET_LOCK(?,0)',[$lock])->fetchColumn()!==1)return null;
+ $lock=null;$claimed=false;
  try{
+  $lock='mv_gc_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
+  $claimed=(int)q('SELECT GET_LOCK(?,0)',[$lock])->fetchColumn()===1;
+  if(!$claimed)return null;
   $db->beginTransaction();
   $stats=['discovery'=>q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 ORDER BY created LIMIT 100')->rowCount(),
    'drafts'=>q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 50')->rowCount(),
@@ -344,7 +346,7 @@ function p_cleanup($force=false){
   }
   p_queue_files($rows);$db->commit();p_gc_files($force?100:20);return $stats;
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();if($force)throw $e;error_log('Mayuric post cleanup: '.$e->getMessage());return null;}
- finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
+ finally{if($claimed){try{q('SELECT RELEASE_LOCK(?)',[$lock]);}catch(Throwable $e){if($force)throw $e;error_log('Mayuric cleanup lock release: '.$e->getMessage());}}}
 }
 function p_tags($id,$caption) {
     preg_match_all('/#([\p{L}\p{M}\p{N}_]{1,60})/u',$caption,$m);$tags=array_slice(array_unique($m[1]),0,30);
@@ -363,7 +365,8 @@ function p_notify($to,$type,$pk) {
     notify($to,$type,$uid,$pk);return true;
 }
 function p_event_push($to,$data) { global $uid;finish($data);if($to!=$uid){try{push_to($to);}catch(Throwable $e){error_log('Mayuric post push: '.$e->getMessage());}}exit; }
-function p_cursor($v) { if(!is_string($v)||!preg_match('/^(\d{1,10}):([A-Za-z0-9]{11})$/D',$v,$m))return [PHP_INT_MAX,PHP_INT_MAX];$id=q('SELECT id FROM mv_posts WHERE pk=?',[$m[2]])->fetchColumn();return [(int)$m[1],$id?(int)$id:0]; }
+function p_cursor($v) { if(!is_string($v)||!preg_match('/^(\d{1,10}):([A-Za-z0-9]{11})$/D',$v,$m))return [PHP_INT_MAX,PHP_INT_MAX];$id=q('SELECT id FROM mv_posts WHERE pk=?',[$m[2]])->fetchColumn();// A removed boundary must not skip other rows sharing its timestamp.
+return [(int)$m[1],$id?(int)$id:PHP_INT_MAX]; }
 function p_music_library() {
     $f=__DIR__.'/music/tracks.json';if(!is_file($f))return [];
     $rows=json_decode((string)file_get_contents($f),true);if(!is_array($rows))return [];$out=[];
