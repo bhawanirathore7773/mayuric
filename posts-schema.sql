@@ -93,3 +93,14 @@ CREATE TABLE IF NOT EXISTS mv_post_discovery (
  created INT UNSIGNED NOT NULL, ranked MEDIUMTEXT NOT NULL,
  KEY owner_created(user_id,created),KEY expiry(created)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS mv_post_remix_prefs (
+ post_id BIGINT UNSIGNED PRIMARY KEY, enabled TINYINT UNSIGNED NOT NULL DEFAULT 0,
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS mv_post_quotes (
+ post_id BIGINT UNSIGNED PRIMARY KEY,source_id BIGINT UNSIGNED NOT NULL,created INT UNSIGNED NOT NULL,
+ KEY source_posts(source_id,post_id),
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE,
+ FOREIGN KEY(source_id) REFERENCES mv_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

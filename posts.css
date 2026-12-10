@@ -11,3 +11,5 @@ body[data-post-route=home] .shell,body[data-post-route=page] .shell{grid-templat
 .mp-pull{text-align:center;font-size:13px;padding:8px;color:var(--mut);min-height:30px}.mp-pull[hidden]{display:none!important}.mp-gif-input{height:0!important;min-height:0!important;max-height:0!important;opacity:0;padding:0!important;border:0!important;pointer-events:none}.mp-selected-gif:empty{display:none}.mp-selected-gif{display:flex;align-items:center;gap:8px}.mp-report-reasons{background:var(--bg);border-radius:12px}
 
 .mp-feed-tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.mp-feed-tabs .mp-btn{white-space:nowrap;flex:1}.mp-why{display:block;color:var(--mut);padding:0 13px 8px;font-size:12px}
+
+.mp-quote-ref{display:block;margin:10px 12px;padding:14px;border:1px solid var(--bd);border-radius:12px;color:var(--ac);background:var(--bg);font-size:14px;overflow-wrap:anywhere}

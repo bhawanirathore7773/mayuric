@@ -2,11 +2,11 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v3'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v4'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1')");
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1')");
 }
 function p_enabled() { return q("SELECT v FROM settings WHERE k='mv_posts_enabled'")->fetchColumn() === '1'; }
 function p_text($v,$n) {
@@ -99,9 +99,9 @@ function p_tags($id,$caption) {
     foreach($tags as $t){if(class_exists('Normalizer'))$t=Normalizer::normalize($t,Normalizer::FORM_KC);q('INSERT IGNORE INTO mv_post_tags VALUES(?,?)',[$id,mb_strtolower($t)]);}
 }
 function p_notif_where($uid) {
- $types="n.type IN('plike','pcomment','preply','pmention')";if(!p_enabled())return ' AND NOT ('.$types.')';$u=(int)$uid;
+ $types="n.type IN('plike','pcomment','preply','pmention','pquote')";if(!p_enabled())return ' AND NOT ('.$types.')';$u=(int)$uid;
  // Re-check recipient and actor access. Actor may have unfollowed or been removed from Close Friends.
- return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).' AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
+ return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).' AND (n.type<>\'pquote\' OR EXISTS(SELECT 1 FROM mv_post_quotes z JOIN mv_posts src ON src.id=z.source_id WHERE z.post_id=p.id AND src.user_id='.$u.')) AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
 }
 function p_notify($to,$type,$pk) {
     global $uid;if($to==$uid||is_blocked($uid,$to))return false;
@@ -142,15 +142,45 @@ function p_gif($body) {
     }elseif(!defined('GIPHY_PUBLIC_KEY')||!GIPHY_PUBLIC_KEY)err('Online GIFs are not configured');
     return true;
 }
+
+function p_remix_source($pk,$uid) {
+ $r=p_available($pk,$uid,true);$id=$r['id'];
+ if(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_remix_prefs m ON m.post_id=p.id AND m.enabled=1 WHERE p.id=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND NOT EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id)',[$id])->fetchColumn())err('This post is not available for quoting',404);
+ return $r;
+}
+function p_set_remix($id,$in) {
+ if(!array_key_exists('allow_remix',$in))return;
+ $enabled=!empty($in['allow_remix'])?1:0;
+ q('INSERT INTO mv_post_remix_prefs VALUES(?,?) ON DUPLICATE KEY UPDATE enabled=VALUES(enabled)',[$id,$enabled]);
+ // Turning off quoting detaches all existing references. Turning it on never restores removed links.
+ if(!$enabled)q('DELETE FROM mv_post_quotes WHERE source_id=?',[$id]);
+}
+function p_quote_create($in,$uid) {
+ global $db;
+ rl('postcreate:'.$uid,20,3600);$key=p_key($in['client_key']??'');$caption=p_text($in['caption']??'',2200);if($caption==='')err('Add your own thought');
+ if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');
+ $aud=p_enum($in['audience']??0,3);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ $old=q('SELECT pk FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn();if($old){$db->commit();out(['pk'=>$old]);}
+ if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=50)err('Daily post limit reached',429);
+ $source=p_remix_source($in['source']??'',$uid);$pk=p_pk();
+ q('INSERT INTO mv_posts(pk,user_id,client_key,caption,audience,created,publish_at) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$pk,$uid,$key,$caption,$aud]);$id=$db->lastInsertId();
+ q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);
+ // Notify only when the original author is also authorized to see the quoting post.
+ $to=(int)$source['user_id'];$notify=false;if($to!=$uid&&q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($to),[$id])->fetchColumn())$notify=p_notify($to,'pquote',$pk);
+ $db->commit();if($notify)p_event_push($to,['pk'=>$pk]);out(['pk'=>$pk]);
+}
+
 function p_cards($rows,$uid) {
-    if(!$rows)return [];$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$media=$poll=$react=$save=$votes=$music=[];
+    if(!$rows)return [];$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$media=$poll=$react=$save=$votes=$music=$quote=$remix=[];
     foreach(q("SELECT post_id,pos,kind,w,h,alt FROM mv_post_media WHERE post_id IN ($ph) ORDER BY post_id,pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$media[$id][]=$m;}
     foreach(q("SELECT post_id,pos,label,ends,votes FROM mv_post_options WHERE post_id IN ($ph) ORDER BY pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$poll[$id][]=$m;}
     foreach(q("SELECT post_id,emoji FROM mv_post_reacts WHERE user_id=? AND post_id IN ($ph)",array_merge([$uid],$ids))->fetchAll() as $r)$react[$r['post_id']]=(int)$r['emoji'];
     foreach(q("SELECT post_id FROM mv_post_saves WHERE user_id=? AND post_id IN ($ph)",array_merge([$uid],$ids))->fetchAll() as $r)$save[$r['post_id']]=true;
     foreach(q("SELECT post_id,pos FROM mv_post_votes WHERE user_id=? AND post_id IN ($ph)",array_merge([$uid],$ids))->fetchAll() as $r)$votes[$r['post_id']]=(int)$r['pos'];
     $library=p_music_library();foreach(q("SELECT post_id,track,start_sec FROM mv_post_music WHERE post_id IN ($ph)",$ids)->fetchAll() as $m){if(isset($library[$m['track']]))$music[$m['post_id']]=$library[$m['track']]+['start'=>(int)$m['start_sec']];}
-    foreach($rows as &$r){$id=$r['id'];$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['vote']=$votes[$id]??null;
+    foreach(q('SELECT post_id,enabled FROM mv_post_remix_prefs WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $m)$remix[$m['post_id']]=(bool)$m['enabled'];
+    foreach(q('SELECT z.post_id,p.pk,a.username FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.source_id JOIN users a ON a.id=p.user_id JOIN mv_post_remix_prefs m ON m.post_id=p.id AND m.enabled=1 WHERE z.post_id IN ('.$ph.') AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid),$ids)->fetchAll() as $m){$quote[$m['post_id']]=['pk'=>$m['pk'],'username'=>$m['username']];}
+    foreach($rows as &$r){$id=$r['id'];$r['quote']=$quote[$id]??null;$r['allow_remix']=($remix[$id]??false)&&!isset($quote[$id]);$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['vote']=$votes[$id]??null;
       if($r['hide_likes']&&!$r['mine'])$r['like_c']=null;
       if(!$r['mine'])unset($r['save_c'],$r['view_c']);unset($r['id'],$r['user_id']);}unset($r);return $rows;
 }
@@ -223,7 +253,7 @@ function p_media($uid) {
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes'];
  if(!is_array($in))err('Invalid request body');if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
  if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
@@ -235,6 +265,9 @@ function posts_action($a,$in,$post) {
  }
  if($post){rl('posts:'.$uid,180,60);p_cleanup();}
  if($a==='p_discover_start')p_discover_start($uid);
+ if($a==='p_quote_create')p_quote_create($in,$uid);
+ if($a==='p_quotes'){$r=p_owner($_GET['pk']??'',$uid);$u=(int)$uid;out(['items'=>q('SELECT p.pk,a.username,p.publish_at FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.post_id JOIN users a ON a.id=p.user_id WHERE z.source_id=? AND '.p_vis($u).' ORDER BY z.post_id DESC LIMIT 100',[$r['id']])->fetchAll()]);}
+ if($a==='p_quote_remove'){$db->beginTransaction();$r=p_owner($in['pk']??'',$uid,true);$quote=$in['quote']??'';if(!is_string($quote)||!preg_match('/^[A-Za-z0-9]{11}$/D',$quote))err('Quote unavailable',404);q('DELETE z FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.post_id WHERE z.source_id=? AND p.pk=?',[$r['id'],$quote]);$db->commit();out(['ok'=>1]);}
  if($a==='p_collections'){if(isset($_GET['pk'])){$r=p_available($_GET['pk'],$uid);out(['items'=>q('SELECT c.ck,c.name,c.created,EXISTS(SELECT 1 FROM mv_post_collection_items i WHERE i.collection_id=c.id AND i.post_id=?) member FROM mv_post_collections c WHERE c.user_id=? ORDER BY c.created DESC,c.id DESC LIMIT 100',[$r['id'],$uid])->fetchAll()]);}out(['items'=>q('SELECT ck,name,created FROM mv_post_collections WHERE user_id=? ORDER BY created DESC,id DESC LIMIT 100',[$uid])->fetchAll()]);}
  if(in_array($a,['p_col_create','p_col_rename','p_col_del'],true)){
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
@@ -282,13 +315,13 @@ function posts_action($a,$in,$post) {
    foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
      q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
-   p_tags($id,$caption);p_set_music($id,$in);$db->commit();out(['pk'=>$pk]);
+   p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);$db->commit();out(['pk'=>$pk]);
  }
  $pk=$post?($in['pk']??''):($_GET['pk']??'');
  if(in_array($a,['p_edit','p_del','p_restore','p_archive','p_pin','p_purge','p_insights'],true)){
    if($a==='p_insights'){$r=p_owner($pk,$uid);out(q('SELECT like_c,cmt_c,save_c,share_c,view_c FROM mv_posts WHERE id=?',[$r['id']])->fetch());}
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];
-   if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??'',2200);q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,sensitive=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??0,3),p_enum($in['comments_mode']??0,2),!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,p_text($in['place']??'',60),p_text($in['vibe']??'',24),$id]);p_tags($id,$caption);p_set_music($id,$in);}
+   if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??'',2200);q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,sensitive=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??0,3),p_enum($in['comments_mode']??0,2),!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,p_text($in['place']??'',60),p_text($in['vibe']??'',24),$id]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);}
    if($a==='p_del')q('UPDATE mv_posts SET deleted_at=COALESCE(deleted_at,UNIX_TIMESTAMP()),pinned_at=NULL WHERE id=?',[$id]);
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
