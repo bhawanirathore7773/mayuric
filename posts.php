@@ -2,12 +2,12 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
     q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1'),('mv_posts_v11','1')");
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1'),('mv_posts_v11','1'),('mv_posts_v12','1')");
 }
 // HTTP-only guard; CLI dispatcher tests exercise this separately.
 function p_request_guard($method,$header,$site) {
@@ -20,7 +20,7 @@ function p_request_guard($method,$header,$site) {
 function p_account_guard($expected,$uid) {
     if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v11') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v12') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -612,6 +612,13 @@ function p_memories($uid){
  out(['items'=>p_cards($rows,$uid)]);
 }
 
+// Minimal owner-scoped receipts survive hard purge and fence cancelled attempts.
+function p_publish_receipt($uid,$key){
+ $r=q('SELECT pk,publish_at,deleted_at,archived FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();
+ if($r)return ['committed'=>true,'pk'=>$r['pk'],'state'=>$r['deleted_at']?'deleted':($r['archived']?'archived':((int)$r['publish_at']>time()?'scheduled':'published'))];
+ $r=q('SELECT pk FROM mv_post_publish_attempts WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();
+ return ['committed'=>$r&&$r['pk']!==null,'pk'=>$r['pk']??null,'state'=>!$r?'missing':($r['pk']===null?'cancelled':'removed')];
+}
 function posts_action($a,$in,$post) {
  global $uid,$db;
  $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
@@ -624,10 +631,14 @@ function posts_action($a,$in,$post) {
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
  if($a==='p_config')out(['enabled'=>p_enabled(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
- if($a==='p_publish_status'){
-   $key=p_key($_GET['client_key']??'');
-   $r=q('SELECT pk,publish_at,deleted_at,archived FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();
-   out(['committed'=>(bool)$r,'pk'=>$r['pk']??null,'state'=>!$r?'missing':($r['deleted_at']?'deleted':($r['archived']?'archived':((int)$r['publish_at']>time()?'scheduled':'published')))]);
+ if($a==='p_publish_status')out(p_publish_receipt($uid,p_key($_GET['client_key']??'')));
+ if($a==='p_publish_cancel'){
+   rl('postcancel:'.$uid,30,3600);$key=p_key($in['client_key']??'');
+   $result=mv_db_transaction(function()use($uid,$key){
+     mv_lock_accounts($uid);$r=p_publish_receipt($uid,$key);
+     if($r['state']==='missing'){q('INSERT INTO mv_post_publish_attempts VALUES(?,?,NULL,UNIX_TIMESTAMP())',[$uid,$key]);$r['state']='cancelled';}
+     return $r;
+   });out($result);
  }
  if($a==='p_media')p_media($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
@@ -689,7 +700,7 @@ function posts_action($a,$in,$post) {
  }
  if($a==='p_create'){
    $key=p_key($in['client_key']??'');rl('postcreate:'.$uid,20,3600);$db->beginTransaction();mv_lock_accounts($uid);
-   $existing=q('SELECT pk FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn();if($existing){$db->commit();out(['pk'=>$existing]);}
+   $receipt=p_publish_receipt($uid,$key);if($receipt['committed']){$db->commit();out(['pk'=>$receipt['pk'],'state'=>$receipt['state']]);}if($receipt['state']==='cancelled')err('Publishing attempt cancelled',409);
    if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=50)err('Daily post limit reached',429);
    $caption=p_text($in['caption']??'',2200);$slides=$in['media']??[];$opts=$in['poll']??[];
    if(!is_array($slides)||count($slides)>10||!is_array($opts)||(count($opts)!==0&&(count($opts)<2||count($opts)>4)))err('Invalid media or poll');
@@ -703,7 +714,7 @@ function posts_action($a,$in,$post) {
    foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
      q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
-   p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk]);
+   p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);q('INSERT INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,$key,$pk]);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk,'state'=>$publish>time()?'scheduled':'published']);
  }
  $pk=$post?($in['pk']??''):($_GET['pk']??'');
  if(in_array($a,['p_edit','p_del','p_restore','p_archive','p_pin','p_purge','p_insights'],true)){
