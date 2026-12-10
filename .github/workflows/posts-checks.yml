@@ -53,6 +53,21 @@ jobs:
         run: |
           php tests/posts-db-smoke.php
           php tests/posts-performance.php
+          php tests/posts-migration.php --upgrade
+          umask 077
+          dump="$RUNNER_TEMP/mayuric-rehearsal.sql"
+          docker exec -e MYSQL_PWD=ci_disposable_only ${{ job.services.mysql.id }} mysqldump -uroot --single-transaction --no-tablespaces --set-gtid-purged=OFF mayuric_rehearsal > "$dump"
+          test -s "$dump"
+          docker exec -e MYSQL_PWD=ci_disposable_only ${{ job.services.mysql.id }} mysql -uroot -e 'CREATE DATABASE mayuric_rehearsal_restore CHARACTER SET utf8mb4'
+          docker exec -i -e MYSQL_PWD=ci_disposable_only ${{ job.services.mysql.id }} mysql -uroot mayuric_rehearsal_restore < "$dump"
+          php tests/posts-migration.php --verify-restore
+          mkdir -m 700 "$RUNNER_TEMP/mv-backup-media" "$RUNNER_TEMP/mv-restored-media"
+          printf 'synthetic media fixture' > "$RUNNER_TEMP/mv-backup-media/cccccccccccccccccccccccccccccccc.jpg"
+          tar -C "$RUNNER_TEMP/mv-backup-media" -czf "$RUNNER_TEMP/mv-media.tar.gz" .
+          tar -C "$RUNNER_TEMP/mv-restored-media" -xzf "$RUNNER_TEMP/mv-media.tar.gz"
+          cmp "$RUNNER_TEMP/mv-backup-media/cccccccccccccccccccccccccccccccc.jpg" "$RUNNER_TEMP/mv-restored-media/cccccccccccccccccccccccccccccccc.jpg"
+          echo 'PASS private media backup bytes restored'
+          rm -f "$dump" "$RUNNER_TEMP/mv-media.tar.gz"
   browser-e2e:
     # Playwright 1.56 supports Ubuntu 24.04; ubuntu-latest moved to 26.04.
     runs-on: ubuntu-24.04
@@ -92,7 +107,8 @@ jobs:
       - name: PHP extensions
         run: |
           if ! php -r 'exit(extension_loaded("gd")?0:1);'; then sudo apt-get update && sudo apt-get install -y "php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-gd"; fi
-          php -r 'foreach(["PDO","pdo_mysql","mbstring","gd","fileinfo"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
+          if ! php -r 'exit(extension_loaded("curl")?0:1);'; then sudo apt-get update && sudo apt-get install -y "php$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')-curl"; fi
+          php -r 'foreach(["PDO","pdo_mysql","mbstring","gd","fileinfo","curl","openssl"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
       - name: Install browser and test packages
         working-directory: tests/e2e
         run: |
@@ -111,13 +127,19 @@ jobs:
           define('DB_PASS','ci_disposable_only');
           define('POST_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/posts');
           define('VOICE_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/voice');
+          define('POST_MANUAL_MIGRATION',true);
           PHP
+          chmod 700 "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice"
           php tests/e2e/fixture.php seed
           PHP_CLI_SERVER_WORKERS=4 php -d session.save_path="$RUNNER_TEMP/mayuric-sessions" -d upload_max_filesize=32M -d post_max_size=40M -d memory_limit=256M -S 127.0.0.1:8765 -t "$RUNNER_TEMP/mayuric-web" "$GITHUB_WORKSPACE/tests/e2e/router.php" > "$RUNNER_TEMP/mayuric-http.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/mayuric-http.pid"
           for i in $(seq 1 30); do if curl -fsS 'http://127.0.0.1:8765/api.php?a=me' >/dev/null; then break; fi; sleep 1; done
           curl -fsS -c "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{"username":"e2e_owner","password":"Disposable!123"}' 'http://127.0.0.1:8765/api.php?a=login'
-          curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" 'http://127.0.0.1:8765/api.php?a=p_config'
+          curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" 'http://127.0.0.1:8765/api.php?a=p_config' | php -r '$r=json_decode(stream_get_contents(STDIN),true);if(($r["enabled"]??null)!==false)exit(1);'
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --preflight mayuric_e2e "$RUNNER_TEMP/mayuric-web"
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected migration readiness'; exit 1; fi
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --migrate mayuric_e2e "$RUNNER_TEMP/mayuric-web" --confirm-maintenance
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"
           php tests/e2e/fixture.php enable
           curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{}' 'http://127.0.0.1:8765/api.php?a=logout'
       - name: Real browser tests
