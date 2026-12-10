@@ -15,3 +15,5 @@ body[data-post-route=home] .shell,body[data-post-route=page] .shell{grid-templat
 .mp-quote-ref{display:block;margin:10px 12px;padding:14px;border:1px solid var(--bd);border-radius:12px;color:var(--ac);background:var(--bg);font-size:14px;overflow-wrap:anywhere}
 
 .mp-collab-line{padding:0 13px 8px;color:var(--mut);font-size:13px;overflow-wrap:anywhere}
+
+.mp-expiry{display:block;color:var(--mut);font-size:12px;padding:0 13px 8px}
