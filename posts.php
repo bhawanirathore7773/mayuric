@@ -104,7 +104,7 @@ function p_comment_visible($alias,$viewer){
  $u=(int)$viewer;
  return "$alias.deleted_at IS NULL AND $alias.hidden=0 AND EXISTS(SELECT 1 FROM users cmu WHERE cmu.id=$alias.user_id)
  AND NOT EXISTS(SELECT 1 FROM blocks cmb WHERE (cmb.blocker=$u AND cmb.blocked=$alias.user_id) OR (cmb.blocked=$u AND cmb.blocker=$alias.user_id))
- AND ($alias.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments cp JOIN users cpu ON cpu.id=cp.user_id WHERE cp.id=$alias.parent_id AND cp.post_id=$alias.post_id AND cp.deleted_at IS NULL AND cp.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks cbp WHERE (cbp.blocker=$u AND cbp.blocked=cp.user_id) OR (cbp.blocked=$u AND cbp.blocker=cp.user_id))))";
+ AND ($alias.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments parent_comment JOIN users cpu ON cpu.id=parent_comment.user_id WHERE parent_comment.id=$alias.parent_id AND parent_comment.post_id=$alias.post_id AND parent_comment.deleted_at IS NULL AND parent_comment.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks cbp WHERE (cbp.blocker=$u AND cbp.blocked=parent_comment.user_id) OR (cbp.blocked=$u AND cbp.blocker=parent_comment.user_id))))";
 }
 function p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid){
  preg_match_all('/(?<![A-Za-z0-9_])@([A-Za-z0-9_]{1,20})(?![A-Za-z0-9_])/u',$body,$m);

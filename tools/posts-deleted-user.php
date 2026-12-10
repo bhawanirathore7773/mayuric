@@ -21,11 +21,11 @@ try{
  q('DELETE child FROM mv_post_comments child JOIN mv_post_comments parent ON child.parent_id=parent.id AND child.post_id=parent.post_id WHERE parent.user_id=?',[$target]);
  q('DELETE FROM mv_post_comments WHERE user_id=?',[$target]);
  q('DELETE FROM mv_post_comment_likes WHERE user_id=?',[$target]);
- foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
+ foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
  foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);
  q('DELETE FROM mv_post_reports WHERE reporter=?',[$target]);
- q('DELETE FROM notifs WHERE type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pquote\',\'pcollab\') AND (user_id=? OR actor=?)',[$target,$target]);
- q('DELETE n FROM notifs n JOIN mv_posts p ON p.pk=n.data WHERE p.user_id=? AND n.type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pquote\',\'pcollab\')',[$target]);
+ q('DELETE FROM notifs WHERE type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\') AND (user_id=? OR actor=?)',[$target,$target]);
+ q('DELETE n FROM notifs n JOIN mv_posts p ON p.pk=n.data WHERE p.user_id=? AND n.type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\')',[$target]);
  q('DELETE FROM mv_posts WHERE user_id=?',[$target]);
  q('DELETE r FROM mv_post_reports r LEFT JOIN mv_posts p ON r.target_type=0 AND p.id=r.target_id LEFT JOIN mv_post_comments c ON r.target_type=1 AND c.id=r.target_id WHERE (r.target_type=0 AND p.id IS NULL) OR (r.target_type=1 AND c.id IS NULL)');
  q('DELETE r FROM mv_post_review r LEFT JOIN mv_posts p ON r.target_type=0 AND p.id=r.target_id LEFT JOIN mv_post_comments c ON r.target_type=1 AND c.id=r.target_id WHERE (r.target_type=0 AND p.id IS NULL) OR (r.target_type=1 AND c.id IS NULL)');
