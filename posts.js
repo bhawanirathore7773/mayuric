@@ -13,7 +13,7 @@ async function postRequest(a,p){
  if(p!==undefined){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(p)}
  let response,data;try{response=await fetch('api.php?a='+a,options);data=await response.json()}catch(e){if(!same())throw Error('Account changed');throw Error('No connection. Check your internet.')}
  if(!same())throw Error('Account changed');
- if(!response.ok){if(response.status===401){me=null;boot()}throw Object.assign(Error(data.error||'Something went wrong'),{status:response.status})}
+ if(!response.ok){if(response.status===401||(response.status===409&&data.error==='Account changed. Refresh and try again.')){window.MVPosts?.logout();me=null;location.reload()}throw Object.assign(Error(data.error||'Something went wrong'),{status:response.status})}
  return data;
 }
 const get=(a,p={})=>postRequest(a+Object.entries(p).map(([k,v])=>'&'+encodeURIComponent(k)+'='+encodeURIComponent(v)).join(''));
