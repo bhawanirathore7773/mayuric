@@ -8,6 +8,7 @@ function err($m,$code=400){throw new RuntimeException($m,$code);}
 function denies($fn,$status,$label){try{$fn();}catch(RuntimeException $e){check($e->getCode()===$status,$label);return;}throw new RuntimeException($label.' unexpectedly allowed');}
 define('MAYURIC_POSTS',true);require __DIR__.'/../posts.php';
 define('MAYURIC_RATE_LIMIT',true);require __DIR__.'/../rate_limit.php';
+define('MAYURIC_AUTH',true);require __DIR__.'/../auth_security.php';
 
 // CLI subprocess invokes the actual Posts dispatcher. No live auth or HTTP transport.
 if(($argv[1]??'')==='--action'){
@@ -50,7 +51,7 @@ check(mv_rate_take($rateKey,3,60)===0,'expired window accepts first request');
 q('UPDATE mv_rate_windows SET expires=UNIX_TIMESTAMP()-1 WHERE bucket=?',[$bucket]);mv_rate_prune();
 check(!q('SELECT 1 FROM mv_rate_windows WHERE bucket=?',[$bucket])->fetchColumn(),'expired limiter buckets pruned');
 q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');
-q('CREATE TABLE IF NOT EXISTS users(id BIGINT UNSIGNED PRIMARY KEY,username VARCHAR(20),name VARCHAR(80),avatar VARCHAR(255),priv TINYINT NOT NULL DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS users(id BIGINT UNSIGNED PRIMARY KEY,username VARCHAR(20),name VARCHAR(80),avatar VARCHAR(255),priv TINYINT NOT NULL DEFAULT 0,pass VARCHAR(255) NOT NULL DEFAULT '') ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS follows(follower_id BIGINT UNSIGNED,followee_id BIGINT UNSIGNED,status TINYINT,PRIMARY KEY(follower_id,followee_id)) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS blocks(blocker BIGINT UNSIGNED,blocked BIGINT UNSIGNED,PRIMARY KEY(blocker,blocked)) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS notifs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,type VARCHAR(12),actor BIGINT UNSIGNED,data VARCHAR(40),created INT UNSIGNED,read_at INT UNSIGNED NULL) ENGINE=InnoDB');
@@ -59,6 +60,31 @@ q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");check(p_enabled(),'mig
 check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=35,'schema table count');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
+mv_auth_guard('login','POST','1','same-origin');mv_auth_guard('me','GET','','');
+denies(fn()=>mv_auth_guard('logout','GET','','same-origin'),405,'GET logout denied');
+denies(fn()=>mv_auth_guard('login','GET','','same-origin'),405,'GET login denied');
+denies(fn()=>mv_auth_guard('signup','POST','0','same-origin'),403,'signup rejects wrong CSRF header');
+denies(fn()=>mv_auth_guard('password','POST','1','cross-site'),403,'cross-site password change denied');
+denies(fn()=>mv_auth_password(str_repeat('a',73),true),400,'new bcrypt password byte limit');
+denies(fn()=>mv_auth_password("abc\\0defghi"),400,'password NUL rejected');
+check(mv_auth_token_hash([])===null&&mv_auth_token_hash('short')===null,'malformed device cookies rejected');
+mv_auth_tokens_init();$oldPass='Disposable-password-1';$newPass='Disposable-password-2';
+q('UPDATE users SET pass=? WHERE id=2',[password_hash($oldPass,PASSWORD_DEFAULT)]);
+$deviceA=mv_auth_issue(2);$deviceB=mv_auth_issue(2);$foreign=mv_auth_issue(3);$hashA=mv_auth_token_hash($deviceA);$hashB=mv_auth_token_hash($deviceB);
+check(mv_auth_resolve([], $deviceA)===['uid'=>2,'hash'=>$hashA,'regenerate'=>true],'remember restoration requires session regeneration');
+check(mv_auth_resolve(['uid'=>2],$deviceA)['regenerate']===true&&mv_auth_resolve(['uid'=>2],null)===null,'legacy session must prove existing device token');
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>$hashA],$deviceA)['regenerate']===false,'valid bound session retained');
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>$hashA],$foreign)===null,'mismatched device cookie denied');
+mv_auth_revoke_device(2,$hashB,$deviceB);
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>$hashB],$deviceB)===null&&mv_auth_token_user($hashA)===2,'device logout revokes bound session but preserves other device');
+$deviceB=mv_auth_issue(2);$hashB=mv_auth_token_hash($deviceB);
+denies(fn()=>mv_auth_change_password(2,'incorrect',$newPass,$hashA),400,'wrong password change denied');
+check(mv_auth_token_user($hashA)===2&&mv_auth_token_user($hashB)===2,'failed password change preserves valid devices');
+$replacement=mv_auth_change_password(2,$oldPass,$newPass,$hashA);
+check(password_verify($newPass,q('SELECT pass FROM users WHERE id=2')->fetchColumn())&&mv_auth_token_user($hashA)===0&&mv_auth_token_user($hashB)===0&&mv_auth_token_user(mv_auth_token_hash($replacement))===2,'password change atomically revokes all old device sessions');
+check(mv_auth_token_user(mv_auth_token_hash($foreign))===3,'password change preserves another account device');
+q('UPDATE tokens SET exp=UNIX_TIMESTAMP()-1 WHERE h=?',[mv_auth_token_hash($replacement)]);
+check(mv_auth_resolve(['uid'=>2,'device_hash'=>mv_auth_token_hash($replacement)],$replacement)===null,'expired token invalidates bound session');
 p_request_guard('GET','','same-origin');p_request_guard('POST','1','');p_account_guard('2',2);p_account_guard(null,2);
 check(true,'valid HTTP guard inputs and legacy account header compatibility');
 denies(fn()=>p_request_guard('POST','','same-origin'),403,'missing CSRF header denied');
