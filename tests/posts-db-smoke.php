@@ -62,6 +62,7 @@ posts_init();posts_init();check(!p_enabled(),'disabled by default');
 q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");check(p_enabled(),'migration and enable marker');
 check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=36,'schema table count');
 check(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()==='1','file queue migration v11');
+check(q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn()==='1','publish receipt migration v12');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
 $retries=0;
@@ -181,10 +182,18 @@ $foreignReceipt=action(3,'p_publish_status',null,['client_key'=>$create['client_
 action(1,'p_publish_status',null,['client_key'=>['bad']],400);action(1,'p_publish_status',['client_key'=>$create['client_key']],[],405);
 $otherAccount=action(3,'p_create',$create)['pk'];check($otherAccount!==$real,'same attempt key isolated by account');
 check(action(3,'p_publish_status',null,['client_key'=>$create['client_key']])['pk']===$otherAccount,'same attempt receipt scoped to current account');
+check(action(1,'p_publish_cancel',['client_key'=>$create['client_key']])['pk']===$real,'cancel after commit returns receipt without deleting post');
+$cancelData=array_replace($create,['client_key'=>bin2hex(random_bytes(16))]);$cancelKey=$cancelData['client_key'];
+check(action(1,'p_publish_cancel',['client_key'=>$cancelKey])['state']==='cancelled'&&action(1,'p_publish_cancel',['client_key'=>$cancelKey])['state']==='cancelled','cancellation fence is idempotent');
+action(1,'p_create',$cancelData,[],409);check(action(1,'p_publish_status',null,['client_key'=>$cancelKey])['state']==='cancelled','cancelled attempt cannot publish');
+$foreignPk=action(3,'p_create',$cancelData)['pk'];check(action(3,'p_publish_status',null,['client_key'=>$cancelKey])['pk']===$foreignPk,'cancel fence does not affect other account');action(3,'p_del',['pk'=>$foreignPk]);action(3,'p_purge',['pk'=>$foreignPk]);
+$raceData=array_replace($create,['client_key'=>bin2hex(random_bytes(16))]);$raceKey=$raceData['client_key'];$jobs=[start_action(1,'p_create',$raceData),start_action(1,'p_publish_cancel',['client_key'=>$raceKey])];$createResult=json_decode(collect_action($jobs[0],200,true),true,512,JSON_THROW_ON_ERROR);$cancelResult=collect_action($jobs[1]);$raceReceipt=action(1,'p_publish_status',null,['client_key'=>$raceKey]);
+check(($createResult['status']===200&&$raceReceipt['committed']&&$cancelResult['committed'])||($createResult['status']===409&&$raceReceipt['state']==='cancelled'&&$cancelResult['state']==='cancelled'),'concurrent publish and cancel have one authoritative outcome');if($raceReceipt['committed']){action(1,'p_del',['pk'=>$raceReceipt['pk']]);action(1,'p_purge',['pk'=>$raceReceipt['pk']]);}
 $scheduled=array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'publish_at'=>time()+3600]);
 $scheduledPk=action(1,'p_create',$scheduled)['pk'];check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='scheduled','scheduled receipt distinct from public feed');
 action(2,'p_get',null,['pk'=>$scheduledPk],404);
 action(1,'p_del',['pk'=>$scheduledPk]);check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='deleted','deleted attempt is not republished on retry');action(1,'p_purge',['pk'=>$scheduledPk]);
+check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='removed'&&action(1,'p_create',$scheduled)['pk']===$scheduledPk&&!q('SELECT 1 FROM mv_posts WHERE pk=?',[$scheduledPk])->fetchColumn(),'hard purge receipt prevents late duplicate publish');
 
 action(3,'p_del',['pk'=>$otherAccount]);action(3,'p_purge',['pk'=>$otherAccount]);
 check(action(2,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'real get');
