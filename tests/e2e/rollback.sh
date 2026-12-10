@@ -10,7 +10,7 @@ chmod 700 "$work"
 trap 'rm -rf "$work"' EXIT
 prior=d866c33bd4d5d87c18c5fd9af5af8140e4bbaef4
 # Exact prior hardened runtime delta, plus unchanged manifest/icons.
-files=(.htaccess api.php auth_security.php chat_privacy.php db_retry.php index.html legacy_media.php posts-schema.sql posts.css posts.js posts.php rate_limit.php sw.js manifest.json icon-192.png icon-512.png)
+files=(.htaccess api.php auth_security.php chat_privacy.php db_retry.php index.html legacy_media.php posts-schema.sql posts.css posts.js posts.php rate_limit.php sw.js manifest.json icon-192.png icon-512.png apple-touch-icon.png)
 mkdir "$work/prior" "$work/candidate"
 git archive "$prior" -- "${files[@]}" | tar -x -C "$work/prior"
 for file in "${files[@]}"; do cp "$web/$file" "$work/candidate/$file"; done
