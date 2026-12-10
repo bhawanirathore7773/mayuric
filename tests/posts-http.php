@@ -3,12 +3,20 @@
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 $base=rtrim(getenv('MV_TEST_BASE')?:'','/');$cookies=[];foreach(['A','B','C','D'] as $x)$cookies[$x]=getenv('MV_COOKIE_'.$x);
 if(getenv('MV_STAGING_CONFIRM')!=='YES'||!preg_match('~^https://~',$base)||in_array(false,$cookies,true)||in_array('',$cookies,true))throw new RuntimeException('Set MV_STAGING_CONFIRM=YES, MV_TEST_BASE and MV_COOKIE_A/B/C/D. Use test accounts: B follows A, C does not, D blocked by A.');
-function req($who,$action,$data=null,$expected=200,$extra=[]){global $base,$cookies;$c=curl_init($base.'/api.php?a='.$action);$headers=array_merge(['X-Req: 1'],$extra);if($data!==null){$headers[]='Content-Type: application/json';curl_setopt($c,CURLOPT_POST,true);curl_setopt($c,CURLOPT_POSTFIELDS,json_encode($data));}curl_setopt_array($c,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_COOKIE=>$cookies[$who],CURLOPT_HTTPHEADER=>$headers,CURLOPT_TIMEOUT=>20]);$body=curl_exec($c);$status=curl_getinfo($c,CURLINFO_HTTP_CODE);curl_close($c);if($status!==$expected)throw new RuntimeException("$who $action expected $expected, got $status");$r=json_decode((string)$body,true);return $r;}
+function req($who,$action,$data=null,$expected=200,$extra=[],$sendHeader=true){global $base,$cookies;$c=curl_init($base.'/api.php?a='.$action);$headers=array_merge($sendHeader?['X-Req: 1']:[],$extra);if($data!==null){$headers[]='Content-Type: application/json';curl_setopt($c,CURLOPT_POST,true);curl_setopt($c,CURLOPT_POSTFIELDS,json_encode($data));}curl_setopt_array($c,[CURLOPT_RETURNTRANSFER=>true,CURLOPT_COOKIE=>$cookies[$who],CURLOPT_HTTPHEADER=>$headers,CURLOPT_TIMEOUT=>20]);$body=curl_exec($c);$status=curl_getinfo($c,CURLINFO_HTTP_CODE);curl_close($c);if($status!==$expected)throw new RuntimeException("$who $action expected $expected, got $status");$r=json_decode((string)$body,true);return $r;}
 function check($v,$name){if(!$v)throw new RuntimeException($name);echo "PASS $name\n";}
 function payload($pk,$aud){return ['pk'=>$pk,'caption'=>'Mayuric staging smoke #परीक्षा','audience'=>$aud,'comments_mode'=>0,'hide_likes'=>true,'sensitive'=>false,'place'=>'','vibe'=>''];}
 $pk=null;$collection=null;$storyId=null;$quotePk=null;$scheduledPk=null;
 try{
  check(req('A','p_config')['enabled'],'feature enabled');
+ req('A','p_prefs',[],403,[],false);
+ req('A','p_prefs',[],403,['X-Req: 0'],false);
+ req('A','p_prefs',[],403,['Sec-Fetch-Site: cross-site']);
+ req('A','p_config',null,403,['Sec-Fetch-Site: same-site']);
+ req('A','p_config',[],405);
+ $ownerId=(string)req('A','me')['me']['id'];$otherId=(string)req('B','me')['me']['id'];
+ req('A','p_config',null,409,['X-Posts-Account: '.$otherId]);
+ check(req('A','p_config',null,200,['X-Posts-Account: '.$ownerId])['enabled'],'HTTP CSRF, method and account guards');
  $data=payload('',0)+['client_key'=>bin2hex(random_bytes(16)),'media'=>[],'poll'=>['yes','no'],'poll_days'=>1];
  $pk=req('A','p_create',$data)['pk'];check(preg_match('/^[A-Za-z0-9]{11}$/D',$pk),'public token');
  check(req('A','p_create',$data)['pk']===$pk,'create retry idempotent');
