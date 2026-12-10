@@ -3,7 +3,7 @@ if(!defined('MAYURIC_AUTH')){http_response_code(404);exit;}
 function mv_auth_guard($action,$method,$header,$site){
  if(!in_array($method,['GET','POST'],true))err('Method not allowed',405);
  if(in_array($site,['cross-site','same-site'],true))err('Cross-origin request denied',403);
- if(in_array($action,['login','signup','logout','password','push_sub','push_unsub'],true)&&$method!=='POST')err('POST required',405);
+ if(in_array($action,['login','signup','logout','password','push_sub','push_unsub','notif_read','set_act','chat_accept','chat_decline','react','unsend','hide','profile_save','typing','g_unsend','g_invite','g_accept','g_decline','g_join','g_leave','g_role','g_kick','gc_start','gc_sig','gc_leave','call_start','call_answer','call_ice','call_hold','call_end'],true)&&$method!=='POST')err('POST required',405);
  if($method==='POST'&&$header!=='1')err('Bad request',403);
 }
 function mv_auth_secure(){return isset($_SERVER['HTTPS'])&&!in_array(strtolower((string)$_SERVER['HTTPS']),['','off','0'],true);}
