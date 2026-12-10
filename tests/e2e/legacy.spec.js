@@ -160,6 +160,7 @@ test('browser navigation: legacy chat and profile routes coexist with Posts and 
  await page.goto('/#/me');await expect(page.getByRole('link',{name:'Edit profile'})).toBeVisible();
  await page.goto('/#/search');await expect(page.locator('#sr')).toBeVisible();
  await page.locator('#si').fill('e2e_follower');await expect(page.locator('#sr a[href="#/u/e2e_follower"]')).toBeVisible();
+ await page.goto('/#/home');await expect(page.locator('.mp-top-alerts')).toBeVisible();
  await page.locator('.mp-top-alerts').click();await expect(page).toHaveURL(/#\/alerts$/);await expect(page.locator('#nav a[href="#/alerts"]')).toHaveCount(0);
  const story=await json(ctx,'s_post',{multipart:{kind:'txt',text:'Browser Story fixture'}});
  await page.goto('/#/home');await expect(page.locator('.mp-home')).toBeVisible();await expect(page.locator('.tray')).toBeVisible();
