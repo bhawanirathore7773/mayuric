@@ -6,6 +6,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 function check($v,$label){if(!$v)throw new RuntimeException($label);echo "PASS $label\n";}
 function err($m,$code=400){throw new RuntimeException($m,$code);}
 function denies($fn,$status,$label){try{$fn();}catch(RuntimeException $e){check($e->getCode()===$status,$label);return;}throw new RuntimeException($label.' unexpectedly allowed');}
+define('POST_MODERATOR_IDS',[3]);
 define('MAYURIC_POSTS',true);require __DIR__.'/../posts.php';
 define('MAYURIC_RATE_LIMIT',true);require __DIR__.'/../rate_limit.php';
 define('MAYURIC_AUTH',true);require __DIR__.'/../auth_security.php';
@@ -246,7 +247,33 @@ action(2,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Edited without menti
 check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()==='Edited without mention','owner comment edit persisted');
 check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention edit revoke');
 q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-901 WHERE id=?',[$cid]);action(2,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Too late'],[],403);check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()==='Edited without mention','expired comment edit denied without mutation');
-action(1,'p_edit',['pk'=>$real,'caption'=>'Followers only','audience'=>1,'comments_mode'=>0]);action(3,'p_get',null,['pk'=>$real],404);check(action(2,'p_get',null,['pk'=>$real])['caption']==='Followers only','real audience change');
+action(2,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam'],[],400);
+action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'harassment']);action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam']);
+action(2,'p_review_list',null,[],404);
+$queue=action(3,'p_review_list');$case=array_values(array_filter($queue['items'],fn($x)=>(int)$x['target_type']===1))[0];
+check((int)$case['reports']===1&&$case['preview']==='Edited without mention'&&$case['can_decide']&&!isset($case['target_id'])&&!isset($case['reporter']),'moderator public comment preview and deduplicated anonymous reporting');
+$decision=['case_key'=>$case['case_key'],'state'=>2,'reason'=>'Reviewed test fixture','version'=>$case['version']];
+action(2,'p_review_decide',$decision,[],404);
+$reply=array_replace($comment,['parent'=>$cid,'body'=>'Reply @carol','client_key'=>bin2hex(random_bytes(16))]);action(1,'p_cmt_add',$reply);
+$replyId=action(3,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid])['items'][0]['id'];
+check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2,'visible reply included before quarantine');
+action(3,'p_review_decide',$decision);
+check(count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===0&&(int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===0,'quarantine suppresses parent and replies and reconciles counter');
+action(2,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid],404);action(2,'p_cmt_like',['pk'=>$real,'comment'=>$cid,'on'=>true],[],404);
+action(2,'p_cmt_add',array_replace($reply,['client_key'=>bin2hex(random_bytes(16))]),[],404);
+action(3,'p_report',['pk'=>$real,'comment'=>$replyId,'reason'=>'spam'],[],404);
+check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'quarantined thread mention notification suppressed');
+action(3,'p_review_decide',$decision,[],409);
+check((int)q('SELECT COUNT(*) FROM mv_post_review_log WHERE case_key=?',[$case['case_key']])->fetchColumn()===1,'stale duplicate decision adds no audit event');
+$case=array_values(array_filter(action(3,'p_review_list',null,['state'=>2])['items'],fn($x)=>$x['case_key']===$decision['case_key']))[0];
+action(3,'p_review_decide',['case_key'=>$case['case_key'],'state'=>0,'reason'=>'Restore fixture','version'=>$case['version']]);
+check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2&&count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===1,'restore reconciles thread count and visibility');
+check((int)q('SELECT COUNT(*) FROM mv_post_review_log WHERE case_key=?',[$case['case_key']])->fetchColumn()===2,'audit history records quarantine and restoration exactly once');
+action(1,'p_edit',['pk'=>$real,'caption'=>'Followers only','audience'=>1,'comments_mode'=>0]);
+$privateCase=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['case_key']===$case['case_key']))[0];
+check($privateCase['preview']===null&&$privateCase['pk']===null&&!$privateCase['can_decide'],'private review returns metadata only');
+action(3,'p_review_decide',['case_key'=>$privateCase['case_key'],'state'=>2,'reason'=>'Denied','version'=>$privateCase['version']],[],409);
+action(3,'p_get',null,['pk'=>$real],404);check(action(2,'p_get',null,['pk'=>$real])['caption']==='Followers only','real audience change');
 action(3,'p_react',['pk'=>$real,'emoji'=>1],[],404);action(3,'p_cmt_add',array_replace($comment,['client_key'=>bin2hex(random_bytes(16))]),[],404);
 action(1,'p_del',['pk'=>$real]);action(2,'p_get',null,['pk'=>$real],404);action(1,'p_purge',['pk'=>$real]);check(!q('SELECT 1 FROM mv_posts WHERE pk=?',[$real])->fetchColumn(),'real hard purge');
 
