@@ -243,7 +243,7 @@ function p_gc_files($limit=20){
    // A short claim limits simultaneous cleanup workers; an interrupted claim expires.
    if(!q('UPDATE mv_post_file_gc SET next_try=UNIX_TIMESTAMP()+300 WHERE file=? AND next_try<=UNIX_TIMESTAMP()',[$f])->rowCount())continue;
    $ref=q('SELECT 1 FROM mv_post_stage WHERE file=? OR thumb=? OR fullfile=? UNION ALL SELECT 1 FROM mv_post_media WHERE file=? OR thumb=? OR fullfile=? LIMIT 1',array_fill(0,6,$f))->fetchColumn();
-   if($ref){q('DELETE FROM mv_post_file_gc WHERE file=?',[$f]);continue;}
+   if($ref){q('UPDATE mv_post_file_gc SET next_try=UNIX_TIMESTAMP()+3600 WHERE file=?',[$f]);continue;}
    $path=p_path($f);clearstatcache(true,$path);
    if(file_exists($path)&&(!is_file($path)||!@unlink($path)))throw new RuntimeException('File unlink failed');
    q('DELETE FROM mv_post_file_gc WHERE file=?',[$f]);
