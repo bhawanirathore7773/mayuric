@@ -220,7 +220,7 @@ async function restoreDraft(id){await draftWrites.catch(e=>console.warn(e));try{
 let publishJob=null,publishRecovery=null;
 function publishCurrent(j){return !!j&&publishJob===j&&me?.id===j.account&&accountGeneration===j.generation}
 function stopPublishing(){const j=publishJob;publishJob=null;publishRecovery=null;if(j){j.stopped=true;j.model.slides.forEach(s=>s.xhr?.abort())}paintPublishing()}
-function publishCanCancel(j){return !!j.model.intent&&!j.model.intent.committing&&!j.returning&&j.state!=='done'&&j.state!=='saving'}
+function publishCanCancel(j){return !!j.model.intent&&!j.returning&&j.state!=='done'&&j.state!=='saving'&&(!j.model.intent.committing||!j.running)}
 function publishLabel(j){return ({saving:'Saving draft…',queued:'Ready to publish',uploading:'Uploading media',offline:'Waiting for connection',committing:'Publishing — checking server',failed:'Could not publish',recovered:'Unfinished post',cancelled:'Draft retained',done:'Post saved'})[j.state]||'Publishing'}
 function paintPublishing(){
  const j=publishCurrent(publishJob)?publishJob:null;
@@ -264,11 +264,27 @@ async function publishCheckpoint(j){
  if(!publishCurrent(j)||j.stopped)throw Error('Account changed');
  await persistDraft(j.account,j.model);
 }
-async function returnPublishDraft(j){
- if(!publishCurrent(j)||!publishCanCancel(j))return;
- j.returning=true;const intent=j.model.intent;j.model.intent=null;j.model.publishing=false;
- try{await publishCheckpoint(j)}catch(e){j.model.intent=intent;j.returning=false;j.state='failed';j.error='Could not save draft. Retry cancellation.';paintPublishing();return}
- if(!publishCurrent(j))return;publishJob=null;paintPublishing();if(dialog&&Q('.mp-publish-area',dialog))close();toast('Publishing cancelled. Draft retained.')
+async function returnPublishDraft(j,confirmed=false){
+ if(!publishCurrent(j)||j.returning||!j.model.intent||j.state==='done')return;
+ j.returning=true;j.state='saving';j.error='';paintPublishing();
+ const intent=j.model.intent,oldKey=j.model.key;
+ try{
+  if(!confirmed){
+   if(!navigator.onLine)throw Error('Connect to cancel safely. Your draft is retained.');
+   const receipt=await write('p_publish_cancel',{client_key:oldKey});
+   if(!publishCurrent(j))return;
+   if(receipt.committed){await finishPublishing(j,receipt);return}
+   if(receipt.state!=='cancelled')throw Error('Cancellation not confirmed');
+  }
+  if(!publishCurrent(j))return;
+  j.model.intent=null;j.model.key=key();j.model.publishing=false;
+  await publishCheckpoint(j);
+ }catch(e){
+  j.model.intent=intent;j.model.key=oldKey;j.returning=false;j.cancel=false;j.state='failed';j.error=e.message||'Could not cancel safely';paintPublishing();return
+ }
+ if(!publishCurrent(j))return;
+ store('mpdraft:'+j.account,{key:j.model.key,details:j.model.details,poll:j.model.poll,days:j.model.days,schedule:j.model.schedule,cloudRevision:j.model.cloudRevision??null});
+ publishJob=null;paintPublishing();if(dialog&&Q('.mp-publish-area',dialog))close();toast('Publishing cancelled. Draft retained.')
 }
 function cancelPublishing(j){
  if(!publishCurrent(j)||!publishCanCancel(j))return;
@@ -283,7 +299,7 @@ async function finishPublishing(j,receipt){
  if(!publishCurrent(j))return;
  try{const old=JSON.parse(localStorage.getItem('mpdraft:'+j.account)||'null');if(old?.key===j.model.key)store('mpdraft:'+j.account,null)}catch(e){console.warn(e)}
  if(draft===j.model)draft=null;disposeDraft(j.model);publishJob=null;paintPublishing();if(dialog&&Q('.mp-publish-area',dialog))close();
- toast(receipt.state==='scheduled'?'Post scheduled':receipt.state==='deleted'?'Post was already published and deleted':'Post saved');
+ toast(receipt.state==='scheduled'?'Post scheduled':['deleted','removed'].includes(receipt.state)?'Post was already published and deleted':receipt.state==='archived'?'Post was already published and archived':'Post saved');
  if(home?.isConnected&&lm==='home')renderHome()
 }
 async function runPublishing(j){
@@ -295,7 +311,7 @@ async function runPublishing(j){
   // Resolve an earlier commit before consuming quota or staging new media.
   j.state='queued';paintPublishing();
   const receipt=await get('p_publish_status',{client_key:j.model.key});
-  if(!publishCurrent(j))return;if(receipt.committed){await finishPublishing(j,receipt);return}
+  if(!publishCurrent(j))return;if(receipt.committed){await finishPublishing(j,receipt);return}if(receipt.state==='cancelled'){await returnPublishDraft(j,true);return}
   check();const model=j.model;
   for(let i=0;i<model.slides.length;i++){
    check();const slide=model.slides[i];
@@ -311,7 +327,7 @@ async function runPublishing(j){
   check();model.intent.committing=true;j.state='committing';paintPublishing();await publishCheckpoint(j);check();
   const result=await write('p_create',{...model.details,client_key:model.key,poll:model.poll.map(v=>v.trim()).filter(Boolean),poll_days:[1,3,7][model.days],publish_at:model.intent.publishAt,media:model.slides.map(sl=>({token:sl.token,alt:sl.alt}))});
   if(!publishCurrent(j))return;if(!valid(result.pk))throw Error('Publishing confirmation unavailable');
-  await finishPublishing(j,{pk:result.pk,state:model.intent.publishAt>Math.floor(Date.now()/1000)?'scheduled':'published'})
+  await finishPublishing(j,{pk:result.pk,state:result.state||(model.intent.publishAt>Math.floor(Date.now()/1000)?'scheduled':'published')})
  }
  try{
   // Where available, prevent two tabs uploading the same attempt together.
@@ -319,7 +335,7 @@ async function runPublishing(j){
   else await work()
  }catch(e){
   if(!publishCurrent(j))return;
-  if(j.cancel&&publishCanCancel(j)){await returnPublishDraft(j);return}
+  if(j.cancel&&j.model.intent&&!j.model.intent.committing){await returnPublishDraft(j);return}
   j.state=offlineError(e)?'offline':'failed';j.error=e?.message||'Retry to check server status';
   if(/Upload expired or unavailable/.test(j.error)){j.model.slides.forEach(sl=>{sl.token=null;sl.tokenAt=0;sl.session=null});await publishCheckpoint(j).catch(console.warn)}
  }finally{j.running=false;j.model.publishing=false;if(publishCurrent(j)){paintPublishing();if(j.cancel&&publishCanCancel(j))await returnPublishDraft(j)}}
