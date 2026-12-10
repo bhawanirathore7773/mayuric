@@ -234,9 +234,19 @@ d.addEventListener('keydown',e=>{
  const actions={l:'Like',c:'Comments',s:'Save'},label=actions[k];if(!label)return;const b=Q('button[aria-label="'+label+'"]',c);if(b&&!b.disabled){e.preventDefault();b.click()}
 });
 
+function createMenu(){
+ if(!me||!cfg?.enabled||Q('#scomp'))return;
+ sheet('Create',m=>{
+  m.classList.add('mp-create-menu');const list=node('div','mp-create-options');
+  function option(label,description,path,action){const b=btn('',()=>{close();action()},'mp-create-option');const glyph=node('span','mp-create-glyph');glyph.innerHTML=ic(path);glyph.setAttribute('aria-hidden','true');const copy=node('span','mp-create-copy');copy.append(node('strong','',label),node('small','',description));b.append(glyph,copy,node('span','mp-create-chevron','›'));b.setAttribute('aria-label',label);list.append(b)}
+  option('Post',publishCurrent(publishJob)?'View your pending upload':'Photos, videos, text or a poll','<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 5-5 4 4 4-6 5 7"/>',()=>composer());
+  option('Story','Share a moment for 24 hours','<circle cx="12" cy="12" r="9" stroke-dasharray="4 3"/><path d="M12 8v8M8 12h8"/>',()=>storyComposer());
+  m.append(list)
+ })
+}
 function nav(){const nav=Q('#nav');if(!cfg?.enabled||!nav)return;const header=lm==='home'?Q('#list .hh'):null;nav.classList.toggle('mp-home-nav',!!header);
- if(header){Q('[data-mp-create]',nav)?.remove();let actions=Q('.mp-header-actions',header);if(!actions){actions=node('div','mp-header-actions');const create=btn('＋',()=>composer(),'mp-top-create');create.dataset.mpCreate='1';create.setAttribute('aria-label','Create post');const alerts=node('a','mp-top-alerts');alerts.href='#/alerts';alerts.innerHTML=ic(BELL);actions.append(create,alerts);header.append(actions)}const alerts=Q('.mp-top-alerts',actions);Q('.mp-alert-badge',alerts)?.remove();if(nu)alerts.append(node('span','mp-alert-badge',nu>99?'99+':nu));alerts.setAttribute('aria-label',nu?'Notifications, '+nu+' unread':'Notifications')}
- else if(!Q('[data-mp-create]',nav)){const b=btn('＋',()=>composer(),'mp-nav');b.dataset.mpCreate='1';b.setAttribute('aria-label','Create post');nav.insertBefore(b,Q('#nav a:nth-of-type(3)'))}paintPublishing()}
+ if(header){Q('[data-mp-create]',nav)?.remove();const fallback=Q('.mp-story-fallback',header);if(fallback)fallback.hidden=true;let actions=Q('.mp-header-actions',header);if(!actions){const create=btn('＋',createMenu,'mp-top-create');create.dataset.mpCreate='1';create.setAttribute('aria-label','Create');create.setAttribute('aria-haspopup','dialog');const logo=Q('.logo2',header);if(logo)logo.after(create);else header.prepend(create);actions=node('div','mp-header-actions');const alerts=node('a','mp-top-alerts');alerts.href='#/alerts';alerts.innerHTML=ic(BELL);actions.append(alerts);header.append(actions)}const alerts=Q('.mp-top-alerts',actions);Q('.mp-alert-badge',alerts)?.remove();if(nu)alerts.append(node('span','mp-alert-badge',nu>99?'99+':nu));alerts.setAttribute('aria-label',nu?'Notifications, '+nu+' unread':'Notifications')}
+ else if(!Q('[data-mp-create]',nav)){const b=btn('＋',createMenu,'mp-nav');b.dataset.mpCreate='1';b.setAttribute('aria-label','Create');b.setAttribute('aria-haspopup','dialog');nav.insertBefore(b,Q('#nav a:nth-of-type(3)'))}paintPublishing()}
 function search(){const n=epoch;config().then(c=>{if(c?.enabled&&n===epoch&&Q('#sr')&&!Q('.mp-search-link'))Q('#sr').after(btn('Explore posts and hashtags ↗',()=>location.hash='#/explore','mp-compose mp-search-link'))})}
 
 function collectionSheet(p,c){sheet('Save to collection',m=>{const list=node('div','mp-comments'),form=node('form','mp-pad'),name=field(form,'New collection name');name.maxLength=60;const create=node('button','mp-primary','Create collection');create.type='submit';form.append(create);m.append(list,form);
@@ -360,7 +370,7 @@ function publishCanCancel(j){return !!j.model.intent&&!j.returning&&j.state!=='d
 function publishLabel(j){return ({saving:'Saving draft…',queued:'Ready to publish',uploading:'Uploading media',offline:'Waiting for connection',committing:'Publishing — checking server',failed:'Could not publish',recovered:'Unfinished post',cancelled:'Draft retained',done:'Post saved'})[j.state]||'Publishing'}
 function paintPublishing(){
  const j=publishCurrent(publishJob)?publishJob:null;
- const navButton=Q('[data-mp-create]');if(navButton){navButton.textContent=j?'↥':'＋';navButton.setAttribute('aria-label',j?'Publishing status':'Create post')}
+ for(const navButton of A('[data-mp-create]')){navButton.textContent='＋';navButton.dataset.pending=j?'1':'0';navButton.setAttribute('aria-label',j?'Create, post upload pending':'Create')}
  for(const host of A('.mp-publish-area')){
   if(!j){host.replaceChildren();host.hidden=true;continue}
   host.hidden=false;
