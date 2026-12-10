@@ -205,7 +205,9 @@ check((int)action(1,'p_insights',null,['pk'=>$real])['view_c']===1,'malformed vi
 action(4,'p_get',null,['pk'=>$real],404);
 $jobs=[start_action(2,'p_react',['pk'=>$real,'emoji'=>1]),start_action(2,'p_react',['pk'=>$real,'emoji'=>1])];foreach($jobs as $job)check(collect_action($job)['like_c']===1,'parallel reaction stays at one');
 check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction idempotency');
+check((bool)q("SELECT 1 FROM notifs n WHERE n.user_id=1 AND n.type='plike' AND n.data=?".p_notif_where(1),[$real])->fetchColumn(),'active reaction notification visible');
 action(2,'p_react',['pk'=>$real,'emoji'=>0]);check(action(1,'p_get',null,['pk'=>$real])['like_c']==0,'real unlike');
+check(!q("SELECT 1 FROM notifs n WHERE n.user_id=1 AND n.type='plike' AND n.data=?".p_notif_where(1),[$real])->fetchColumn(),'unlike revokes notification and unread eligibility');
 $jobs=[start_action(2,'p_save',['pk'=>$real,'on'=>true]),start_action(2,'p_save',['pk'=>$real,'on'=>true])];foreach($jobs as $job)collect_action($job);check(action(1,'p_insights',null,['pk'=>$real])['save_c']==1,'parallel save idempotency');
 $ck=action(2,'p_col_create',['name'=>'Private collection'])['ck'];
 action(3,'p_col_rename',['collection'=>$ck,'name'=>'Hijacked'],[],404);action(3,'p_col_del',['collection'=>$ck],[],404);action(3,'p_saved',null,['collection'=>$ck],404);action(3,'p_col_item',['pk'=>$real,'collection'=>$ck,'on'=>true],[],404);
@@ -236,6 +238,11 @@ try{
  action(3,'p_media',null,array_replace($query,['pos'=>'bad']),404);
  action(2,'p_edit',['pk'=>$mediaPost,'caption'=>'Private media','audience'=>3,'comments_mode'=>0]);action(3,'p_media',null,$query,404);
  check(collect_action(start_action(2,'p_media',null,$query),200,true)==='ci-fixture-bytes','media privacy change denies foreign bytes and retains owner access');
+ action(2,'p_edit',['pk'=>$mediaPost,'hide_likes'=>true,'sensitive'=>true,'comments_mode'=>2,'place'=>'Jaipur','vibe'=>'quiet']);
+ action(2,'p_edit',['pk'=>$mediaPost,'caption'=>'Caption-only edit']);
+ $preserved=q('SELECT audience,hide_likes,sensitive,comments_mode,place,vibe FROM mv_posts WHERE pk=?',[$mediaPost])->fetch();
+ check((int)$preserved['audience']===3&&(int)$preserved['hide_likes']===1&&(int)$preserved['sensitive']===1&&(int)$preserved['comments_mode']===2&&$preserved['place']==='Jaipur'&&$preserved['vibe']==='quiet','partial edit preserves audience and all omitted privacy settings');
+ action(3,'p_get',null,['pk'=>$mediaPost],404);action(3,'p_media',null,$query,404);
  action(2,'p_del',['pk'=>$mediaPost]);action(2,'p_purge',['pk'=>$mediaPost]);check(!is_file($mediaDir.'/'.$file)&&!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$file])->fetchColumn(),'purge drains durable file queue');
 }finally{putenv('MV_CI_PRIVATE_DIR');if(is_file($mediaDir.'/'.$file))unlink($mediaDir.'/'.$file);rmdir($mediaDir);}
 action(2,'p_draft_del',['revision'=>$latest['revision']]);
@@ -277,6 +284,11 @@ $replyId=action(3,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid])['items'][0]['i
 // Synthetic voice bytes on the reply exercise access revocation, not audio codecs.
 q('INSERT INTO mv_post_voice_policy VALUES(1,1) ON DUPLICATE KEY UPDATE enabled=1');q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$replyId,hash('sha256','voice-fixture'),'audio/webm','voice-fixture']);
 check(collect_action(start_action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId]),200,true)==='voice-fixture','voice reply accessible before moderation');
+q('UPDATE mv_post_voice_policy SET enabled=0 WHERE user_id=1');action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
+q('UPDATE mv_post_voice_policy SET enabled=1 WHERE user_id=1');
+q("UPDATE mv_posts SET audience=3 WHERE pk=?",[$real]);action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
+q("UPDATE mv_posts SET audience=0 WHERE pk=?",[$real]);
+check(collect_action(start_action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId]),200,true)==='voice-fixture','voice reads honor policy and audience revocation');
 check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2,'visible reply included before quarantine');
 $jobs=[start_action(3,'p_review_decide',$decision),start_action(3,'p_review_decide',$decision)];$statuses=[];foreach($jobs as $job)$statuses[]=json_decode(collect_action($job,200,true),true,512,JSON_THROW_ON_ERROR)['status'];sort($statuses);check($statuses===[200,409],'concurrent moderation accepts one versioned decision');
 check(count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===0&&(int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===0,'quarantine suppresses parent and replies and reconciles counter');
@@ -298,6 +310,16 @@ action(3,'p_review_decide',['case_key'=>$privateCase['case_key'],'state'=>2,'rea
 $ownReviewPost=action(3,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Moderator own post']))['pk'];action(2,'p_report',['pk'=>$ownReviewPost,'reason'=>'spam']);$ownCase=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['pk']===$ownReviewPost))[0];check(!$ownCase['can_decide'],'moderator cannot decide own content');action(3,'p_review_decide',['case_key'=>$ownCase['case_key'],'state'=>2,'reason'=>'Denied','version'=>$ownCase['version']],[],409);action(3,'p_del',['pk'=>$ownReviewPost]);action(3,'p_purge',['pk'=>$ownReviewPost]);
 action(3,'p_get',null,['pk'=>$real],404);check(action(2,'p_get',null,['pk'=>$real])['caption']==='Followers only','real audience change');
 action(3,'p_react',['pk'=>$real,'emoji'=>1],[],404);action(3,'p_cmt_add',array_replace($comment,['client_key'=>bin2hex(random_bytes(16))]),[],404);
+// Quote path shares the durable publishing fence with the ordinary composer.
+$source=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Quote source','allow_remix'=>true]))['pk'];
+$quoteKey=bin2hex(random_bytes(16));$quote=['source'=>$source,'client_key'=>$quoteKey,'caption'=>'A quote','audience'=>0];
+action(1,'p_publish_cancel',['client_key'=>$quoteKey]);action(1,'p_quote_create',$quote,[],409);
+check(action(1,'p_publish_status',null,['client_key'=>$quoteKey])['state']==='cancelled','cancelled quote cannot bypass ordinary publishing fence');
+$quote['client_key']=bin2hex(random_bytes(16));$quoted=action(2,'p_quote_create',$quote)['pk'];
+check(action(2,'p_quote_create',$quote)['pk']===$quoted&&action(2,'p_publish_status',null,['client_key'=>$quote['client_key']])['pk']===$quoted,'quote retry returns owner-scoped receipt');
+action(2,'p_del',['pk'=>$quoted]);action(2,'p_purge',['pk'=>$quoted]);
+check(action(2,'p_quote_create',$quote)['pk']===$quoted&&!q('SELECT 1 FROM mv_posts WHERE pk=?',[$quoted])->fetchColumn(),'purged quote cannot be recreated by retry');
+action(2,'p_del',['pk'=>$source]);action(2,'p_purge',['pk'=>$source]);
 action(1,'p_del',['pk'=>$real]);action(2,'p_get',null,['pk'=>$real],404);action(1,'p_purge',['pk'=>$real]);check(!q('SELECT 1 FROM mv_posts WHERE pk=?',[$real])->fetchColumn(),'real hard purge');
 
 echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";
