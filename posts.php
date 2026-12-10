@@ -8,7 +8,7 @@ function posts_init() {
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
     q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1')");
 }
-function p_enabled() { return q("SELECT v FROM settings WHERE k='mv_posts_enabled'")->fetchColumn() === '1'; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v4') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -101,7 +101,7 @@ function p_tags($id,$caption) {
 function p_notif_where($uid) {
  $types="n.type IN('plike','pcomment','preply','pmention','pquote')";if(!p_enabled())return ' AND NOT ('.$types.')';$u=(int)$uid;
  // Re-check recipient and actor access. Actor may have unfollowed or been removed from Close Friends.
- return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).' AND (n.type<>\'pquote\' OR EXISTS(SELECT 1 FROM mv_post_quotes z JOIN mv_posts src ON src.id=z.source_id WHERE z.post_id=p.id AND src.user_id='.$u.')) AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
+ return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).' AND (n.type<>\'pquote\' OR EXISTS(SELECT 1 FROM mv_post_quotes z JOIN mv_posts src ON src.id=z.source_id JOIN users sa ON sa.id=src.user_id JOIN mv_post_remix_prefs mp ON mp.post_id=src.id AND mp.enabled=1 WHERE z.post_id=p.id AND src.user_id='.$u.' AND sa.priv=0 AND src.audience=0 AND src.sensitive=0 AND src.deleted_at IS NULL AND src.archived=0 AND src.publish_at<=UNIX_TIMESTAMP() AND (src.expires IS NULL OR src.expires>UNIX_TIMESTAMP()))) AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
 }
 function p_notify($to,$type,$pk) {
     global $uid;if($to==$uid||is_blocked($uid,$to))return false;
@@ -179,12 +179,12 @@ function p_cards($rows,$uid) {
     foreach(q("SELECT post_id,pos FROM mv_post_votes WHERE user_id=? AND post_id IN ($ph)",array_merge([$uid],$ids))->fetchAll() as $r)$votes[$r['post_id']]=(int)$r['pos'];
     $library=p_music_library();foreach(q("SELECT post_id,track,start_sec FROM mv_post_music WHERE post_id IN ($ph)",$ids)->fetchAll() as $m){if(isset($library[$m['track']]))$music[$m['post_id']]=$library[$m['track']]+['start'=>(int)$m['start_sec']];}
     foreach(q('SELECT post_id,enabled FROM mv_post_remix_prefs WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $m)$remix[$m['post_id']]=(bool)$m['enabled'];
-    foreach(q('SELECT z.post_id,p.pk,a.username FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.source_id JOIN users a ON a.id=p.user_id JOIN mv_post_remix_prefs m ON m.post_id=p.id AND m.enabled=1 WHERE z.post_id IN ('.$ph.') AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid),$ids)->fetchAll() as $m){$quote[$m['post_id']]=['pk'=>$m['pk'],'username'=>$m['username']];}
-    foreach($rows as &$r){$id=$r['id'];$r['quote']=$quote[$id]??null;$r['allow_remix']=($remix[$id]??false)&&!isset($quote[$id]);$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['vote']=$votes[$id]??null;
+    foreach(q('SELECT z.post_id,p.pk,a.username FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.source_id JOIN mv_posts quoted ON quoted.id=z.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_remix_prefs m ON m.post_id=p.id AND m.enabled=1 WHERE z.post_id IN ('.$ph.') AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=p.user_id AND b.blocked=quoted.user_id) OR (b.blocker=quoted.user_id AND b.blocked=p.user_id)) AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid),$ids)->fetchAll() as $m){$quote[$m['post_id']]=['pk'=>$m['pk'],'username'=>$m['username']];}
+    foreach($rows as &$r){$id=$r['id'];$r['quote']=$quote[$id]??null;$r['allow_remix']=($remix[$id]??false);$r['can_quote']=$r['allow_remix']&&!(int)$r['is_quote']&&!(int)$r['author_private']&&(int)$r['audience']===0&&!(int)$r['sensitive']&&!(int)$r['archived']&&!$r['deleted_at']&&(int)$r['publish_at']<=time();unset($r['is_quote'],$r['author_private']);$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['vote']=$votes[$id]??null;
       if($r['hide_likes']&&!$r['mine'])$r['like_c']=null;
       if(!$r['mine'])unset($r['save_c'],$r['view_c']);unset($r['id'],$r['user_id']);}unset($r);return $rows;
 }
-function p_select() { return 'p.id,p.pk,p.user_id,p.caption,p.audience,p.comments_mode,p.hide_likes,p.sensitive,p.vibe,p.place,p.publish_at,p.edited_at,p.archived,p.deleted_at,p.pinned_at,p.like_c,p.cmt_c,p.save_c,p.share_c,p.view_c,a.username,a.name,a.avatar'; }
+function p_select() { return 'p.id,p.pk,p.user_id,p.caption,p.audience,p.comments_mode,p.hide_likes,p.sensitive,p.vibe,p.place,p.publish_at,p.edited_at,p.archived,p.deleted_at,p.pinned_at,p.like_c,p.cmt_c,p.save_c,p.share_c,p.view_c,a.username,a.name,a.avatar,a.priv author_private,EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id) is_quote'; }
 
 function p_discover_where($uid) {
  $u=(int)$uid;
@@ -199,7 +199,7 @@ function p_discover_start($uid) {
  // Bounded recent candidate pool. Ranking is frozen per session, but authorization is not.
  $u=(int)$uid;$now=time();$cut=$now-7*86400;
  $rows=q('SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c FROM (SELECT id FROM mv_posts WHERE publish_at BETWEEN ? AND ? AND deleted_at IS NULL AND archived=0 ORDER BY publish_at DESC,id DESC LIMIT 1000) recent JOIN mv_posts p ON p.id=recent.id JOIN users a ON a.id=p.user_id WHERE '.p_discover_where($u).' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',[$cut,$now])->fetchAll();
- // Affinity comes from the user's own recent reactions on still-visible posts.
+ // Affinity comes from the user's reactions to the 60 highest-ID posts still visible to them.
  $history=q('SELECT DISTINCT t.tag FROM (SELECT r.post_id FROM mv_post_reacts r WHERE r.user_id=? ORDER BY r.post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_tags t ON t.post_id=p.id WHERE '.p_vis($u).' LIMIT 60',[$u])->fetchAll(PDO::FETCH_COLUMN);
  $tags=[];$interest=array_fill_keys($history,true);
  if($rows&&$interest){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));foreach(q('SELECT post_id,tag FROM mv_post_tags WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $t)if(isset($interest[$t['tag']]))$tags[$t['post_id']]=true;}
