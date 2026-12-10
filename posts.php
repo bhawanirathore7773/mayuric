@@ -2,12 +2,12 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v10'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
     q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1')");
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1'),('mv_posts_v11','1')");
 }
 // HTTP-only guard; CLI dispatcher tests exercise this separately.
 function p_request_guard($method,$header,$site) {
@@ -20,7 +20,7 @@ function p_request_guard($method,$header,$site) {
 function p_account_guard($expected,$uid) {
     if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v10') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v11') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -227,22 +227,49 @@ function p_mp4_duration($file) {
     $walk=function($start,$end,$depth)use($f,&$walk){$at=$start;for($i=0;$at+8<=$end&&$i<4096;$i++){fseek($f,$at);$b=fread($f,8);if(strlen($b)!==8)return 0;$s=unpack('Nsize/a4type',$b);$n=$s['size'];if($n<8||$at+$n>$end)return 0;if($s['type']==='moof')return 0;if($s['type']==='moov'&&$depth===0){$v=$walk($at+8,$at+$n,1);if($v>0)return $v;}if($s['type']==='mvhd'&&$depth===1){$b=fread($f,min(32,$n-8));if(strlen($b)<20)return 0;$version=ord($b[0]);if($version!==0||strlen($b)<20)return 0;$v=unpack('Nscale/Nduration',substr($b,12,8));return $v['scale']?$v['duration']/$v['scale']:0;}$at+=$n;}return 0;};
     try{return $walk(0,$end,0);}finally{fclose($f);}
 }
-function p_remove_files($r) { foreach(array_unique([$r['file'],$r['thumb'],$r['fullfile']]) as $f){$path=p_path($f);if(is_file($path)&&!unlink($path))error_log('Mayuric post cleanup failed');} }
-function p_cleanup() {
-    // Only on a write; remove expired, unclaimed stages and aged deleted posts.
-    global $db;
-    if(random_int(1,20)!==1)return;
-    $db->beginTransaction();
-    try {
-      q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 LIMIT 100');
-      q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 50');
-      q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 10');
-      $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 LIMIT 20 FOR UPDATE')->fetchAll();
-      foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
-      $old=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.deleted_at<UNIX_TIMESTAMP()-2592000 OR a.id IS NULL LIMIT 10 FOR UPDATE')->fetchAll();
-      foreach($old as $r){$rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$r['id']])->fetchAll());q('DELETE FROM mv_posts WHERE id=?',[$r['id']]);}
-      $db->commit();foreach($rows as $r)p_remove_files($r);
-    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();error_log('Mayuric post cleanup: '.$e->getMessage());}
+// Queue in the same transaction as the removal of the last DB reference.
+function p_queue_files($rows){
+ global $db;if(!$db->inTransaction())throw new LogicException('File queue requires transaction');
+ $names=[];foreach($rows as $r)foreach(['file','thumb','fullfile'] as $k){$f=$r[$k]??null;if(is_string($f)&&preg_match('/^[a-f0-9]{32}\.(jpg|webp|mp4)$/D',$f))$names[$f]=true;}
+ foreach(array_keys($names) as $f)q('INSERT IGNORE INTO mv_post_file_gc(file,queued,next_try) VALUES(?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$f]);
+}
+// Filenames are generated randomly and never reused. Check both live and staged
+// references before unlinking, including historical duplicate references.
+function p_gc_files($limit=20){
+ global $db;if($db->inTransaction())throw new LogicException('File cleanup requires committed references');
+ $limit=max(1,min(100,(int)$limit));
+ foreach(q('SELECT file FROM mv_post_file_gc WHERE next_try<=UNIX_TIMESTAMP() ORDER BY next_try,file LIMIT '.$limit)->fetchAll(PDO::FETCH_COLUMN) as $f){
+  try{
+   // A short claim limits simultaneous cleanup workers; an interrupted claim expires.
+   if(!q('UPDATE mv_post_file_gc SET next_try=UNIX_TIMESTAMP()+300 WHERE file=? AND next_try<=UNIX_TIMESTAMP()',[$f])->rowCount())continue;
+   $ref=q('SELECT 1 FROM mv_post_stage WHERE file=? OR thumb=? OR fullfile=? UNION ALL SELECT 1 FROM mv_post_media WHERE file=? OR thumb=? OR fullfile=? LIMIT 1',array_fill(0,6,$f))->fetchColumn();
+   if($ref){q('DELETE FROM mv_post_file_gc WHERE file=?',[$f]);continue;}
+   $path=p_path($f);clearstatcache(true,$path);
+   if(file_exists($path)&&(!is_file($path)||!@unlink($path)))throw new RuntimeException('File unlink failed');
+   q('DELETE FROM mv_post_file_gc WHERE file=?',[$f]);
+  }catch(Throwable $e){
+   error_log('Mayuric file cleanup failed: '.$e->getMessage());
+   q('UPDATE mv_post_file_gc SET attempts=attempts+1,next_try=UNIX_TIMESTAMP()+3600 WHERE file=?',[$f]);
+  }
+ }
+}
+function p_remove_files($r){
+ // Compatibility for operator tooling. Prefer p_queue_files inside its transaction.
+ global $db;$db->beginTransaction();try{p_queue_files([$r]);$db->commit();}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}p_gc_files();
+}
+function p_cleanup($force=false){
+ global $db;if(!$force&&random_int(1,20)!==1)return;
+ $db->beginTransaction();
+ try{
+  q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 LIMIT 100');
+  q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 50');
+  q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 LIMIT 10');
+  $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 LIMIT 20 FOR UPDATE')->fetchAll();
+  foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
+  $old=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.deleted_at<UNIX_TIMESTAMP()-2592000 OR a.id IS NULL LIMIT 10 FOR UPDATE')->fetchAll();
+  foreach($old as $r){$rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$r['id']])->fetchAll());q('DELETE FROM mv_posts WHERE id=?',[$r['id']]);}
+  p_queue_files($rows);$db->commit();p_gc_files();
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();error_log('Mayuric post cleanup: '.$e->getMessage());}
 }
 function p_tags($id,$caption) {
     preg_match_all('/#([\p{L}\p{M}\p{N}_]{1,60})/u',$caption,$m);$tags=array_slice(array_unique($m[1]),0,30);
@@ -651,7 +678,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
    if($a==='p_pin'){if($r['deleted_at']||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL AND archived=0 AND (expires IS NULL OR expires>UNIX_TIMESTAMP()) AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
    if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('DELETE FROM mv_posts WHERE id=?',[$id]);}
-   $db->commit();foreach($files as $f)p_remove_files($f);p_push_many($targets,['ok'=>1]);
+   p_queue_files($files);$db->commit();if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}p_push_many($targets,['ok'=>1]);
  }
  if($a==='p_cmt_list'){
    $r=p_available($pk,$uid);$parent=(int)($_GET['parent']??0);if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$r['id'],$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);$top=($_GET['sort']??'')==='top';$before=$_GET['before']??'';$u=(int)$uid;$args=[$uid,$r['user_id'],$uid,$r['user_id'],$r['id'],$parent,$uid,$uid,$uid];$order='c.id DESC';$cursor='';
