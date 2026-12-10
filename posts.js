@@ -279,17 +279,36 @@ async function hydrateCloudDraft(r,account,stamp){const data=r.data,slides=[];tr
 function store(k,v){try{if(v===null)localStorage.removeItem(k);else localStorage.setItem(k,JSON.stringify(v))}catch(e){console.debug(e)}}
 
 /* Persistent drafts store blobs, not object URLs or expired staging credentials. */
-let draftDB, draftWrites=Promise.resolve();
+let draftDB, draftWrites=Promise.resolve(), draftBinary=false;
 function dbDraft(){if(!draftDB)draftDB=new Promise((ok,no)=>{const r=indexedDB.open('mayuric-post-drafts',1);r.onupgradeneeded=()=>r.result.createObjectStore('drafts');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)}).catch(e=>{draftDB=null;throw e});return draftDB}
-async function draftOp(type,id,value){const db=await dbDraft();return new Promise((ok,no)=>{const t=db.transaction('drafts',type==='get'?'readonly':'readwrite'),s=t.objectStore('drafts'),r=type==='get'?s.get(String(id)):type==='put'?s.put(value,String(id)):s.delete(String(id));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error||Error('Draft storage unavailable'))})}
-function persistDraft(id,model){const snapshot={key:model.key,intent:model.intent?{...model.intent}:null,details:{...model.details},poll:[...model.poll],days:model.days||0,schedule:model.schedule||'',cloudRevision:model.cloudRevision??null,slides:model.slides.map(s=>({blob:s.blob,original:s.original||s.blob,video:s.video,poster:s.poster,alt:s.alt,edit:s.edit||null,token:s.token||null,tokenAt:s.tokenAt||0,session:s.session||null}))};draftWrites=draftWrites.catch(e=>console.warn(e)).then(()=>draftOp('put',id,snapshot));return draftWrites}
+async function draftOp(type,id,value){const db=await dbDraft();return new Promise((ok,no)=>{const t=db.transaction('drafts',type==='get'?'readonly':'readwrite'),s=t.objectStore('drafts'),r=type==='get'?s.get(String(id)):type==='put'?s.put(value,String(id)):s.delete(String(id));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error||r.error||Error('Draft storage unavailable'))})}
+// Some WebKit storage contexts reject structured-cloned Blob values. Keep the
+// same account-scoped IndexedDB record, using typed binary data if needed.
+async function draftEncodeBlob(blob){return blob instanceof Blob?{bytes:await blob.arrayBuffer(),mime:blob.type}:null}
+function draftDecodeBlob(value){if(value instanceof Blob)return value;if(value?.bytes instanceof ArrayBuffer&&typeof value.mime==='string')return new Blob([value.bytes],{type:value.mime});return null}
+async function draftBinarySnapshot(snapshot){
+ const slides=[];
+ for(const s of snapshot.slides){const blob=await draftEncodeBlob(s.blob);if(!blob)throw Error('Media draft unavailable');
+  const original=s.original===s.blob?blob:await draftEncodeBlob(s.original);
+  slides.push({...s,blob,original:original||blob,poster:await draftEncodeBlob(s.poster)});
+ }
+ return {...snapshot,slides};
+}
+async function putDraftSnapshot(id,snapshot){
+ if(!draftBinary){
+  try{return await draftOp('put',id,snapshot)}
+  catch(e){if(!snapshot.slides.length||e?.name==='QuotaExceededError')throw e;console.warn('Native media draft write failed; trying binary format',e)}
+ }
+ const result=await draftOp('put',id,await draftBinarySnapshot(snapshot));draftBinary=true;return result;
+}
+function persistDraft(id,model){const snapshot={key:model.key,intent:model.intent?{...model.intent}:null,details:{...model.details},poll:[...model.poll],days:model.days||0,schedule:model.schedule||'',cloudRevision:model.cloudRevision??null,slides:model.slides.map(s=>({blob:s.blob,original:s.original||s.blob,video:s.video,poster:s.poster,alt:s.alt,edit:s.edit||null,token:s.token||null,tokenAt:s.tokenAt||0,session:s.session||null}))};draftWrites=draftWrites.catch(e=>console.warn(e)).then(()=>putDraftSnapshot(id,snapshot));return draftWrites}
 function clearDraft(id,expectedKey=null){draftWrites=draftWrites.catch(e=>console.warn(e)).then(async()=>{
  if(expectedKey===null)return draftOp('delete',id);
  const db=await dbDraft();return new Promise((ok,no)=>{const t=db.transaction('drafts','readwrite'),s=t.objectStore('drafts'),k=String(id),r=s.get(k);r.onsuccess=()=>{if(r.result?.key===expectedKey)s.delete(k)};t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error||Error('Draft storage unavailable'))})
  });return draftWrites}
 function disposeDraft(m){m?.slides?.forEach(s=>{URL.revokeObjectURL(s.preview);s.xhr?.abort()})}
 function cancelUpload(s,account){if(s.session&&!s.token&&account===me?.id&&navigator.onLine)write('p_chunk_cancel',{token:s.session}).catch(e=>console.warn('Upload cancellation deferred to expiry',e))}
-async function restoreDraft(id){await draftWrites.catch(e=>console.warn(e));try{const r=await draftOp('get',id);if(r){r.slides=(r.slides||[]).filter(s=>s.blob instanceof Blob).map(s=>({...s,preview:URL.createObjectURL(s.poster||s.blob),token:Date.now()-(s.tokenAt||0)<23*3600000?s.token:null}));return r}}catch(e){console.warn('Persistent media draft unavailable',e)}let r={};try{r=JSON.parse(localStorage.getItem('mpdraft:'+id)||'{}')}catch(e){console.debug(e)}return {key:r.key||key(),details:r.details||{},slides:[],poll:r.poll||[],days:r.days||0,schedule:r.schedule||'',cloudRevision:r.cloudRevision??null}}
+async function restoreDraft(id){await draftWrites.catch(e=>console.warn(e));try{const r=await draftOp('get',id);if(r){r.slides=(r.slides||[]).map(s=>{const blob=draftDecodeBlob(s.blob),original=draftDecodeBlob(s.original),poster=draftDecodeBlob(s.poster);if(!blob)throw Error('Stored draft media unavailable');return {...s,blob,original:original||blob,poster,preview:URL.createObjectURL(poster||blob),token:Date.now()-(s.tokenAt||0)<23*3600000?s.token:null}});return r}}catch(e){console.warn('Persistent media draft unavailable',e)}let r={};try{r=JSON.parse(localStorage.getItem('mpdraft:'+id)||'{}')}catch(e){console.debug(e)}return {key:r.key||key(),details:r.details||{},slides:[],poll:r.poll||[],days:r.days||0,schedule:r.schedule||'',cloudRevision:r.cloudRevision??null}}
 
 /* Author-only publishing job. Persist intent before leaving the composer;
  * a final request can be ambiguous, so never claim it was cancelled. */
