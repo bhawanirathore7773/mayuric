@@ -9,7 +9,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
 // Refuse to delete active accounts; the operator must quiesce account creation
 // and deletion during this cleanup. Numeric IDs must never be recycled.
-if(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()!=='1')throw new RuntimeException('Apply Posts v11 migration before cleanup');
+if(q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn()!=='1')throw new RuntimeException('Apply Posts v12 migration before cleanup');
 if(q('SELECT 1 FROM users WHERE id=?',[$target])->fetchColumn())throw new RuntimeException('Account still exists; no changes made');
 $files=[];$db->beginTransaction();
 try{
@@ -22,7 +22,7 @@ try{
  q('DELETE child FROM mv_post_comments child JOIN mv_post_comments parent ON child.parent_id=parent.id AND child.post_id=parent.post_id WHERE parent.user_id=?',[$target]);
  q('DELETE FROM mv_post_comments WHERE user_id=?',[$target]);
  q('DELETE FROM mv_post_comment_likes WHERE user_id=?',[$target]);
- foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
+ foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
  foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);
  q('DELETE FROM mv_post_reports WHERE reporter=?',[$target]);
  q('DELETE FROM notifs WHERE type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\') AND (user_id=? OR actor=?)',[$target,$target]);
