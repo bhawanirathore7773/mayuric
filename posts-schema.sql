@@ -71,3 +71,19 @@ CREATE TABLE IF NOT EXISTS mv_post_prefs (
 CREATE TABLE IF NOT EXISTS mv_post_shares (
  user_id BIGINT UNSIGNED NOT NULL,post_id BIGINT UNSIGNED NOT NULL,client_key CHAR(32) CHARACTER SET ascii NOT NULL,PRIMARY KEY(user_id,client_key),KEY(post_id),FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS mv_post_collections (
+ id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, ck CHAR(11) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+ user_id BIGINT UNSIGNED NOT NULL,name VARCHAR(60) NOT NULL,created INT UNSIGNED NOT NULL,
+ UNIQUE KEY owner_name(user_id,name), UNIQUE KEY owner_id(user_id,id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS mv_post_collection_items (
+ user_id BIGINT UNSIGNED NOT NULL,collection_id BIGINT UNSIGNED NOT NULL,post_id BIGINT UNSIGNED NOT NULL,
+ PRIMARY KEY(collection_id,post_id),KEY owner_save(user_id,post_id),KEY owner_collection(user_id,collection_id),
+ FOREIGN KEY(user_id,collection_id) REFERENCES mv_post_collections(user_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(user_id,post_id) REFERENCES mv_post_saves(user_id,post_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS mv_post_music (
+ post_id BIGINT UNSIGNED PRIMARY KEY,track VARCHAR(64) NOT NULL,start_sec SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
