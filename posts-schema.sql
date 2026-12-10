@@ -176,3 +176,9 @@ CREATE TABLE IF NOT EXISTS mv_post_file_gc (
  queued INT UNSIGNED NOT NULL, attempts INT UNSIGNED NOT NULL DEFAULT 0,
  next_try INT UNSIGNED NOT NULL, KEY due(next_try,file)
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_publish_attempts (
+ user_id BIGINT UNSIGNED NOT NULL,client_key CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ pk CHAR(11) CHARACTER SET ascii COLLATE ascii_bin NULL,created INT UNSIGNED NOT NULL,
+ PRIMARY KEY(user_id,client_key)
+) ENGINE=InnoDB;
