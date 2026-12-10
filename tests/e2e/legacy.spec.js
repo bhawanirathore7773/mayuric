@@ -45,6 +45,25 @@ test('legacy HTTP: profiles, search, requests, direct chat, Stories, notificatio
   expect((await json(a.c,'inbox',{params:{mode:'normal'}})).some(r=>r.tk===tk)).toBe(false);
   expect((await json(a.c,'inbox',{params:{mode:'archived'}})).some(r=>r.tk===tk)).toBe(true);
   await call(a.c,'chat_pref',{data:{tk,action:'unarchive'}});
+  // Loopback fixture explicitly transports the Secure grant cookie for HTTP
+  // requests; production cookie policy is unchanged and separately checked.
+  const grant=await call(a.c,'chat_secret_set',{data:{kind:'pin',secret:'123456',password}});
+  const setCookies=grant.headersArray().filter(h=>h.name.toLowerCase()==='set-cookie').map(h=>h.value);
+  const grantHeader=setCookies.find(h=>h.startsWith('mv_chat_grant='));expect(grantHeader).toMatch(/;\s*secure/i);expect(grantHeader).toMatch(/;\s*httponly/i);expect(grantHeader).toMatch(/samesite=strict/i);
+  const cookieParts=(await a.c.cookies()).filter(c=>c.name!=='mv_chat_grant').map(c=>c.name+'='+c.value);
+  const headers={Cookie:[...cookieParts,grantHeader.split(';')[0]].join('; ')};
+  await call(a.c,'chat_pref',{data:{tk,action:'lock'},headers});
+  await call(a.c,'chat_relock',{data:{},headers});
+  await call(a.c,'messages',{params:{t:tk},status:403,headers});
+  await call(a.c,'img',{params:{f:file},status:404,headers});
+  await call(a.c,'chat_unlock',{data:{secret:'000000'},status:403});
+  const unlock=await call(a.c,'chat_unlock',{data:{secret:'123456'}});
+  const newGrant=unlock.headersArray().filter(h=>h.name.toLowerCase()==='set-cookie').map(h=>h.value).find(h=>/^mv_chat_grant=[a-f0-9]{64};/.test(h));
+  expect(newGrant).toBeTruthy();
+  const unlocked={Cookie:[...cookieParts,newGrant.split(';')[0]].join('; ')};
+  await call(a.c,'messages',{params:{t:tk},headers:unlocked});
+  await call(a.c,'chat_pref',{data:{tk,action:'unlock'},headers:unlocked});
+  await call(a.c,'chat_relock',{data:{},headers:unlocked});
   await call(b.c,'unsend',{data:{id:uploaded.id}});
   await call(a.c,'img',{params:{f:file},status:404});
   const story=await json(a.c,'s_post',{multipart:{kind:'img',file:photo,text:'Fixture Story',ment:JSON.stringify([x.username])}});
