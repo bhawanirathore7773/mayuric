@@ -2,14 +2,14 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v9'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v10'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
     q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1')");
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1'),('mv_posts_v4','1'),('mv_posts_v5','1'),('mv_posts_v6','1'),('mv_posts_v7','1'),('mv_posts_v8','1'),('mv_posts_v9','1'),('mv_posts_v10','1')");
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v9') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v10') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -99,6 +99,26 @@ function p_review_actions($a,$in,$uid){
  }
  err('Not available',404);
 }
+// Internal aliases and authenticated numeric IDs only, never user-provided SQL.
+function p_comment_visible($alias,$viewer){
+ $u=(int)$viewer;
+ return "$alias.deleted_at IS NULL AND $alias.hidden=0 AND EXISTS(SELECT 1 FROM users cmu WHERE cmu.id=$alias.user_id)
+ AND NOT EXISTS(SELECT 1 FROM blocks cmb WHERE (cmb.blocker=$u AND cmb.blocked=$alias.user_id) OR (cmb.blocked=$u AND cmb.blocker=$alias.user_id))
+ AND ($alias.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments cp JOIN users cpu ON cpu.id=cp.user_id WHERE cp.id=$alias.parent_id AND cp.post_id=$alias.post_id AND cp.deleted_at IS NULL AND cp.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks cbp WHERE (cbp.blocker=$u AND cbp.blocked=cp.user_id) OR (cbp.blocked=$u AND cbp.blocker=cp.user_id))))";
+}
+function p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid){
+ preg_match_all('/(?<![A-Za-z0-9_])@([A-Za-z0-9_]{1,20})(?![A-Za-z0-9_])/u',$body,$m);
+ $names=$hidden?[]:array_slice(array_unique(array_map('strtolower',$m[1])),0,20);
+ $old=array_map('intval',q('SELECT user_id FROM mv_post_comment_mentions WHERE comment_id=?',[$cid])->fetchAll(PDO::FETCH_COLUMN));$users=[];
+ if($names){$ph=implode(',',array_fill(0,count($names),'?'));$users=array_map('intval',q('SELECT id FROM users WHERE username IN ('.$ph.') AND id<>?',array_merge($names,[$uid]))->fetchAll(PDO::FETCH_COLUMN));}
+ foreach(array_diff($old,$users) as $target)q('DELETE FROM mv_post_comment_mentions WHERE comment_id=? AND user_id=?',[$cid,$target]);
+ $push=[];foreach($users as $target){
+   if(!q('INSERT IGNORE INTO mv_post_comment_mentions VALUES(?,?)',[$cid,$target])->rowCount())continue;
+   if(q('SELECT 1 FROM mv_post_comments cm JOIN mv_posts p ON p.id=cm.post_id JOIN users a ON a.id=p.user_id WHERE cm.id=? AND p.id=? AND '.p_vis($target).' AND '.p_comment_visible('cm',$target),[$cid,$id])->fetchColumn()&&p_notify($target,'pcmention',$pk))$push[]=$target;
+ }
+ return $push;
+}
+
 function p_caption_mentions($id,$pk,$caption,$uid){
  preg_match_all('/(?<![A-Za-z0-9_])@([A-Za-z0-9_]{1,20})(?![A-Za-z0-9_])/u',$caption,$m);
  $names=array_slice(array_unique(array_map('strtolower',$m[1])),0,20);$old=q('SELECT user_id FROM mv_post_mentions WHERE post_id=?',[$id])->fetchAll(PDO::FETCH_COLUMN);$users=[];
@@ -212,9 +232,9 @@ function p_tags($id,$caption) {
     foreach($tags as $t){if(class_exists('Normalizer'))$t=Normalizer::normalize($t,Normalizer::FORM_KC);q('INSERT IGNORE INTO mv_post_tags VALUES(?,?)',[$id,mb_strtolower($t)]);}
 }
 function p_notif_where($uid) {
- $types="n.type IN('plike','pcomment','preply','pmention','pquote','pcollab')";if(!p_enabled())return ' AND NOT ('.$types.')';$u=(int)$uid;
+ $types="n.type IN('plike','pcomment','preply','pmention','pcmention','pquote','pcollab')";if(!p_enabled())return ' AND NOT ('.$types.')';$u=(int)$uid;
  // Re-check recipient and actor access. Actor may have unfollowed or been removed from Close Friends.
- return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).' AND (n.type<>\'pmention\' OR EXISTS(SELECT 1 FROM mv_post_mentions pm WHERE pm.post_id=p.id AND pm.user_id='.$u.' AND n.actor=p.user_id)) AND (n.type<>\'pcollab\' OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND c.user_id='.$u.' AND c.status=0 AND '.p_collab_eligible().')) AND (n.type<>\'pquote\' OR EXISTS(SELECT 1 FROM mv_post_quotes z JOIN mv_posts src ON src.id=z.source_id JOIN users sa ON sa.id=src.user_id JOIN mv_post_remix_prefs mp ON mp.post_id=src.id AND mp.enabled=1 WHERE z.post_id=p.id AND src.user_id='.$u.' AND sa.priv=0 AND src.audience=0 AND src.sensitive=0 AND src.deleted_at IS NULL AND src.archived=0 AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type=0 AND sr.target_id=src.id AND sr.state=2) AND src.publish_at<=UNIX_TIMESTAMP() AND (src.expires IS NULL OR src.expires>UNIX_TIMESTAMP()))) AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
+ return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).' AND (n.type<>\'pcmention\' OR EXISTS(SELECT 1 FROM mv_post_comment_mentions mm JOIN mv_post_comments cm ON cm.id=mm.comment_id WHERE cm.post_id=p.id AND cm.user_id=n.actor AND mm.user_id='.$u.' AND '.p_comment_visible('cm',$u).')) AND (n.type<>\'pmention\' OR EXISTS(SELECT 1 FROM mv_post_mentions pm WHERE pm.post_id=p.id AND pm.user_id='.$u.' AND n.actor=p.user_id)) AND (n.type<>\'pcollab\' OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND c.user_id='.$u.' AND c.status=0 AND '.p_collab_eligible().')) AND (n.type<>\'pquote\' OR EXISTS(SELECT 1 FROM mv_post_quotes z JOIN mv_posts src ON src.id=z.source_id JOIN users sa ON sa.id=src.user_id JOIN mv_post_remix_prefs mp ON mp.post_id=src.id AND mp.enabled=1 WHERE z.post_id=p.id AND src.user_id='.$u.' AND sa.priv=0 AND src.audience=0 AND src.sensitive=0 AND src.deleted_at IS NULL AND src.archived=0 AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type=0 AND sr.target_id=src.id AND sr.state=2) AND src.publish_at<=UNIX_TIMESTAMP() AND (src.expires IS NULL OR src.expires>UNIX_TIMESTAMP()))) AND NOT EXISTS(SELECT 1 FROM blocks ab WHERE (ab.blocker=n.actor AND ab.blocked=p.user_id) OR (ab.blocked=n.actor AND ab.blocker=p.user_id)) AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
 }
 function p_notify($to,$type,$pk) {
     global $uid;if($to==$uid||is_blocked($uid,$to))return false;
@@ -616,7 +636,7 @@ function posts_action($a,$in,$post) {
    foreach(array_unique($keys) as $k){if(!is_string($k)||!preg_match('/^[A-Za-z0-9]{11}$/D',$k))continue;$db->beginTransaction();$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);$db->commit();}out(['ok'=>1]);
  }
  if($a==='p_story')rl('sp:'.$uid,20,3600);if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report')rl('postreport:'.$uid,20,3600);
- $db->beginTransaction();$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;
+ $db->beginTransaction();$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;$targets=[];
  switch($a){
  case 'p_react':
    $emoji=p_enum($in['emoji']??0,6);$old=q('SELECT emoji FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();
@@ -642,11 +662,12 @@ function posts_action($a,$in,$post) {
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
    $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
-   if($n&&!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk);}break;
+   if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk);}$targets=p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid);}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
-   $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
+   $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body,parent_id FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if(!$c||$c['deleted_at']||($c['hidden']&&$uid!=$c['user_id']&&$uid!=$to)||is_blocked($uid,$c['user_id']))err('Comment unavailable',404);
-   if($a==='p_cmt_edit'){if(q('SELECT 1 FROM mv_post_voice WHERE comment_id=?',[$cid])->fetchColumn())err('Voice comments cannot be edited',403);if($uid!=$c['user_id']||$c['created']<time()-900)err('Edit window ended',403);$b=p_text($in['body']??'',1000);if($b==='')err('Write a comment');p_gif($b);$hidden=0;$words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($b,trim($word))!==false)$hidden=1;q('UPDATE mv_post_comments SET body=?,hidden=?,edited_at=UNIX_TIMESTAMP() WHERE id=?',[$b,$hidden,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)+?,0) WHERE id=?',[(int)$c['hidden']-$hidden,$id]);}
+   if($c['parent_id']&&$a!=='p_cmt_del'&&!q('SELECT 1 FROM mv_post_comments cp WHERE cp.id=? AND cp.post_id=? AND '.p_comment_visible('cp',$uid),[$c['parent_id'],$id])->fetchColumn())err('Comment unavailable',404);
+   if($a==='p_cmt_edit'){if(q('SELECT 1 FROM mv_post_voice WHERE comment_id=?',[$cid])->fetchColumn())err('Voice comments cannot be edited',403);if($uid!=$c['user_id']||$c['created']<time()-900)err('Edit window ended',403);$b=p_text($in['body']??'',1000);if($b==='')err('Write a comment');p_gif($b);$hidden=0;$words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($b,trim($word))!==false)$hidden=1;q('UPDATE mv_post_comments SET body=?,hidden=?,edited_at=UNIX_TIMESTAMP() WHERE id=?',[$b,$hidden,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)+?,0) WHERE id=?',[(int)$c['hidden']-$hidden,$id]);$targets=p_comment_mentions($id,$pk,$cid,$b,$hidden,$uid);}
    if($a==='p_cmt_del'){if($uid!=$c['user_id']&&$uid!=$to)err('Not allowed',403);$n=(int)q('SELECT COUNT(*) FROM mv_post_comments WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL AND hidden=0',[$id,$cid,$cid])->fetchColumn();q('DELETE v FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.post_id=? AND (c.id=? OR c.parent_id=?)',[$id,$cid,$cid]);q('UPDATE mv_post_comments SET deleted_at=UNIX_TIMESTAMP() WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL',[$id,$cid,$cid]);q('UPDATE mv_posts SET cmt_c=GREATEST(CAST(cmt_c AS SIGNED)-?,0) WHERE id=?',[$n,$id]);}
    if($a==='p_cmt_like'){$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);if(!empty($in['on']))q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
@@ -655,5 +676,5 @@ function posts_action($a,$in,$post) {
    if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid)q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
  default:err('Unknown posts action',404);
  }
- $db->commit();if($notify)p_event_push($to,$result);out($result);
+ if($notify)array_unshift($targets,$to);$db->commit();p_push_many($targets,$result);
 }

@@ -164,3 +164,9 @@ CREATE TABLE IF NOT EXISTS mv_post_review_log (
  moderator BIGINT UNSIGNED NOT NULL,state TINYINT UNSIGNED NOT NULL,reason VARCHAR(200) NOT NULL,created INT UNSIGNED NOT NULL,
  KEY case_history(case_key,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS mv_post_comment_mentions (
+ comment_id BIGINT UNSIGNED NOT NULL,user_id BIGINT UNSIGNED NOT NULL,
+ PRIMARY KEY(comment_id,user_id),KEY recipient(user_id,comment_id),
+ FOREIGN KEY(comment_id) REFERENCES mv_post_comments(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
