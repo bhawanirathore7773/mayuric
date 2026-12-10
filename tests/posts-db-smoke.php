@@ -264,6 +264,11 @@ try{
 
 $comment=['pk'=>$real,'parent'=>0,'body'=>'Hey @carol','client_key'=>bin2hex(random_bytes(16))];action(2,'p_cmt_add',$comment);action(2,'p_cmt_add',$comment);
 $list=action(3,'p_cmt_list',null,['pk'=>$real]);check(count($list['items'])===1,'real comment idempotency');
+$card=action(3,'p_get',null,['pk'=>$real]);check($card['comment_preview']['body']===$comment['body']&&$card['comment_preview']['username']==='bob','plain text visible comment preview');
+q('INSERT IGNORE INTO follows VALUES(3,2,1)');action(2,'p_react',['pk'=>$real,'emoji'=>1]);
+check(action(3,'p_get',null,['pk'=>$real])['followed_liker']==='bob','followed liker summary visible on public post');
+q('UPDATE mv_posts SET hide_likes=1 WHERE pk=?',[$real]);$hidden=action(3,'p_get',null,['pk'=>$real]);check($hidden['like_c']===null&&$hidden['followed_liker']===null,'hidden counts suppress liker identity');q('UPDATE mv_posts SET hide_likes=0 WHERE pk=?',[$real]);
+q('INSERT INTO blocks VALUES(3,2)');$blockedCard=action(3,'p_get',null,['pk'=>$real]);check($blockedCard['comment_preview']===null&&$blockedCard['followed_liker']===null,'blocked author suppressed in previews and liker summary');q('DELETE FROM blocks WHERE blocker=3 AND blocked=2');action(2,'p_react',['pk'=>$real,'emoji'=>0]);q('DELETE FROM follows WHERE follower_id=3 AND followee_id=2');
 $other=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Other post']))['pk'];
 action(2,'p_cmt_add',array_replace($comment,['pk'=>$other]),[],409);
 check(count(action(2,'p_cmt_list',null,['pk'=>$other])['items'])===0,'cross-post comment attempt conflict without mutation');
@@ -284,6 +289,7 @@ $decision=['case_key'=>$case['case_key'],'state'=>2,'reason'=>'Reviewed test fix
 action(2,'p_review_decide',$decision,[],404);
 $reply=array_replace($comment,['parent'=>$cid,'body'=>'Reply @carol','client_key'=>bin2hex(random_bytes(16))]);action(1,'p_cmt_add',$reply);
 $replyId=action(3,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid])['items'][0]['id'];
+$rootComment=action(3,'p_cmt_list',null,['pk'=>$real])['items'][0];check((int)$rootComment['reply_count']===1&&(int)$rootComment['creator_replied']===1,'visible reply count and creator replied badge');
 $focus=action(3,'p_cmt_list',null,['pk'=>$real,'focus'=>$replyId]);check($focus['focused']&&(int)$focus['parent']===(int)$cid&&count($focus['items'])===1&&(int)$focus['items'][0]['id']===(int)$replyId,'focused reply returns only authorized thread target');
 // Synthetic voice bytes on the reply exercise access revocation, not audio codecs.
 q('INSERT INTO mv_post_voice_policy VALUES(1,1) ON DUPLICATE KEY UPDATE enabled=1');q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$replyId,hash('sha256','voice-fixture'),'audio/webm','voice-fixture']);
@@ -296,6 +302,7 @@ check(collect_action(start_action(2,'p_voice_media',null,['pk'=>$real,'comment'=
 check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2,'visible reply included before quarantine');
 $jobs=[start_action(3,'p_review_decide',$decision),start_action(3,'p_review_decide',$decision)];$statuses=[];foreach($jobs as $job)$statuses[]=json_decode(collect_action($job,200,true),true,512,JSON_THROW_ON_ERROR)['status'];sort($statuses);check($statuses===[200,409],'concurrent moderation accepts one versioned decision');
 check(count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===0&&(int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===0,'quarantine suppresses parent and replies and reconciles counter');
+check(action(2,'p_get',null,['pk'=>$real])['comment_preview']===null,'quarantined comment excluded from card preview');
 action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
 action(2,'p_cmt_list',null,['pk'=>$real,'focus'=>$replyId],404);
 action(2,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid],404);action(2,'p_cmt_like',['pk'=>$real,'comment'=>$cid,'on'=>true],[],404);
