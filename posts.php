@@ -151,7 +151,7 @@ function p_grid_order($uid,$in){
  global $db;$keys=$in['keys']??null;if(!is_array($keys)||count($keys)>100)err('Reorder up to 100 posts');
  foreach($keys as $k)if(!is_string($k)||!preg_match('/^[A-Za-z0-9]{11}$/D',$k))err('Invalid post');
  if(count(array_unique($keys))!==count($keys))err('Duplicate post');
- $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$rows=[];
+ $db->beginTransaction();mv_lock_accounts($uid);$rows=[];
  if($keys){$ph=implode(',',array_fill(0,count($keys),'?'));$rows=q('SELECT p.id,p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND p.user_id=? AND p.pinned_at IS NULL AND '.p_vis($uid).' FOR UPDATE',array_merge($keys,[$uid]))->fetchAll();if(count($rows)!==count($keys))err('Only your available unpinned posts can be reordered',404);}
  q('DELETE g FROM mv_post_grid_order g JOIN mv_posts p ON p.id=g.post_id WHERE p.user_id=?',[$uid]);$ids=array_column($rows,'id','pk');$rank=count($keys);
  foreach($keys as $k)q('INSERT INTO mv_post_grid_order VALUES(?,?)',[$ids[$k],$rank--]);
@@ -337,7 +337,7 @@ function p_quote_create($in,$uid) {
  global $db;
  rl('postcreate:'.$uid,20,3600);$key=p_key($in['client_key']??'');$caption=p_text($in['caption']??'',2200);if($caption==='')err('Add your own thought');
  if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');
- $aud=p_enum($in['audience']??0,3);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ $aud=p_enum($in['audience']??0,3);$db->beginTransaction();mv_lock_accounts($uid);
  $old=q('SELECT pk FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn();if($old){$db->commit();out(['pk'=>$old]);}
  if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=50)err('Daily post limit reached',429);
  $source=p_remix_source($in['source']??'',$uid);$pk=p_pk();
@@ -456,7 +456,7 @@ function p_upload_actions($a,$in,$uid){
  $token=p_key($input['token']??'');
  if($a==='p_chunk_start'){
    rl('postchunkstart:'.$uid,30,3600);$total=filter_var($in['total']??null,FILTER_VALIDATE_INT);if(!$total||$total<1||$total>p_video_limit())err('Video exceeds upload limit',413);
-   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   $db->beginTransaction();mv_lock_accounts($uid);
    $old=q('SELECT user_id,total,received,completed,updated FROM mv_post_uploads WHERE token=? FOR UPDATE',[$token])->fetch();
    if($old){if((int)$old['user_id']!==(int)$uid)err('Upload session unavailable',404);if((int)$old['total']!==$total)err('Upload size changed',409);
       if((int)$old['updated']<=time()-86400)err('Upload session expired or unavailable',404);
@@ -466,7 +466,7 @@ function p_upload_actions($a,$in,$uid){
    q('INSERT INTO mv_post_uploads(token,user_id,total,created,updated) VALUES(?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$token,$uid,$total]);$db->commit();out(['received'=>0,'completed'=>false]);
  }
  if($a==='p_chunk_cancel'){
-   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   $db->beginTransaction();mv_lock_accounts($uid);
    // Cancellation is intentionally idempotent and does not disclose foreign tokens.
    q('DELETE FROM mv_post_uploads WHERE token=? AND user_id=? AND completed=0',[$token,$uid]);$db->commit();out(['ok'=>1]);
  }
@@ -481,7 +481,7 @@ function p_upload_actions($a,$in,$uid){
    q('INSERT INTO mv_post_chunks VALUES(?,?,?,?)',[$token,$offset,$data,$digest]);q('UPDATE mv_post_uploads SET received=received+?,updated=UNIX_TIMESTAMP() WHERE token=?',[$n,$token]);$db->commit();out(['received'=>$received+$n]);
  }
  if($a==='p_chunk_finish'){
-   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_upload_row($token,$uid,true);
+   $db->beginTransaction();mv_lock_accounts($uid);$r=p_upload_row($token,$uid,true);
    if($r['completed']){if(!q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetchColumn())err('Upload expired or unavailable',409);$db->commit();out(['token'=>$token]);}
    if((int)$r['received']!==(int)$r['total'])err('Upload incomplete',409);
    $poster=$_FILES['poster']??null;p_upload_file($poster,min(p_limit(),10000000));
@@ -516,7 +516,7 @@ function p_draft_actions($a,$in,$uid){
    $name=$m[$v==='full'?'fullfile':'file'];$path=p_path($name);if(!is_file($path))err('Draft media unavailable',404);
    header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][pathinfo($name,PATHINFO_EXTENSION)]));header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');header('Content-Disposition: inline; filename="'.$name.'"');header('Content-Length: '.filesize($path));readfile($path);exit;
  }
- rl('postdraft:'.$uid,60,3600);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ rl('postdraft:'.$uid,60,3600);$db->beginTransaction();mv_lock_accounts($uid);
  $old=q('SELECT client_key,revision,updated FROM mv_post_drafts WHERE user_id=? FOR UPDATE',[$uid])->fetch();
  if($old&&(int)$old['updated']<=time()-86400){q('DELETE FROM mv_post_drafts WHERE user_id=?',[$uid]);$old=false;}
  $rev=$in['revision']??null;if(($old&&$old['revision']!==$rev)||(!$old&&$rev!==null))err('Cloud draft changed on another device',409);
@@ -549,7 +549,7 @@ function p_voice_add($uid){
  rl('postvoice:'.$uid,10,3600);$pk=$_POST['pk']??'';$key=p_key($_POST['client_key']??'');$parent=filter_var($_POST['parent']??0,FILTER_VALIDATE_INT);if($parent===false||$parent<0)err('Invalid reply');
  $f=$_FILES['voice']??null;$mime=p_upload_file($f,min(p_limit(),1000000));$types=['audio/webm'=>'audio/webm','video/webm'=>'audio/webm','audio/mp4'=>'audio/mp4','audio/x-m4a'=>'audio/mp4','video/mp4'=>'audio/mp4','audio/ogg'=>'audio/ogg','application/ogg'=>'audio/ogg'];
  if(!isset($types[$mime]))err('Unsupported recording format');$data=file_get_contents($f['tmp_name']);if($data===false)throw new RuntimeException('Recording read failed');$hash=hash('sha256',$data);
- $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];
+ $db->beginTransaction();mv_lock_accounts($uid);$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];
  if(!p_voice_allowed($to)||($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to)))))err('Voice comments are not enabled',403);
  if($parent&&!q('SELECT 1 FROM mv_post_comments c JOIN users a ON a.id=c.user_id WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$id,$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);
  $old=q('SELECT c.id,c.post_id,c.parent_id,v.digest FROM mv_post_comments c LEFT JOIN mv_post_voice v ON v.comment_id=c.id WHERE c.user_id=? AND c.client_key=?',[$uid,$key])->fetch();
@@ -620,7 +620,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_quote_remove'){$db->beginTransaction();$r=p_owner($in['pk']??'',$uid,true);$quote=$in['quote']??'';if(!is_string($quote)||!preg_match('/^[A-Za-z0-9]{11}$/D',$quote))err('Quote unavailable',404);q('DELETE z FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.post_id WHERE z.source_id=? AND p.pk=?',[$r['id'],$quote]);$db->commit();out(['ok'=>1]);}
  if($a==='p_collections'){if(isset($_GET['pk'])){$r=p_available($_GET['pk'],$uid);out(['items'=>q('SELECT c.ck,c.name,c.created,EXISTS(SELECT 1 FROM mv_post_collection_items i WHERE i.collection_id=c.id AND i.post_id=?) member FROM mv_post_collections c WHERE c.user_id=? ORDER BY c.created DESC,c.id DESC LIMIT 100',[$r['id'],$uid])->fetchAll()]);}out(['items'=>q('SELECT ck,name,created FROM mv_post_collections WHERE user_id=? ORDER BY created DESC,id DESC LIMIT 100',[$uid])->fetchAll()]);}
  if(in_array($a,['p_col_create','p_col_rename','p_col_del'],true)){
-   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   $db->beginTransaction();mv_lock_accounts($uid);
    if($a==='p_col_create'){$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');$old=q('SELECT ck,name FROM mv_post_collections WHERE user_id=? AND name=?',[$uid,$name])->fetch();if($old){$db->commit();out($old);}if((int)q('SELECT COUNT(*) FROM mv_post_collections WHERE user_id=?',[$uid])->fetchColumn()>=100)err('Collection limit reached',409);$ck=p_pk();q('INSERT INTO mv_post_collections(ck,user_id,name,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$ck,$uid,$name]);$db->commit();out(['ck'=>$ck,'name'=>$name]);}
    $c=p_collection($in['collection']??'',$uid);if($a==='p_col_del')q('DELETE FROM mv_post_collections WHERE id=? AND user_id=?',[$c['id'],$uid]);else{$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');if(q('SELECT 1 FROM mv_post_collections WHERE user_id=? AND name=? AND id<>?',[$uid,$name,$c['id']])->fetchColumn())err('That collection already exists',409);q('UPDATE mv_post_collections SET name=? WHERE id=? AND user_id=?',[$name,$c['id'],$uid]);}$db->commit();out(['ok'=>1]);
  }
@@ -633,7 +633,7 @@ function posts_action($a,$in,$post) {
  }
  if($a==='p_cf_list'){out(q('SELECT a.username,a.name FROM mv_post_cf c JOIN users a ON a.id=c.peer_id WHERE c.user_id=? AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.user_id AND b.blocked=c.peer_id) OR (b.blocker=c.peer_id AND b.blocked=c.user_id)) LIMIT 100',[$uid])->fetchAll());}
  if($a==='p_prefs_get'){out(q('SELECT hidden_words,quiet FROM mv_post_prefs WHERE user_id=?',[$uid])->fetch()?:['hidden_words'=>'','quiet'=>0]);}
- if($a==='p_prefs'){$words=p_text($in['hidden_words']??'',1000);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);q('INSERT INTO mv_post_prefs VALUES(?,?,?) ON DUPLICATE KEY UPDATE hidden_words=VALUES(hidden_words),quiet=VALUES(quiet)',[$uid,$words,!empty($in['quiet'])?1:0]);if(array_key_exists('voice_comments',$in))q('INSERT INTO mv_post_voice_policy VALUES(?,?) ON DUPLICATE KEY UPDATE enabled=VALUES(enabled)',[$uid,!empty($in['voice_comments'])?1:0]);$db->commit();out(['ok'=>1]);}
+ if($a==='p_prefs'){$words=p_text($in['hidden_words']??'',1000);$db->beginTransaction();mv_lock_accounts($uid);q('INSERT INTO mv_post_prefs VALUES(?,?,?) ON DUPLICATE KEY UPDATE hidden_words=VALUES(hidden_words),quiet=VALUES(quiet)',[$uid,$words,!empty($in['quiet'])?1:0]);if(array_key_exists('voice_comments',$in))q('INSERT INTO mv_post_voice_policy VALUES(?,?) ON DUPLICATE KEY UPDATE enabled=VALUES(enabled)',[$uid,!empty($in['voice_comments'])?1:0]);$db->commit();out(['ok'=>1]);}
  if($a==='p_cf'||$a==='p_mute'){
    $peer=q('SELECT id FROM users WHERE username=?',[p_text($in['username']??'',20)])->fetchColumn();if(!$peer||$peer==$uid||is_blocked($uid,$peer))err('Account unavailable',404);
    $table=$a==='p_cf'?'mv_post_cf':'mv_post_mutes';if(!empty($in['on']))q("INSERT IGNORE INTO $table VALUES(?,?)",[$uid,$peer]);else q("DELETE FROM $table WHERE user_id=? AND peer_id=?",[$uid,$peer]);out(['ok'=>1]);
@@ -641,7 +641,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_up'){
    rl('postup:'.$uid,60,3600);$f=$_FILES['media']??null;$mime=p_upload_file($f,p_limit());$made=[];$kind=0;
    // Serialize quota check per account, including simultaneous tabs.
-   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   $db->beginTransaction();mv_lock_accounts($uid);
    if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+filesize($f['tmp_name'])>100000000)err('Upload quota reached',429);
    try{
      if($mime==='video/mp4'){$dur=p_mp4_duration($f['tmp_name']);if($dur<=0||$dur>120)err('Use a standard MP4 video up to 2 minutes');$poster=$_FILES['poster']??null; // Validate before generating any files.
@@ -651,7 +651,7 @@ function posts_action($a,$in,$post) {
    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));throw $e;}
  }
  if($a==='p_create'){
-   $key=p_key($in['client_key']??'');rl('postcreate:'.$uid,20,3600);$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+   $key=p_key($in['client_key']??'');rl('postcreate:'.$uid,20,3600);$db->beginTransaction();mv_lock_accounts($uid);
    $existing=q('SELECT pk FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn();if($existing){$db->commit();out(['pk'=>$existing]);}
    if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=50)err('Daily post limit reached',429);
    $caption=p_text($in['caption']??'',2200);$slides=$in['media']??[];$opts=$in['poll']??[];
@@ -671,7 +671,7 @@ function posts_action($a,$in,$post) {
  $pk=$post?($in['pk']??''):($_GET['pk']??'');
  if(in_array($a,['p_edit','p_del','p_restore','p_archive','p_pin','p_purge','p_insights'],true)){
    if($a==='p_insights'){$r=p_owner($pk,$uid);out(q('SELECT like_c,cmt_c,save_c,share_c,view_c FROM mv_posts WHERE id=?',[$r['id']])->fetch());}
-   $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];$targets=[];
+   $db->beginTransaction();mv_lock_accounts($uid);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];$targets=[];
    if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??'',2200);if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,`sensitive`=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??0,3),p_enum($in['comments_mode']??0,2),!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,p_text($in['place']??'',60),p_text($in['vibe']??'',24),$id]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);}
    if($a==='p_del')q('UPDATE mv_posts SET deleted_at=COALESCE(deleted_at,UNIX_TIMESTAMP()),pinned_at=NULL WHERE id=?',[$id]);
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL,pinned_at=NULL WHERE id=?',[$id]);}
@@ -690,12 +690,12 @@ function posts_action($a,$in,$post) {
  if($a==='p_view'){
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
    $keys=array_values(array_unique(array_filter($keys,fn($k)=>is_string($k)&&preg_match('/^[A-Za-z0-9]{11}$/D',$k))));
-   foreach($keys as $k){$db->beginTransaction();$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);$db->commit();}out(['ok'=>1]);
+   foreach($keys as $k){mv_db_transaction(function()use($k,$uid){$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);});}out(['ok'=>1]);
  }
  if($a==='p_story')rl('sp:'.$uid,20,3600);if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report')rl('postreport:'.$uid,20,3600);
  $db->beginTransaction();
  // Serialize comment attempts and collection membership against actor-owned edits/deletion.
- if(in_array($a,['p_cmt_add','p_col_item'],true))q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ if(in_array($a,['p_cmt_add','p_col_item'],true))mv_lock_accounts($uid);
  $r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;$targets=[];
  switch($a){
  case 'p_react':
