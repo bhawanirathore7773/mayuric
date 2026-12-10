@@ -157,3 +157,7 @@ body[data-post-route=home] .shell,body[data-post-route=page] .shell{grid-templat
 /* No global create button in the bottom/side navigation; Home header owns it. */
 #nav [data-mp-create],#nav .mp-nav{display:none!important}
 body:not([data-post-route=home]) #list .mp-top-create{display:none}
+
+/* Four fixed destinations, independent of Posts feature state and route. */
+#nav > :not(.brand):not(a[href="#/home"]):not(a[href="#/chats"]):not(a[href="#/search"]):not(a[href="#/me"]){display:none!important}
+#nav a[href="#/alerts"]{display:none!important}.hh .mp-story-fallback{margin:0}.hh .mp-header-actions{margin-left:auto}

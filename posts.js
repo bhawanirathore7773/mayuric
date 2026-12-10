@@ -244,9 +244,15 @@ function createMenu(){
   m.append(list)
  })
 }
-function nav(){const nav=Q('#nav');if(!nav)return;A('[data-mp-create],.mp-nav',nav).forEach(b=>b.remove());const isHome=(location.hash||'#/home')==='#/home'&&lm==='home';const header=isHome&&cfg?.enabled?Q('#list .hh'):null;nav.classList.toggle('mp-home-nav',!!header);if(!header){A('#list .mp-top-create,#list .mp-header-actions').forEach(b=>b.remove());const fallback=Q('#list .mp-story-fallback');if(fallback)fallback.hidden=!isHome;return}
- if(header){Q('[data-mp-create]',nav)?.remove();const fallback=Q('.mp-story-fallback',header);if(fallback)fallback.hidden=true;let actions=Q('.mp-header-actions',header);if(!actions){const create=btn('＋',createMenu,'mp-top-create');create.dataset.mpCreate='1';create.setAttribute('aria-label','Create');create.setAttribute('aria-haspopup','dialog');const logo=Q('.logo2',header);if(logo)logo.after(create);else header.prepend(create);actions=node('div','mp-header-actions');const alerts=node('a','mp-top-alerts');alerts.href='#/alerts';alerts.innerHTML=ic(BELL);actions.append(alerts);header.append(actions)}const alerts=Q('.mp-top-alerts',actions);Q('.mp-alert-badge',alerts)?.remove();if(nu)alerts.append(node('span','mp-alert-badge',nu>99?'99+':nu));alerts.setAttribute('aria-label',nu?'Notifications, '+nu+' unread':'Notifications')}
- paintPublishing()}
+function nav(){
+ const nav=Q('#nav');if(!nav)return;A('[data-mp-create],.mp-nav',nav).forEach(b=>b.remove());
+ const isHome=(location.hash||'#/home')==='#/home'&&lm==='home',header=isHome?Q('#list .hh'):null;
+ if(!header){A('#list .mp-top-create,#list .mp-header-actions').forEach(b=>b.remove());return}
+ if(!cfg?.enabled){Q('.mp-top-create',header)?.remove();const fallback=Q('.mp-story-fallback',header);if(fallback)fallback.hidden=false;updateHomeBell();return}
+ const fallback=Q('.mp-story-fallback',header);if(fallback)fallback.hidden=true;
+ if(!Q('.mp-top-create',header)){const create=btn('＋',createMenu,'mp-top-create');create.dataset.mpCreate='1';create.setAttribute('aria-label','Create');create.setAttribute('aria-haspopup','dialog');const logo=Q('.logo2',header);if(logo)logo.after(create);else header.prepend(create)}
+ updateHomeBell();paintPublishing()
+}
 function search(){const n=epoch;config().then(c=>{if(c?.enabled&&n===epoch&&Q('#sr')&&!Q('.mp-search-link'))Q('#sr').after(btn('Explore posts and hashtags ↗',()=>location.hash='#/explore','mp-compose mp-search-link'))})}
 
 function collectionSheet(p,c){sheet('Save to collection',m=>{const list=node('div','mp-comments'),form=node('form','mp-pad'),name=field(form,'New collection name');name.maxLength=60;const create=node('button','mp-primary','Create collection');create.type='submit';form.append(create);m.append(list,form);

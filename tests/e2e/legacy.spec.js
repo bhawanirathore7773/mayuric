@@ -160,7 +160,7 @@ test('browser navigation: legacy chat and profile routes coexist with Posts and 
  await page.goto('/#/me');await expect(page.getByRole('link',{name:'Edit profile'})).toBeVisible();
  await page.goto('/#/search');await expect(page.locator('#sr')).toBeVisible();
  await page.locator('#si').fill('e2e_follower');await expect(page.locator('#sr a[href="#/u/e2e_follower"]')).toBeVisible();
- await page.goto('/#/alerts');await expect(page.locator('#nav a[href="#/alerts"]')).toHaveAttribute('aria-current','page');
+ await page.locator('.mp-top-alerts').click();await expect(page).toHaveURL(/#\/alerts$/);await expect(page.locator('#nav a[href="#/alerts"]')).toHaveCount(0);
  const story=await json(ctx,'s_post',{multipart:{kind:'txt',text:'Browser Story fixture'}});
  await page.goto('/#/home');await expect(page.locator('.mp-home')).toBeVisible();await expect(page.locator('.tray')).toBeVisible();
  await page.locator('.tray [data-own="1"]').click();await expect(page.locator('#sv .stxt')).toContainText('Browser Story fixture');await page.locator('#sv #sx').click();await expect(page.locator('#sv')).toHaveCount(0);await expect(page.locator('.mp-home')).toBeVisible();await call(ctx,'s_del',{data:{id:story.id}});
