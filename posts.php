@@ -299,7 +299,7 @@ function p_cleanup($force=false){
   $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 LIMIT 20 FOR UPDATE')->fetchAll();
   foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
   $old=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.deleted_at<UNIX_TIMESTAMP()-2592000 OR a.id IS NULL LIMIT 10 FOR UPDATE')->fetchAll();
-  foreach($old as $r){$rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$r['id']])->fetchAll());q('DELETE FROM mv_posts WHERE id=?',[$r['id']]);}
+  foreach($old as $r){$rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$r['id']])->fetchAll());q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$r['id']]);q('DELETE FROM mv_posts WHERE id=?',[$r['id']]);}
   p_queue_files($rows);$db->commit();p_gc_files();
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();error_log('Mayuric post cleanup: '.$e->getMessage());}
 }
@@ -614,10 +614,10 @@ function p_memories($uid){
 
 // Minimal owner-scoped receipts survive hard purge and fence cancelled attempts.
 function p_publish_receipt($uid,$key){
- $r=q('SELECT pk,publish_at,deleted_at,archived FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();
- if($r)return ['committed'=>true,'pk'=>$r['pk'],'state'=>$r['deleted_at']?'deleted':($r['archived']?'archived':((int)$r['publish_at']>time()?'scheduled':'published'))];
- $r=q('SELECT pk FROM mv_post_publish_attempts WHERE user_id=? AND client_key=?',[$uid,$key])->fetch();
- return ['committed'=>$r&&$r['pk']!==null,'pk'=>$r['pk']??null,'state'=>!$r?'missing':($r['pk']===null?'cancelled':'removed')];
+ // One statement, so a commit between queries cannot look like a removed post.
+ $r=q('SELECT pk,publish_at,deleted_at,archived,0 receipt_only FROM mv_posts WHERE user_id=? AND client_key=? UNION ALL SELECT pk,NULL,NULL,NULL,1 FROM mv_post_publish_attempts WHERE user_id=? AND client_key=? ORDER BY receipt_only LIMIT 1',[$uid,$key,$uid,$key])->fetch();
+ if(!$r)return ['committed'=>false,'pk'=>null,'state'=>'missing'];
+ return ['committed'=>$r['pk']!==null,'pk'=>$r['pk'],'state'=>$r['receipt_only']?($r['pk']===null?'cancelled':'removed'):($r['deleted_at']?'deleted':($r['archived']?'archived':((int)$r['publish_at']>time()?'scheduled':'published')))];
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
@@ -725,7 +725,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL,pinned_at=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
    if($a==='p_pin'){if($r['deleted_at']||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL AND archived=0 AND (expires IS NULL OR expires>UNIX_TIMESTAMP()) AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
-   if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('DELETE FROM mv_posts WHERE id=?',[$id]);}
+   if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$id]);q('DELETE FROM mv_posts WHERE id=?',[$id]);}
    p_queue_files($files);$db->commit();if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}p_push_many($targets,['ok'=>1]);
  }
  if($a==='p_cmt_list'){
