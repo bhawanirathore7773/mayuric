@@ -18,6 +18,9 @@ test('legacy HTTP: profiles, search, requests, direct chat, Stories, notificatio
  const a=await fresh(browser),b=await fresh(browser),x=await fresh(browser);
  try{
   await page.goto('about:blank');const bytes=await image(page),photo={name:'fixture.png',mimeType:'image/png',buffer:bytes};
+  await call(a.c,'notif_read',{status:405});
+  await call(a.c,'set_act',{status:405});
+  await call(a.c,'profile_save',{data:{name:'Forbidden',bio:'Forbidden'},headers:{'X-Req':'0'},status:403});
   await call(a.c,'profile_save',{data:{name:'Regression profile',bio:'Synthetic bio'}});
   expect((await json(b.c,'profile',{params:{u:a.username}})).bio).toBe('Synthetic bio');
   expect((await json(b.c,'search',{params:{q:a.username}})).some(u=>Number(u.id)===a.id)).toBe(true);
