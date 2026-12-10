@@ -474,10 +474,16 @@ function p_discover_page($uid) {
  $cursor=$_GET['cursor']??'';if(!is_string($cursor)||!preg_match('/^([a-f0-9]{32}):(\d{1,3})$/D',$cursor,$m)||(int)$m[2]>120)err('Refresh For You',400);
  $s=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$m[1],$uid])->fetchColumn();if($s===false)err('Refresh For You',404);
  $ranked=json_decode($s,true,512,JSON_THROW_ON_ERROR);$start=(int)$m[2];$remaining=array_slice($ranked,$start);if(!$remaining)out(['items'=>[],'cursor'=>null,'now'=>time()]);
- $keys=array_column($remaining,'pk');$ph=implode(',',array_fill(0,count($keys),'?'));$u=(int)$uid;
- $visible=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discover_where($u).' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',$keys)->fetchAll();
- $by=[];foreach($visible as $r)$by[$r['pk']]=$r;$rows=[];$i=$start;
- foreach($remaining as $r){$i++;if(!isset($by[$r['pk']]))continue;$row=$by[$r['pk']];$row['why']=$r['reason'];$rows[]=$row;if(count($rows)>=12)break;}
+ $u=(int)$uid;$rows=[];$i=$start;
+ // Revalidate only the next small window; continue through revoked/seen items
+ // until the page is full or the bounded ranked list is exhausted.
+ foreach(array_chunk($remaining,24) as $chunk){
+  $keys=array_column($chunk,'pk');$ph=implode(',',array_fill(0,count($keys),'?'));
+  $visible=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discover_where($u).' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',$keys)->fetchAll();
+  $by=array_column($visible,null,'pk');
+  foreach($chunk as $r){$i++;if(!isset($by[$r['pk']]))continue;$row=$by[$r['pk']];$row['why']=$r['reason'];$rows[]=$row;if(count($rows)>=12)break 2;}
+ }
+
  out(['items'=>p_cards($rows,$u),'cursor'=>$i<count($ranked)?$m[1].':'.$i:null,'now'=>time()]);
 }
 
