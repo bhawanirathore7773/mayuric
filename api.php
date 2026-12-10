@@ -383,9 +383,14 @@ case 's_view':
  if($s&&(int)$s['user_id']!==$uid)q('INSERT IGNORE INTO story_views(story_id,user_id,owner,t) VALUES(?,?,?,UNIX_TIMESTAMP())',[$sid,$uid,(int)$s['user_id']]);
  out(['ok'=>1]);
 case 's_like':
- if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$sid])->fetch();if(!$s)err('This story has expired',404);
- q('INSERT INTO story_views(story_id,user_id,owner,t,liked) VALUES(?,?,?,UNIX_TIMESTAMP(),1) ON DUPLICATE KEY UPDATE liked=1-liked',[$sid,$uid,(int)$s['user_id']]);
- out(['liked'=>(int)q('SELECT liked FROM story_views WHERE story_id=? AND user_id=?',[$sid,$uid])->fetchColumn()]);
+ if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$desired=array_key_exists('on',$in)?(bool)$in['on']:null;
+ $liked=mv_db_transaction(function()use($uid,$sid,$desired){
+  $s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid).' FOR UPDATE',[$sid])->fetch();
+  if(!$s)err('Not found',404);
+  $old=(int)q('SELECT liked FROM story_views WHERE story_id=? AND user_id=? FOR UPDATE',[$sid,$uid])->fetchColumn();
+  $on=(int)($desired??(!$old));
+  q('INSERT INTO story_views(story_id,user_id,owner,t,liked) VALUES(?,?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE liked=VALUES(liked)',[$sid,$uid,(int)$s['user_id'],$on]);return $on;
+ });out(['liked'=>$liked]);
 case 's_viewers':
  $sid=(int)($_GET['id']??0);
  if(!q('SELECT 1 FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch())err('Not found',404);
