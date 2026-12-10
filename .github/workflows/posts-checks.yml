@@ -34,6 +34,8 @@ jobs:
       - name: Check PHP extensions
         run: |
           php -r 'foreach(["PDO","pdo_mysql","mbstring"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
+      - name: Validate immutable runtime release inventory
+        run: bash tools/release-inventory.sh "$(git rev-parse HEAD)"
       - name: Lint PHP
         run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
       - name: Parse JavaScript
