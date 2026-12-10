@@ -858,11 +858,18 @@ function posts_action($a,$in,$post) {
    p_queue_files($files);$db->commit();if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}p_push_many($targets,['ok'=>1]);
  }
  if($a==='p_cmt_list'){
-   $r=p_available($pk,$uid);$parent=(int)($_GET['parent']??0);if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND '.p_comment_mod_gate('c').' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$r['id'],$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);$top=($_GET['sort']??'')==='top';$before=$_GET['before']??'';$u=(int)$uid;$args=[$uid,$r['user_id'],$uid,$r['user_id'],$r['id'],$parent,$uid,$uid,$uid];$order='c.id DESC';$cursor='';
+   $r=p_available($pk,$uid);$focus=$_GET['focus']??null;
+   if($focus!==null){
+     $cid=filter_var($focus,FILTER_VALIDATE_INT);if(!$cid||$cid<1)err('Comment unavailable',404);
+     $target=q('SELECT c.id,c.parent_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$r['id']])->fetch();
+     if(!$target)err('Comment unavailable',404);$_GET['parent']=$target['parent_id']??0;
+   }
+   $parent=(int)($_GET['parent']??0);if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND '.p_comment_mod_gate('c').' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?))',[$parent,$r['id'],$uid,$uid,$uid])->fetchColumn())err('Comment unavailable',404);$top=($_GET['sort']??'')==='top';$before=$_GET['before']??'';$u=(int)$uid;$args=[$uid,$r['user_id'],$uid,$r['user_id'],$r['id'],$parent,$uid,$uid,$uid];$order='c.id DESC';$cursor='';
    if($top){$order='c.pinned DESC,c.like_c DESC,c.id DESC';if(is_string($before)&&preg_match('/^([01]):(\d{1,10}):(\d{1,20})$/D',$before,$cm)){$pin=(int)$cm[1];$likes=(int)$cm[2];$ci=$cm[3];$cursor=' AND (c.pinned<? OR (c.pinned=? AND c.like_c<?) OR (c.pinned=? AND c.like_c=? AND c.id<?))';$args=array_merge($args,[$pin,$pin,$likes,$pin,$likes,$ci]);}}
    elseif($before!==''){$cursor=' AND c.id<?';$args[]=max(1,(int)$before);}
+   if($focus!==null){$cursor=' AND c.id=?';$args=array_slice($args,0,9);$args[]=$cid;}
    $rows=q('SELECT c.id,c.parent_id,c.body,c.created,c.edited_at,c.pinned,c.like_c,a.username,a.name,a.avatar,(c.user_id=?) mine,(c.user_id=?) creator,EXISTS(SELECT 1 FROM mv_post_comment_likes l WHERE l.comment_id=c.id AND l.user_id=?) liked,EXISTS(SELECT 1 FROM mv_post_comment_likes cl WHERE cl.comment_id=c.id AND cl.user_id=?) creator_liked,EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id) voice FROM mv_post_comments c JOIN users a ON a.id=c.user_id WHERE c.post_id=? AND COALESCE(c.parent_id,0)=? AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND '.p_comment_mod_gate('c').' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?)) '. $cursor.' ORDER BY '.$order.' LIMIT 21',$args)->fetchAll();
-   $more=count($rows)>20;if($more)array_pop($rows);$last=end($rows);$voice=p_voice_allowed($r['user_id']);foreach($rows as &$x){$x['voice']=(bool)$x['voice'];$x['voice_available']=$x['voice']&&$voice;}unset($x);out(['voice_allowed'=>$voice&&($uid==$r['user_id']||($r['comments_mode']!=2&&($r['comments_mode']!=1||p_follow($uid,$r['user_id'])))),'items'=>$rows,'before'=>$more?($top?$last['pinned'].':'.$last['like_c'].':'.$last['id']:(string)$last['id']):null]);
+   $more=count($rows)>20;if($more)array_pop($rows);$last=end($rows);$voice=p_voice_allowed($r['user_id']);foreach($rows as &$x){$x['voice']=(bool)$x['voice'];$x['voice_available']=$x['voice']&&$voice;}unset($x);out(['parent'=>$parent,'focused'=>$focus!==null,'voice_allowed'=>$voice&&($uid==$r['user_id']||($r['comments_mode']!=2&&($r['comments_mode']!=1||p_follow($uid,$r['user_id'])))),'items'=>$rows,'before'=>$more?($top?$last['pinned'].':'.$last['like_c'].':'.$last['id']:(string)$last['id']):null]);
  }
  if($a==='p_view'){
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
@@ -890,7 +897,7 @@ function posts_action($a,$in,$post) {
  case 'p_share':
    if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,p_key($in['client_key']??'')])->rowCount())q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);break;
  case 'p_poll_vote':
-   $pos=p_enum($in['pos']??-1,3);if(!q('SELECT 1 FROM mv_post_options WHERE post_id=? AND pos=? AND ends>UNIX_TIMESTAMP()',[$id,$pos])->fetchColumn())err('Poll has ended or option unavailable',409);
+   $pos=p_enum($in['pos']??-1,3);$prior=q('SELECT pos FROM mv_post_votes WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();if($prior!==false){$result=['vote'=>(int)$prior];break;}if(!q('SELECT 1 FROM mv_post_options WHERE post_id=? AND pos=? AND ends>UNIX_TIMESTAMP()',[$id,$pos])->fetchColumn())err('Poll has ended or option unavailable',409);
    if(q('INSERT IGNORE INTO mv_post_votes VALUES(?,?,?)',[$id,$uid,$pos])->rowCount())q('UPDATE mv_post_options SET votes=votes+1 WHERE post_id=? AND pos=?',[$id,$pos]);$result=['vote'=>(int)q('SELECT pos FROM mv_post_votes WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn()];break;
  case 'p_cmt_add':
    if($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to))))err('Comments are restricted',403);
