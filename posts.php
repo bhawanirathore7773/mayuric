@@ -15,6 +15,11 @@ function p_request_guard($method,$header,$site) {
     if(in_array($site,['cross-site','same-site'],true))err('Cross-origin request denied',403);
     if($method==='POST'&&$header!=='1')err('Bad request',403);
 }
+// A stale tab may keep old UI state while another tab replaces the shared cookie.
+// This header is a consistency check, never an authentication credential.
+function p_account_guard($expected,$uid) {
+    if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
+}
 function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v10') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
