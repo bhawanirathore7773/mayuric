@@ -2,11 +2,11 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function posts_init() {
-    if (q("SELECT v FROM settings WHERE k='mv_posts_v2'")->fetchColumn() === '1') return;
+    if (q("SELECT v FROM settings WHERE k='mv_posts_v3'")->fetchColumn() === '1') return;
     $sql = file_get_contents(__DIR__.'/posts-schema.sql');
     if ($sql === false) throw new RuntimeException('Missing posts migration');
     foreach (explode(';', $sql) as $stmt) if (trim($stmt) !== '') q(trim($stmt));
-    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1')");
+    q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0'),('mv_posts_v1','1'),('mv_posts_v2','1'),('mv_posts_v3','1')");
 }
 function p_enabled() { return q("SELECT v FROM settings WHERE k='mv_posts_enabled'")->fetchColumn() === '1'; }
 function p_text($v,$n) {
@@ -85,6 +85,7 @@ function p_cleanup() {
     if(random_int(1,20)!==1)return;
     $db->beginTransaction();
     try {
+      q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 LIMIT 100');
       $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 LIMIT 20 FOR UPDATE')->fetchAll();
       foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
       $old=q('SELECT p.id FROM mv_posts p LEFT JOIN users a ON a.id=p.user_id WHERE p.deleted_at<UNIX_TIMESTAMP()-2592000 OR a.id IS NULL LIMIT 10 FOR UPDATE')->fetchAll();
@@ -154,15 +155,55 @@ function p_cards($rows,$uid) {
       if(!$r['mine'])unset($r['save_c'],$r['view_c']);unset($r['id'],$r['user_id']);}unset($r);return $rows;
 }
 function p_select() { return 'p.id,p.pk,p.user_id,p.caption,p.audience,p.comments_mode,p.hide_likes,p.sensitive,p.vibe,p.place,p.publish_at,p.edited_at,p.archived,p.deleted_at,p.pinned_at,p.like_c,p.cmt_c,p.save_c,p.share_c,p.view_c,a.username,a.name,a.avatar'; }
+
+function p_discover_where($uid) {
+ $u=(int)$uid;
+ return p_vis($u)." AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND p.user_id<>$u
+ AND NOT EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=p.user_id AND f.status=1)
+ AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id=$u AND m.peer_id=p.user_id)
+ AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id=$u AND h.post_id=p.id)";
+}
+function p_discover_start($uid) {
+ global $db;
+ rl('postdiscovery:'.$uid,12,60);
+ // Bounded recent candidate pool. Ranking is frozen per session, but authorization is not.
+ $u=(int)$uid;$now=time();$cut=$now-7*86400;
+ $rows=q('SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c FROM (SELECT id FROM mv_posts WHERE publish_at BETWEEN ? AND ? AND deleted_at IS NULL AND archived=0 ORDER BY publish_at DESC,id DESC LIMIT 1000) recent JOIN mv_posts p ON p.id=recent.id JOIN users a ON a.id=p.user_id WHERE '.p_discover_where($u).' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',[$cut,$now])->fetchAll();
+ // Affinity comes from the user's own recent reactions on still-visible posts.
+ $history=q('SELECT DISTINCT t.tag FROM (SELECT r.post_id FROM mv_post_reacts r WHERE r.user_id=? ORDER BY r.post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_tags t ON t.post_id=p.id WHERE '.p_vis($u).' LIMIT 60',[$u])->fetchAll(PDO::FETCH_COLUMN);
+ $tags=[];$interest=array_fill_keys($history,true);
+ if($rows&&$interest){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));foreach(q('SELECT post_id,tag FROM mv_post_tags WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $t)if(isset($interest[$t['tag']]))$tags[$t['post_id']]=true;}
+ foreach($rows as &$r){$age=max(0,($now-(int)$r['publish_at'])/3600);$eng=min(100000,(int)$r['like_c']+2*(int)$r['cmt_c']+3*(int)$r['save_c']+3*(int)$r['share_c']);$r['score']=($eng+4)/pow($age+2,1.5)+1/pow($age+2,.5)+(isset($tags[$r['id']])?1.5:0);$r['reason']=isset($tags[$r['id']])?'interest':'recent';}unset($r);
+ usort($rows,fn($a,$b)=>($b['score']<=>$a['score'])?:((int)$b['publish_at']<=>(int)$a['publish_at'])?:((int)$b['id']<=>(int)$a['id']));
+ $ranked=[];$last=null;$run=0;
+ while($rows&&count($ranked)<120){$i=0;if($run>=2&&(string)$rows[0]['user_id']===$last){while($i<count($rows)&&(string)$rows[$i]['user_id']===$last)$i++;if($i===count($rows))break;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']];}
+ $token=bin2hex(random_bytes(16));$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$u]);
+ // Keep only the most recent two prior sessions, plus this one.
+ $old=q('SELECT token FROM mv_post_discovery WHERE user_id=? ORDER BY created DESC,token DESC',[$u])->fetchAll(PDO::FETCH_COLUMN);foreach(array_slice($old,2) as $t)q('DELETE FROM mv_post_discovery WHERE token=? AND user_id=?',[$t,$u]);
+ q('INSERT INTO mv_post_discovery VALUES(?,?,?,?)',[$token,$u,$now,json_encode($ranked,JSON_THROW_ON_ERROR)]);$db->commit();
+ out(['cursor'=>$token.':0']);
+}
+function p_discover_page($uid) {
+ $cursor=$_GET['cursor']??'';if(!is_string($cursor)||!preg_match('/^([a-f0-9]{32}):(\d{1,3})$/D',$cursor,$m)||(int)$m[2]>120)err('Refresh For You',400);
+ $s=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$m[1],$uid])->fetchColumn();if($s===false)err('Refresh For You',404);
+ $ranked=json_decode($s,true,512,JSON_THROW_ON_ERROR);$start=(int)$m[2];$remaining=array_slice($ranked,$start);if(!$remaining)out(['items'=>[],'cursor'=>null,'now'=>time()]);
+ $keys=array_column($remaining,'pk');$ph=implode(',',array_fill(0,count($keys),'?'));$u=(int)$uid;
+ $visible=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discover_where($u).' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',$keys)->fetchAll();
+ $by=[];foreach($visible as $r)$by[$r['pk']]=$r;$rows=[];$i=$start;
+ foreach($remaining as $r){$i++;if(!isset($by[$r['pk']]))continue;$row=$by[$r['pk']];$row['why']=$r['reason'];$rows[]=$row;if(count($rows)>=12)break;}
+ out(['items'=>p_cards($rows,$u),'cursor'=>$i<count($ranked)?$m[1].':'.$i:null,'now'=>time()]);
+}
+
 function p_feed($a,$uid) {
     [$t,$id]=p_cursor($_GET['cursor']??'');$u=(int)$uid;$where=p_vis($u);$params=[];
     $discover=$a==='p_explore'||$a==='p_tag';
     if($discover){$where.=' AND a.priv=0 AND p.audience=0 AND p.sensitive=0';if($a==='p_tag'){$tag=p_text($_GET['tag']??'',60);$where.=' AND EXISTS(SELECT 1 FROM mv_post_tags h WHERE h.post_id=p.id AND h.tag=?)';$params[]=mb_strtolower($tag);}}
-    if($a==='p_feed'||$a==='p_feed_new'){$where.=" AND (p.user_id=$u OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=p.user_id AND f.status=1))";}
+    if($a==='p_feed'||$a==='p_feed_new'||$a==='p_close_feed'){$where.=" AND (p.user_id=$u OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=p.user_id AND f.status=1))";}
+    if($a==='p_close_feed')$where.=' AND p.audience=2';
     if($a==='p_user'){$where.=' AND a.username=?';$params[]=p_text($_GET['u']??'',20);}
     if($a==='p_saved'){$where.=" AND EXISTS(SELECT 1 FROM mv_post_saves s WHERE s.user_id=$u AND s.post_id=p.id)";if(isset($_GET['collection'])&&$_GET['collection']!==''){$c=p_collection($_GET['collection'],$uid);$where.=' AND EXISTS(SELECT 1 FROM mv_post_collection_items ci WHERE ci.user_id=? AND ci.collection_id=? AND ci.post_id=p.id)';$params[]=$uid;$params[]=$c['id'];}}
     if($a==='p_manage'){$mode=$_GET['mode']??'archive';$where="p.user_id=$u AND ".($mode==='deleted'?'p.deleted_at IS NOT NULL AND p.deleted_at>=UNIX_TIMESTAMP()-2592000':'p.deleted_at IS NULL AND (p.archived=1 OR p.publish_at>UNIX_TIMESTAMP() OR p.expires<=UNIX_TIMESTAMP())');}
-    if(in_array($a,['p_feed','p_feed_new','p_explore','p_tag'],true))$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id=$u AND m.peer_id=p.user_id) AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id=$u AND h.post_id=p.id)";
+    if(in_array($a,['p_feed','p_feed_new','p_explore','p_tag','p_close_feed'],true))$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id=$u AND m.peer_id=p.user_id) AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id=$u AND h.post_id=p.id)";
     if($a==='p_feed_new'){out(['new'=>(bool)q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND p.publish_at>? LIMIT 1',array_merge($params,[(int)($_GET['since']??0)]))->fetchColumn()]);}
     $sort=$a==='p_user'?'IF(p.pinned_at IS NULL,p.publish_at,4294967295)':'p.publish_at';
     $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND ('.$sort.'<? OR ('.$sort.'=? AND p.id<?)) ORDER BY '.$sort.' DESC,p.id DESC LIMIT 13',array_merge($params,[$t,$t,$id]))->fetchAll();
@@ -182,23 +223,25 @@ function p_media($uid) {
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed'];
  if(!is_array($in))err('Invalid request body');if(!in_array($a,$reads,true)&&!$post)err('POST required',405);
  if($a==='p_config')out(['enabled'=>p_enabled(),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_media')p_media($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
+ if($a==='p_for_you')p_discover_page($uid);
  if($a==='p_preview'){
   $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
  }
  if($post){rl('posts:'.$uid,180,60);p_cleanup();}
+ if($a==='p_discover_start')p_discover_start($uid);
  if($a==='p_collections'){if(isset($_GET['pk'])){$r=p_available($_GET['pk'],$uid);out(['items'=>q('SELECT c.ck,c.name,c.created,EXISTS(SELECT 1 FROM mv_post_collection_items i WHERE i.collection_id=c.id AND i.post_id=?) member FROM mv_post_collections c WHERE c.user_id=? ORDER BY c.created DESC,c.id DESC LIMIT 100',[$r['id'],$uid])->fetchAll()]);}out(['items'=>q('SELECT ck,name,created FROM mv_post_collections WHERE user_id=? ORDER BY created DESC,id DESC LIMIT 100',[$uid])->fetchAll()]);}
  if(in_array($a,['p_col_create','p_col_rename','p_col_del'],true)){
    $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
    if($a==='p_col_create'){$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');$old=q('SELECT ck,name FROM mv_post_collections WHERE user_id=? AND name=?',[$uid,$name])->fetch();if($old){$db->commit();out($old);}if((int)q('SELECT COUNT(*) FROM mv_post_collections WHERE user_id=?',[$uid])->fetchColumn()>=100)err('Collection limit reached',409);$ck=p_pk();q('INSERT INTO mv_post_collections(ck,user_id,name,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$ck,$uid,$name]);$db->commit();out(['ck'=>$ck,'name'=>$name]);}
    $c=p_collection($in['collection']??'',$uid);if($a==='p_col_del')q('DELETE FROM mv_post_collections WHERE id=? AND user_id=?',[$c['id'],$uid]);else{$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');if(q('SELECT 1 FROM mv_post_collections WHERE user_id=? AND name=? AND id<>?',[$uid,$name,$c['id']])->fetchColumn())err('That collection already exists',409);q('UPDATE mv_post_collections SET name=? WHERE id=? AND user_id=?',[$name,$c['id'],$uid]);}$db->commit();out(['ok'=>1]);
  }
- if(in_array($a,['p_feed','p_feed_new','p_user','p_saved','p_manage','p_explore','p_tag'],true))p_feed($a,$uid);
+ if(in_array($a,['p_feed','p_feed_new','p_user','p_saved','p_manage','p_explore','p_tag','p_close_feed'],true))p_feed($a,$uid);
  if($a==='p_get'){$r=p_available($_GET['pk']??'',$uid);$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($uid),[$r['id']])->fetchAll();if(!$rows)err("This post isn't available",404);out(p_cards($rows,$uid)[0]);}
  if($a==='p_suggest'){
    $s=p_text($_GET['q']??'',60);if($s==='')out(['people'=>[],'tags'=>[]]);$like=str_replace(['!','%','_'],['!!','!%','!_'],$s).'%';
