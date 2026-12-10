@@ -23,8 +23,8 @@ function mv_rate_take($key,$max,$sec){
  $bucket=hash('sha256',$sec.':'.$key);
  return mv_db_transaction(function()use($bucket,$max,$sec){
    q("INSERT INTO mv_rate_windows(bucket,events,expires) VALUES(?,'[]',0) ON DUPLICATE KEY UPDATE bucket=bucket",[$bucket]);
-   $row=q('SELECT events FROM mv_rate_windows WHERE bucket=? FOR UPDATE',[$bucket])->fetch();
-   $now=(int)q('SELECT UNIX_TIMESTAMP()')->fetchColumn();
+   $row=q('SELECT events,UNIX_TIMESTAMP() db_now FROM mv_rate_windows WHERE bucket=? FOR UPDATE',[$bucket])->fetch();
+   $now=(int)$row['db_now'];
    $events=json_decode($row['events'],true,512,JSON_THROW_ON_ERROR);
    if(!is_array($events))throw new RuntimeException('Invalid rate state');
    $events=array_values(array_filter($events,fn($t)=>is_int($t)&&$t>$now-$sec));
