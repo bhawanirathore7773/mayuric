@@ -16,29 +16,38 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 const U='id,username,name,bio,avatar';
 const MSG="m.id,m.sender_id s,IF(m.deleted,'',m.body) body,m.deleted d,m.reply_to rt,IF(r.deleted,'',r.body) rb,r.sender_id rs,m.fwd f,UNIX_TIMESTAMP(m.created_at) t FROM messages m LEFT JOIN messages r ON r.id=m.reply_to";
 const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
-function mig(){ // one-time upgrade of the database (runs automatically)
- static $d;if($d)return;$d=1;
- try{if((int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8')")->fetchColumn()>=6)return;}catch(Throwable $e){q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
- foreach(['reply_to BIGINT UNSIGNED NULL','deleted TINYINT(1) NOT NULL DEFAULT 0','hid_s TINYINT(1) NOT NULL DEFAULT 0','hid_r TINYINT(1) NOT NULL DEFAULT 0','fwd TINYINT(1) NOT NULL DEFAULT 0','upd INT UNSIGNED NOT NULL DEFAULT 0'] as $c){try{q("ALTER TABLE messages ADD COLUMN $c");}catch(Throwable $e){}}
+function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
+function mig(){ // additive legacy migration; commit markers only after success
+ static $d;if($d)return;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8') AND v='1'")->fetchColumn()===6;
+ try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
+ $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
+ if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
+ try{
+ if($ready()){$d=true;return;}
+ foreach(['reply_to BIGINT UNSIGNED NULL','deleted TINYINT(1) NOT NULL DEFAULT 0','hid_s TINYINT(1) NOT NULL DEFAULT 0','hid_r TINYINT(1) NOT NULL DEFAULT 0','fwd TINYINT(1) NOT NULL DEFAULT 0','upd INT UNSIGNED NOT NULL DEFAULT 0'] as $c){mv_legacy_add_column("ALTER TABLE messages ADD COLUMN $c");}
  q('CREATE TABLE IF NOT EXISTS reactions(msg_id BIGINT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,emoji VARCHAR(12) NOT NULL,PRIMARY KEY(msg_id,user_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS calls(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,caller INT UNSIGNED NOT NULL,callee INT UNSIGNED NOT NULL,state VARCHAR(10) NOT NULL DEFAULT "ring",offer MEDIUMTEXT,answer MEDIUMTEXT,hold_c TINYINT NOT NULL DEFAULT 0,hold_e TINYINT NOT NULL DEFAULT 0,t0 INT UNSIGNED NOT NULL,t2 INT UNSIGNED NOT NULL DEFAULT 0,t1 INT UNSIGNED NOT NULL DEFAULT 0,hb INT UNSIGNED NOT NULL DEFAULT 0,KEY(callee,state),KEY(caller,state)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS call_ice(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,call_id INT UNSIGNED NOT NULL,from_u INT UNSIGNED NOT NULL,cand TEXT NOT NULL,KEY(call_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
- foreach(['ALTER TABLE users ADD COLUMN priv TINYINT(1) NOT NULL DEFAULT 0','ALTER TABLE follows ADD COLUMN status TINYINT(1) NOT NULL DEFAULT 1'] as $c){try{q($c);}catch(Throwable $e){}}
+ foreach(['ALTER TABLE users ADD COLUMN priv TINYINT(1) NOT NULL DEFAULT 0','ALTER TABLE follows ADD COLUMN status TINYINT(1) NOT NULL DEFAULT 1'] as $c){mv_legacy_add_column($c);}
  q('CREATE TABLE IF NOT EXISTS notifs(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id INT UNSIGNED NOT NULL,type VARCHAR(12) NOT NULL,actor INT UNSIGNED NOT NULL DEFAULT 0,data VARCHAR(40) NOT NULL DEFAULT "",created INT UNSIGNED NOT NULL,read_at INT UNSIGNED NULL,KEY(user_id,created)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS blocks(blocker INT UNSIGNED NOT NULL,blocked INT UNSIGNED NOT NULL,PRIMARY KEY(blocker,blocked),KEY(blocked)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS chat_req(sender INT UNSIGNED NOT NULL,target INT UNSIGNED NOT NULL,state TINYINT NOT NULL DEFAULT 0,created INT UNSIGNED NOT NULL,PRIMARY KEY(sender,target),KEY(target,state)) ENGINE=InnoDB');
- q("INSERT IGNORE INTO settings VALUES('v3','1')");q("INSERT IGNORE INTO settings VALUES('v4','1')");q('CREATE TABLE IF NOT EXISTS threads(tk CHAR(16) PRIMARY KEY,a INT UNSIGNED NOT NULL,b INT UNSIGNED NOT NULL,UNIQUE KEY pair(a,b)) ENGINE=InnoDB');q("INSERT IGNORE INTO settings VALUES('v5','1')");try{q('ALTER TABLE users ADD COLUMN act TINYINT(1) NOT NULL DEFAULT 1');}catch(Throwable $e){}
+ q('CREATE TABLE IF NOT EXISTS threads(tk CHAR(16) PRIMARY KEY,a INT UNSIGNED NOT NULL,b INT UNSIGNED NOT NULL,UNIQUE KEY pair(a,b)) ENGINE=InnoDB');mv_legacy_add_column('ALTER TABLE users ADD COLUMN act TINYINT(1) NOT NULL DEFAULT 1');
  q('CREATE TABLE IF NOT EXISTS stories(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id INT UNSIGNED NOT NULL,kind VARCHAR(4) NOT NULL,file VARCHAR(48) NULL,text VARCHAR(300) NOT NULL DEFAULT "",bg TINYINT NOT NULL DEFAULT 0,music VARCHAR(70) NULL,mt VARCHAR(64) NOT NULL DEFAULT "",created INT UNSIGNED NOT NULL,exp INT UNSIGNED NOT NULL,KEY(user_id,exp),KEY(exp)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS story_views(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,owner INT UNSIGNED NOT NULL,t INT UNSIGNED NOT NULL,liked TINYINT NOT NULL DEFAULT 0,PRIMARY KEY(story_id,user_id),KEY(user_id,owner)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS story_mentions(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,PRIMARY KEY(story_id,user_id),KEY(user_id)) ENGINE=InnoDB');
- q("INSERT IGNORE INTO settings VALUES('v6','1')");q('CREATE TABLE IF NOT EXISTS cgroups(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,gk CHAR(16) NOT NULL UNIQUE,name VARCHAR(40) NOT NULL,img VARCHAR(40) NULL,owner INT UNSIGNED NOT NULL,code CHAR(12) NOT NULL UNIQUE,created INT UNSIGNED NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+ q('CREATE TABLE IF NOT EXISTS cgroups(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,gk CHAR(16) NOT NULL UNIQUE,name VARCHAR(40) NOT NULL,img VARCHAR(40) NULL,owner INT UNSIGNED NOT NULL,code CHAR(12) NOT NULL UNIQUE,created INT UNSIGNED NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS gmembers(group_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,role TINYINT NOT NULL DEFAULT 0,joined INT UNSIGNED NOT NULL,last_read BIGINT UNSIGNED NOT NULL DEFAULT 0,read_t INT UNSIGNED NOT NULL DEFAULT 0,PRIMARY KEY(group_id,user_id),KEY(user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS ginvites(group_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,invited_by INT UNSIGNED NOT NULL,created INT UNSIGNED NOT NULL,PRIMARY KEY(group_id,user_id),KEY(user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gmsgs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id INT UNSIGNED NOT NULL,sender_id INT UNSIGNED NOT NULL,body VARCHAR(2000) NOT NULL,reply_to BIGINT UNSIGNED NULL,sys TINYINT NOT NULL DEFAULT 0,deleted TINYINT NOT NULL DEFAULT 0,created INT UNSIGNED NOT NULL,KEY(group_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS gcalls(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id INT UNSIGNED NOT NULL,started_by INT UNSIGNED NOT NULL,video TINYINT NOT NULL DEFAULT 0,t0 INT UNSIGNED NOT NULL,active TINYINT NOT NULL DEFAULT 1,KEY(group_id,active)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gcall_p(call_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,joined INT UNSIGNED NOT NULL,left_t INT UNSIGNED NOT NULL DEFAULT 0,hb INT UNSIGNED NOT NULL,PRIMARY KEY(call_id,user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gsig(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,call_id INT UNSIGNED NOT NULL,from_u INT UNSIGNED NOT NULL,to_u INT UNSIGNED NOT NULL,kind VARCHAR(6) NOT NULL,data MEDIUMTEXT NOT NULL,KEY(call_id,to_u,id)) ENGINE=InnoDB');
- q("INSERT IGNORE INTO settings VALUES('v7','1')");q("INSERT IGNORE INTO settings VALUES('v8','1')");}
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1') ON DUPLICATE KEY UPDATE v='1'");
+ $d=true;
+ }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
+}
 const STORY_LAYOUT='CREATE TABLE IF NOT EXISTS story_layout(story_id INT UNSIGNED PRIMARY KEY,layout TEXT NOT NULL) ENGINE=InnoDB';
 function story_layout_clean($v){$v=is_array($v)?$v:[];$r=[];foreach(['tx'=>[10,90,50],'ty'=>[25,82,50],'mx'=>[10,90,50],'my'=>[25,82,76],'z'=>[1,4,1],'px'=>[-70,70,0],'py'=>[-70,70,0],'hide'=>[0,1,0],'tc'=>[0,1,0]] as $k=>$b){$x=$v[$k]??$b[2];$r[$k]=is_numeric($x)?round(max($b[0],min($b[1],(float)$x)),3):$b[2];}return $r;}
 function rx_for($ids){if(!$ids)return [];$l=implode(',',array_map('intval',$ids));$o=[];foreach(q("SELECT msg_id,user_id u,emoji e FROM reactions WHERE msg_id IN($l)")->fetchAll() as $r)$o[$r['msg_id']][]=['u'=>(int)$r['u'],'e'=>$r['e']];return $o;}
