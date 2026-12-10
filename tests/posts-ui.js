@@ -43,6 +43,7 @@ async function write(a,d){writes.push([a,d]);if(failure)throw failure;return {ok
  navigator.onLine=true;failure=Object.assign(Error('Rate limited'),{status:429});await syncQueue();assert.equal(readQueue(1).length,80);
  failure=null;await syncQueue();assert.equal(readQueue(1).length,0);assert.equal(writes.filter(x=>x[0]==='p_cmt_add').length,3);
  console.log('PASS reconnect preserves rate-limited actions then drains stable queue entries');
+ navigator.onLine=false;const edit={pk,comment:12,body:'Edited',expected_body:'Original',expected_edited_at:0};assert(!enqueue('p_cmt_edit',{pk,comment:12,body:'Blind overwrite'}));assert((await writeOrQueue('p_cmt_edit',edit)).queued);assert(enqueue('p_cmt_del',{pk,comment:13}));assert(enqueue('p_col_item',{pk,collection:'CcBbAaDd123',on:true}));assert(enqueue('p_col_item',{pk,collection:'CcBbAaDd123',on:false}));assert.equal(readQueue(1).length,3);assert.equal(readQueue(1)[2].data.on,false);navigator.onLine=true;await syncQueue();assert.equal(readQueue(1).length,0);console.log('PASS conditional comment edit, deletion and collection desired-state queue');
 })()
 `,queueContext).catch(e=>{console.error(e);process.exitCode=1});
 vm.runInContext(`
