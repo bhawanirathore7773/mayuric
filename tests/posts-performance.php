@@ -56,6 +56,7 @@ check(count($first['items'])===12&&$first['cursor']!==null,'feed first page capp
 check(!array_filter($first['items'],fn($r)=>!in_array($r['username'],['bench10002','bench10003'],true)),'optimized following excludes blocked/private nonfollowers');
 $second=metric('p_feed',['cursor'=>$first['cursor']],$viewer);
 check(!array_intersect(array_column($first['items'],'pk'),array_column($second['items'],'pk')),'keyset pagination no overlap on tied timestamps');
+check(p_cursor($now.':Missing0001')===[$now,PHP_INT_MAX],'removed cursor preserves timestamp boundary for client deduplication');
 $explore=metric('p_explore',[],$viewer);
 check(!array_filter($explore['items'],fn($r)=>in_array($r['username'],['bench10004','bench10005'],true)||(int)$r['audience']!==0),'optimized explore retains public privacy');
 metric('p_user',['u'=>'bench10002'],$viewer);
