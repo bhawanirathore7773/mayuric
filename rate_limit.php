@@ -43,5 +43,5 @@ function mv_rate_prune(){
 function rl($k,$max,$sec){
  try{$retry=mv_rate_take($k,$max,$sec);}
  catch(Throwable $e){error_log('Mayuric rate limiter unavailable: '.$e->getMessage());err('Request limiting temporarily unavailable',503);return;}
- if($retry){header('Retry-After: '.$retry);err('Too many requests. Please slow down.',429);}
+ if($retry){if(!headers_sent())header('Retry-After: '.$retry);err('Too many requests. Please slow down.',429);}
 }
