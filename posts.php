@@ -2,7 +2,7 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function p_migration_ready(){
- return q("SELECT v FROM settings WHERE k='mv_posts_v13'")->fetchColumn()==='1';
+ return q("SELECT v FROM settings WHERE k='mv_posts_v14'")->fetchColumn()==='1';
 }
 function p_migration_sql(){
  $sql=file_get_contents(__DIR__.'/posts-schema.sql');
@@ -43,7 +43,7 @@ function p_migration_issues(){
   }
  }
  foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
- $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id']];
+ $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file']];
  foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
   $nonUnique=q('SELECT MAX(non_unique) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
   if(p_index_columns($table,$name)!==$columns||$nonUnique===null||(int)$nonUnique!==0)$issues[]='Missing or incompatible uniqueness: '.$table.'.'.$name;
@@ -65,7 +65,7 @@ function posts_init($manual=false) {
   p_performance_indexes();
   $issues=p_migration_issues();if($issues)throw new RuntimeException(implode('; ',$issues));
   q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0')");
-  $values=[];for($i=1;$i<=13;$i++)$values[]="('mv_posts_v".$i."','1')";
+  $values=[];for($i=1;$i<=14;$i++)$values[]="('mv_posts_v".$i."','1')";
   q('INSERT INTO settings(k,v) VALUES'.implode(',',$values)." ON DUPLICATE KEY UPDATE v='1'");
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -89,7 +89,7 @@ function p_request_guard($method,$header,$site) {
 function p_account_guard($expected,$uid) {
     if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v13') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v14') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -307,6 +307,18 @@ function p_upload_file($f,$limit) {
     if(!is_array($f)||($f['error']??1)!==UPLOAD_ERR_OK||!is_uploaded_file($f['tmp_name'])||filesize($f['tmp_name'])<1||filesize($f['tmp_name'])>$limit)err('File is empty or exceeds the upload limit',413);
     return (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);
 }
+// Generate a tiny server-reencoded PNG from the already validated image.
+function p_lqip($im){
+ $tiny=imagecreatetruecolor(12,12);if(!$tiny)return null;
+ try{
+   imagefill($tiny,0,0,imagecolorallocate($tiny,255,255,255));
+   imagecopyresampled($tiny,$im,0,0,0,0,12,12,imagesx($im),imagesy($im));
+   imagetruecolortopalette($tiny,false,16);
+   ob_start();try{$ok=imagepng($tiny,null,9);$bytes=ob_get_contents();}finally{ob_end_clean();}
+   if(!$ok||!is_string($bytes)||strlen($bytes)>420)return null;
+   return 'data:image/png;base64,'.base64_encode($bytes);
+ }finally{imagedestroy($tiny);}
+}
 function p_image($f,&$made) {
     $mime=p_upload_file($f,min(p_limit(),10000000));
     if(!in_array($mime,['image/jpeg','image/png','image/webp'],true))err('Choose a JPEG, PNG or WebP image (convert HEIC first)');
@@ -328,7 +340,7 @@ function p_image($f,&$made) {
         $ok=$ext==='webp'?imagewebp($canvas,$path,82):imagejpeg($canvas,$path,85);imagedestroy($canvas);
         if(!$ok)throw new RuntimeException('Image encode failed');$result[]=$name;
     }
-    imagedestroy($im);return [$result[1],$result[0],$result[2],$w,$h];
+    $preview=p_lqip($im);imagedestroy($im);if($preview!==null)q('INSERT INTO mv_post_lqip(file,preview) VALUES(?,?)',[$result[0],$preview]);return [$result[1],$result[0],$result[2],$w,$h];
 }
 function p_mp4_duration($file) {
     // Walk bounded ISO BMFF boxes; require a non-fragmented movie header.
@@ -355,7 +367,7 @@ function p_gc_files($limit=20){
    if($ref){q('UPDATE mv_post_file_gc SET next_try=UNIX_TIMESTAMP()+3600 WHERE file=?',[$f]);continue;}
    $path=p_path($f);clearstatcache(true,$path);
    if(file_exists($path)&&(!is_file($path)||!@unlink($path)))throw new RuntimeException('File unlink failed');
-   q('DELETE FROM mv_post_file_gc WHERE file=?',[$f]);
+   mv_db_transaction(function()use($f){q('DELETE FROM mv_post_lqip WHERE file=?',[$f]);q('DELETE FROM mv_post_file_gc WHERE file=?',[$f]);});
   }catch(Throwable $e){
    error_log('Mayuric file cleanup failed: '.$e->getMessage());
    q('UPDATE mv_post_file_gc SET attempts=attempts+1,next_try=UNIX_TIMESTAMP()+3600 WHERE file=?',[$f]);
@@ -488,7 +500,7 @@ function p_quote_create($in,$uid) {
 
 function p_cards($rows,$uid) {
     if(!$rows)return [];$hideForViewer=p_wellbeing($uid)['hide_counts'];$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$media=$poll=$react=$save=$votes=$music=$quote=$remix=$collabs=$collabState=[];
-    foreach(q("SELECT post_id,pos,kind,w,h,alt FROM mv_post_media WHERE post_id IN ($ph) ORDER BY post_id,pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$media[$id][]=$m;}
+    foreach(q("SELECT m.post_id,m.pos,m.kind,m.w,m.h,m.alt,CASE WHEN p.sensitive=0 THEN l.preview ELSE NULL END lqip FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id LEFT JOIN mv_post_lqip l ON l.file=m.thumb WHERE m.post_id IN ($ph) ORDER BY m.post_id,m.pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$media[$id][]=$m;}
     foreach(q("SELECT post_id,pos,label,ends,votes FROM mv_post_options WHERE post_id IN ($ph) ORDER BY post_id,pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$poll[$id][]=$m;}
     // All one-to-one viewer metadata in a single bounded query, without joining
     // one-to-many media/poll rows. Keep authenticated viewer predicates.
@@ -767,7 +779,7 @@ function posts_action($a,$in,$post) {
    $peer=q('SELECT id FROM users WHERE username=?',[$name])->fetchColumn();if(!$peer||(int)$peer===(int)$uid)err('Account unavailable',404);
    mv_db_transaction(function()use($uid,$peer,$name,$reason){
      // Current visible profile only; no existence distinction for blocked users.
-     $target=q('SELECT id FROM users WHERE id=? AND username=? FOR UPDATE',[$peer,$name])->fetchColumn();
+     mv_lock_accounts($uid,$peer);$target=q('SELECT id FROM users WHERE id=? AND username=? FOR UPDATE',[$peer,$name])->fetchColumn();
      if(!$target||is_blocked($uid,(int)$target))err('Account unavailable',404);
      $fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,2,$target,$reason])->rowCount();
      p_review_enqueue(2,$target);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=2 AND target_id=? AND state=1',[$target]);
