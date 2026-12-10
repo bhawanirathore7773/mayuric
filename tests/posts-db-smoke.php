@@ -176,7 +176,16 @@ foreach([1,2,3,4] as $u){$plan=q('EXPLAIN SELECT '.p_select().' FROM mv_posts p 
 $create=['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Real handler @bob #परीक्षा','media'=>[],'poll'=>[],'audience'=>0,'comments_mode'=>0,'hide_likes'=>false];
 $jobs=[start_action(1,'p_create',$create),start_action(1,'p_create',$create)];$created=array_map(fn($job)=>collect_action($job)['pk'],$jobs);$real=$created[0];
 check($real===$created[1]&&action(1,'p_create',$create)['pk']===$real&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=1 AND client_key=?',[$create['client_key']])->fetchColumn()===1,'parallel create and replay return same post');
+$receipt=action(1,'p_publish_status',null,['client_key'=>$create['client_key']]);check($receipt['committed']&&$receipt['pk']===$real&&$receipt['state']==='published','lost publish response can be reconciled by owner attempt');
+$foreignReceipt=action(3,'p_publish_status',null,['client_key'=>$create['client_key']]);check(!$foreignReceipt['committed']&&$foreignReceipt['pk']===null,'publish status does not disclose foreign attempt');
+action(1,'p_publish_status',null,['client_key'=>['bad']],400);action(1,'p_publish_status',['client_key'=>$create['client_key']],[],405);
 $otherAccount=action(3,'p_create',$create)['pk'];check($otherAccount!==$real,'same attempt key isolated by account');
+check(action(3,'p_publish_status',null,['client_key'=>$create['client_key']])['pk']===$otherAccount,'same attempt receipt scoped to current account');
+$scheduled=array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'publish_at'=>time()+3600]);
+$scheduledPk=action(1,'p_create',$scheduled)['pk'];check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='scheduled','scheduled receipt distinct from public feed');
+action(2,'p_get',null,['pk'=>$scheduledPk],404);
+action(1,'p_del',['pk'=>$scheduledPk]);check(action(1,'p_publish_status',null,['client_key'=>$scheduled['client_key']])['state']==='deleted','deleted attempt is not republished on retry');action(1,'p_purge',['pk'=>$scheduledPk]);
+
 action(3,'p_del',['pk'=>$otherAccount]);action(3,'p_purge',['pk'=>$otherAccount]);
 check(action(2,'p_get',null,['pk'=>$real])['caption']===$create['caption'],'real get');
 action(2,'p_insights',null,['pk'=>$real],404);action(2,'p_insights',null,['pk'=>[$real]],404);
