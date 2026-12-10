@@ -250,13 +250,16 @@ mkdir($privateTestDir,0700);$gcFile=bin2hex(random_bytes(16)).'.jpg';$gcToken=bi
 try{
  q('INSERT INTO mv_post_stage VALUES(?,?,0,?,?,?,1,1,10,UNIX_TIMESTAMP())',[$gcToken,2,$gcFile,$gcFile,$gcFile]);
  $rows=[['file'=>$gcFile,'thumb'=>$gcFile,'fullfile'=>$gcFile]];
+ q('INSERT INTO mv_post_lqip VALUES(?,?)',[$gcFile,'data:image/png;base64,AAAA']);
  $db->beginTransaction();p_queue_files($rows);$db->rollBack();
  check(!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn()&&is_file($privateTestDir.'/'.$gcFile),'rolled back deletion cannot queue committed media removal');
  mv_db_transaction(fn()=>p_queue_files($rows));p_gc_files();
  check(is_file($privateTestDir.'/'.$gcFile)&&q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn(),'cleanup defers referenced file');
+ check(q('SELECT 1 FROM mv_post_lqip WHERE file=?',[$gcFile])->fetchColumn(),'referenced preview retained');
  mv_db_transaction(function()use($gcToken,$rows){q('DELETE FROM mv_post_stage WHERE token=?',[$gcToken]);p_queue_files($rows);});
  q('UPDATE mv_post_file_gc SET next_try=0 WHERE file=?',[$gcFile]);p_gc_files();
  check(!is_file($privateTestDir.'/'.$gcFile)&&!q('SELECT 1 FROM mv_post_file_gc WHERE file=?',[$gcFile])->fetchColumn(),'deferred orphan removed after last reference disappears');
+ check(!q('SELECT 1 FROM mv_post_lqip WHERE file=?',[$gcFile])->fetchColumn(),'preview deleted with unreferenced media');
 }finally{if(is_file($privateTestDir.'/'.$gcFile))unlink($privateTestDir.'/'.$gcFile);rmdir($privateTestDir);}
 
 $comment=['pk'=>$real,'parent'=>0,'body'=>'Hey @carol','client_key'=>bin2hex(random_bytes(16))];action(2,'p_cmt_add',$comment);action(2,'p_cmt_add',$comment);
@@ -281,6 +284,7 @@ $decision=['case_key'=>$case['case_key'],'state'=>2,'reason'=>'Reviewed test fix
 action(2,'p_review_decide',$decision,[],404);
 $reply=array_replace($comment,['parent'=>$cid,'body'=>'Reply @carol','client_key'=>bin2hex(random_bytes(16))]);action(1,'p_cmt_add',$reply);
 $replyId=action(3,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid])['items'][0]['id'];
+$focus=action(3,'p_cmt_list',null,['pk'=>$real,'focus'=>$replyId]);check($focus['focused']&&(int)$focus['parent']===(int)$cid&&count($focus['items'])===1&&(int)$focus['items'][0]['id']===(int)$replyId,'focused reply returns only authorized thread target');
 // Synthetic voice bytes on the reply exercise access revocation, not audio codecs.
 q('INSERT INTO mv_post_voice_policy VALUES(1,1) ON DUPLICATE KEY UPDATE enabled=1');q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$replyId,hash('sha256','voice-fixture'),'audio/webm','voice-fixture']);
 check(collect_action(start_action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId]),200,true)==='voice-fixture','voice reply accessible before moderation');
@@ -293,6 +297,7 @@ check((int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===2,'visible reply
 $jobs=[start_action(3,'p_review_decide',$decision),start_action(3,'p_review_decide',$decision)];$statuses=[];foreach($jobs as $job)$statuses[]=json_decode(collect_action($job,200,true),true,512,JSON_THROW_ON_ERROR)['status'];sort($statuses);check($statuses===[200,409],'concurrent moderation accepts one versioned decision');
 check(count(action(2,'p_cmt_list',null,['pk'=>$real])['items'])===0&&(int)action(1,'p_insights',null,['pk'=>$real])['cmt_c']===0,'quarantine suppresses parent and replies and reconciles counter');
 action(2,'p_voice_media',null,['pk'=>$real,'comment'=>$replyId],404);
+action(2,'p_cmt_list',null,['pk'=>$real,'focus'=>$replyId],404);
 action(2,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid],404);action(2,'p_cmt_like',['pk'=>$real,'comment'=>$cid,'on'=>true],[],404);
 action(2,'p_cmt_add',array_replace($reply,['client_key'=>bin2hex(random_bytes(16))]),[],404);
 action(3,'p_report',['pk'=>$real,'comment'=>$replyId,'reason'=>'spam'],[],404);
@@ -322,4 +327,32 @@ check(action(2,'p_quote_create',$quote)['pk']===$quoted&&!q('SELECT 1 FROM mv_po
 action(2,'p_del',['pk'=>$source]);action(2,'p_purge',['pk'=>$source]);
 action(1,'p_del',['pk'=>$real]);action(2,'p_get',null,['pk'=>$real],404);action(1,'p_purge',['pk'=>$real]);check(!q('SELECT 1 FROM mv_posts WHERE pk=?',[$real])->fetchColumn(),'real hard purge');
 
+// Account reports are anonymous, deduplicated and never grant automatic sanctions.
+q('INSERT INTO users(id,username,name,avatar) VALUES(5,\'reportfixture\',\'Report fixture\',\'\')');
+action(2,'p_account_report',['username'=>'reportfixture','reason'=>'spam']);
+action(2,'p_account_report',['username'=>'reportfixture','reason'=>'other']);
+action(5,'p_account_report',['username'=>'reportfixture','reason'=>'spam'],[],404);
+action(2,'p_account_report',['username'=>'not_found_fixture','reason'=>'spam'],[],404);
+$case=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>(int)$x['target_type']===2))[0];
+check((int)$case['reports']===1&&$case['preview']==='@reportfixture'&&$case['can_decide']&&!isset($case['reporter'])&&!isset($case['target_id']),'account reporting deduplicated and reviewer identities protected');
+action(3,'p_review_decide',['case_key'=>$case['case_key'],'state'=>2,'reason'=>'No automatic sanctions','version'=>$case['version']],[],409);
+q('UPDATE users SET priv=1 WHERE id=5');
+$private=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['case_key']===$case['case_key']))[0];
+check($private['preview']===null&&!$private['can_decide'],'private account review hides identity');
+q('UPDATE users SET priv=0 WHERE id=5');q('INSERT INTO blocks VALUES(5,2)');
+action(2,'p_account_report',['username'=>'reportfixture','reason'=>'spam'],[],404);q('DELETE FROM blocks WHERE blocker=5 AND blocked=2');
+$case=array_values(array_filter(action(3,'p_review_list')['items'],fn($x)=>$x['case_key']===$case['case_key']))[0];
+action(3,'p_review_decide',['case_key'=>$case['case_key'],'state'=>1,'reason'=>'Reviewed public fixture','version'=>$case['version']]);
+check((int)q('SELECT state FROM mv_post_review WHERE case_key=?',[$case['case_key']])->fetchColumn()===1,'account moderation decision audited without sanction');
+$poll=action(5,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Vote retry fixture','poll'=>['First','Second']]))['pk'];
+check(action(2,'p_poll_vote',['pk'=>$poll,'pos'=>0])['vote']===0,'initial poll vote accepted');
+q('UPDATE mv_post_options SET ends=UNIX_TIMESTAMP()-1 WHERE post_id=(SELECT id FROM mv_posts WHERE pk=?)',[$poll]);
+check(action(2,'p_poll_vote',['pk'=>$poll,'pos'=>0])['vote']===0,'committed vote receipt survives poll expiry');
+action(3,'p_poll_vote',['pk'=>$poll,'pos'=>0],[],409);
+$survivor=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Surviving account fixture']))['pk'];
+action(5,'p_react',['pk'=>$survivor,'emoji'=>1]);action(5,'p_cmt_add',['pk'=>$survivor,'body'=>'Delete fixture','parent'=>0,'client_key'=>bin2hex(random_bytes(16))]);
+try{p_deleted_account_cleanup(5);throw new LogicException('Active account cleanup unexpectedly allowed');}catch(RuntimeException $e){check(str_contains($e->getMessage(),'Account still exists'),'active account cleanup refuses without mutation');}
+q('DELETE FROM users WHERE id=5');p_deleted_account_cleanup(5);p_deleted_account_cleanup(5);
+check(!q('SELECT 1 FROM mv_posts WHERE user_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_reports WHERE target_type=2 AND target_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_review WHERE target_type=2 AND target_id=5')->fetchColumn(),'deleted account cascade removes own posts and account reports idempotently');
+$counts=action(2,'p_insights',null,['pk'=>$survivor]);check((int)$counts['like_c']===0&&(int)$counts['cmt_c']===0&&action(2,'p_get',null,['pk'=>$survivor])['caption']==='Surviving account fixture','deleted account cascade preserves other owner and reconciles counters');
 echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";
