@@ -194,3 +194,8 @@ test('browser navigation: legacy chat and profile routes coexist with Posts and 
  expect(await page.evaluate(async()=>await caches.keys())).toEqual([]);
  const me=await ctx.request.get('/api.php?a=me');expect(me.headers()['cache-control']).toContain('no-store');
 });
+
+test('story canvas text closes on outside tap and reopens on text tap',async({page})=>{
+ const ctx=page.context();await ctx.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());await page.goto('/#/home');await page.locator('[name=username]').fill('e2e_owner');await page.locator('[name=password]').fill(password);await page.getByRole('button',{name:'Log in',exact:true}).click();await expect(page.locator('.mp-home')).toBeVisible();
+ await page.evaluate(()=>storyComposer(false));await page.locator('#scomp #p3').click();const text=page.locator('#stx'),toolbar=page.locator('#storyTextEdit');await expect(toolbar).toBeVisible();await text.fill('Story canvas test');await expect(page.locator('#storyTextDone')).toHaveCount(0);await page.locator('#scomp #storyTextEdit [data-font="1"]').click();await expect(text).toHaveCSS('font-family','Georgia, serif');await page.locator('#scomp .smedia').click({position:{x:10,y:100}});await expect(toolbar).toBeHidden();await expect(text).toHaveAttribute('readonly','');await text.click();await expect(toolbar).toBeVisible();await expect(text).toHaveValue('Story canvas test');
+});

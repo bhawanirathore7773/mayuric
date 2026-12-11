@@ -276,7 +276,7 @@ body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] n
 #nav > :not(.brand):not(a[href="#/home"]):not(a[href="#/chats"]):not(a[href="#/search"]):not(a[href="#/me"]){display:none!important}
 #nav a[href="#/alerts"],#nav .mp-nav,#nav [data-mp-create]{display:none!important}
 .hh .mp-header-actions{display:flex;align-items:center;margin-left:auto;flex:none}.hh .mp-top-alerts{position:relative;display:grid;place-items:center;width:44px;height:44px;flex:none;color:var(--tx);text-decoration:none}.hh .mp-top-alerts svg{width:24px;height:24px}.hh .mp-alert-badge{position:absolute;top:0;right:0;border-radius:20px;min-width:18px;height:18px;display:grid;place-items:center;background:#d83154;color:#fff;padding:0 3px;font-size:10px;font-weight:700}
-</style><link rel="stylesheet" href="posts.css?v=37"><script src="posts.js?v=47" defer></script></head><body><div id="app"></div><div id="toast"></div>
+</style><link rel="stylesheet" href="posts.css?v=37"><script src="posts.js?v=48" defer></script></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ic=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
@@ -815,20 +815,21 @@ const rtm=t=>{const d=Date.now()/1000-t;return d<60?'now':d<3600?Math.floor(d/60
 let notifs=[],newIds=new Set(),mt=null,gc=0;
 const mrb=()=>mr?'<a class="mrq" href="#/reqs"><span>📨 Message requests</span><i>'+mr+'</i></a>':'';
 async function loadAlerts(){
+ const ticket=rt,account=me?.id;const restore=()=>{const s=history.state?.mpAlertReturn;if(s?.account===me?.id&&location.hash==='#/alerts')$('#list').scrollTop=Math.max(0,Number(s.scroll)||0)};
  if(notifs.length)drawAlerts();else $('#list').innerHTML='<div class="ah"><h2>Alerts</h2></div>'+sk(5);
- try{notifs=await api('notifs')}catch(e){return toast(e.message)}
+ try{const rows=await api('notifs');if(ticket!==rt||account!==me?.id||lm!=='alerts')return;notifs=rows}catch(e){if(ticket===rt)return toast(e.message)}
  notifs.forEach(n=>{if(!n.r)newIds.add(n.id);n.new=newIds.has(n.id)});
- drawAlerts();
+ drawAlerts();restore();
  if(notifs.some(n=>!n.r)){clearTimeout(mt);mt=setTimeout(async()=>{try{await api('notif_read',{});notifs.forEach(n=>n.r=1);nu=0;renderNav()}catch{}},2500)}}
 function drawAlerts(){
  if(lm!=='alerts')return;
  const sg=JSON.stringify(notifs.map(n=>[n.id,n.type,n.r,n.new,n.rel,n.mpOthers,n.comment_id,n.post_thumb_pos,n.avatar,n.username]));if(sg===alSig)return;alSig=sg;
  const now=Date.now()/1000,reqs=notifs.filter(n=>n.type==='freq'),rest=window.MVPosts?.groupNotifs(notifs.filter(n=>n.type!=='freq'))??notifs.filter(n=>n.type!=='freq'),un=notifs.some(n=>n.new||!n.r);
  const G=[['New',rest.filter(n=>n.new)],['Today',rest.filter(n=>!n.new&&now-n.t<86400)],['This week',rest.filter(n=>!n.new&&now-n.t>=86400&&now-n.t<604800)],['Earlier',rest.filter(n=>!n.new&&now-n.t>=604800)]];
- $('#list').innerHTML='<div class="ah"><h2>Alerts</h2>'+(un?'<button id="mar">Mark all read</button>':'')+'</div>'
+ const oldScroll=$('#list').scrollTop;$('#list').innerHTML='<div class="ah"><h2>Alerts</h2>'+(un?'<button id="mar">Mark all read</button>':'')+'</div>'
   +(reqs.length?`<div class="sec">Squad requests · ${reqs.length}</div>`+reqs.map(nrow).join(''):'')
   +G.filter(g=>g[1].length).map(g=>`<div class="sec">${g[0]}</div>`+g[1].map(nrow).join('')).join('')
-  +(notifs.length?'':'<div class="empty sm">🔔<br>You are all caught up</div>')}
+  +(notifs.length?'':'<div class="empty sm">🔔<br>You are all caught up</div>');$('#list').scrollTop=oldScroll;$('#list').querySelectorAll('.mp-post-notif a[href]').forEach(a=>a.addEventListener('click',()=>{if(location.hash==='#/alerts'){const state=history.state&&typeof history.state==='object'?history.state:{};history.replaceState({...state,mpAlertReturn:{account:me?.id,scroll:$('#list').scrollTop}},'',location.href)}}))}
 function nrow(n){
  const postRow=window.MVPosts?.notif(n);if(postRow)return postRow;
  const u={name:n.name,username:n.username,avatar:n.avatar},c=n.new?' unr':'';
@@ -1109,7 +1110,7 @@ function storyComposer(autoPick=false){
    const pts=new Map();let gesture=null,base=null,moved=false;
    const metric=()=>{const v=[...pts.values()].slice(0,2);return v.length===2?{x:(v[0].x+v[1].x)/2,y:(v[0].y+v[1].y)/2,d:Math.hypot(v[0].x-v[1].x,v[0].y-v[1].y)}:{...v[0],d:0}};
    const rebase=()=>{if(!gesture||!pts.size){base=null;return}base={...metric(),a:L[gesture.x],b:L[gesture.y],z:L[gesture.z]}};
-   const layers=[{el:tx,x:'tx',y:'ty',z:'size',lo:12,hi:96,tap:editText},{el:ch,x:'mx',y:'my',z:'ms',lo:.5,hi:3},{el:songLayer,x:'sx',y:'sy',z:'ss',lo:.5,hi:3,tap:()=>musicSheet()},{el:md,x:'px',y:'py',z:'z',lo:.4,hi:4,media:true}];
+   const layers=[{el:tx,x:'tx',y:'ty',z:'size',lo:12,hi:96,tap:editText},{el:ch,x:'mx',y:'my',z:'ms',lo:.5,hi:3},{el:songLayer,x:'sx',y:'sy',z:'ss',lo:.5,hi:3,tap:()=>{if(c.audio)chooseMusicClip({id:'',title:c.mt},c.audio);else if(c.music.startsWith('l:'))chooseMusicClip({id:c.music,title:c.mt});else musicSheet()}},{el:md,x:'px',y:'py',z:'z',lo:.4,hi:4,media:true}];
    o.onpointerdown=e=>{if(e.button!==0||e.target.closest('.ctop,.cbot,#storyTextEdit,[data-rm]')||!editor.hidden)return;const layer=layers.find(l=>l.el===e.target||l.el.contains(e.target));if(!gesture){if(!layer||layer.media&&c.kind==='txt')return;gesture=layer;moved=false}else moved=true;pts.set(e.pointerId,{x:e.clientX,y:e.clientY});o.setPointerCapture(e.pointerId);rebase();e.preventDefault()};
    o.onpointermove=e=>{if(!gesture||!pts.has(e.pointerId)||!base)return;pts.set(e.pointerId,{x:e.clientX,y:e.clientY});const p=metric();if(!moved&&Math.hypot(p.x-base.x,p.y-base.y)<5)return;moved=true;const g=gesture;L[g.x]=clamp(base.a+(p.x-base.x)/Math.max(1,o.clientWidth)*100,g.media?-90:0,g.media?90:100);L[g.y]=clamp(base.b+(p.y-base.y)/Math.max(1,o.clientHeight)*100,g.media?-90:0,g.media?90:100);if(base.d>0&&p.d>0){L[g.z]=clamp(base.z*p.d/base.d,g.lo,g.hi);if(g.el===tx){styleText();editor.querySelector('#storyTextSize').value=L.size}}place()};
    const up=e=>{if(!pts.has(e.pointerId))return;pts.delete(e.pointerId);if(pts.size){rebase();return}const g=gesture,tap=!moved&&e.type==='pointerup';gesture=null;base=null;if(tap&&g?.tap)g.tap()};o.onpointerup=o.onpointercancel=o.onlostpointercapture=up;
