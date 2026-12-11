@@ -98,6 +98,32 @@ test('legacy HTTP: profiles, search, requests, direct chat, Stories, notificatio
   await call(b.c,'send',{data:{to:a.id,body:'Blocked send'},status:403});
  }finally{await Promise.all([a.c.close(),b.c.close(),x.c.close()])}
 });
+test('Story audience: close friends, direct media, mention bypass, revocation and legacy compatibility',async({browser,page})=>{
+ const a=await fresh(browser),b=await fresh(browser),x=await fresh(browser);
+ try{
+  await page.goto('about:blank');const photo={name:'fixture.png',mimeType:'image/png',buffer:await image(page)};
+  await call(a.c,'s_post',{multipart:{kind:'txt',text:'empty close',audience:'close'},status:400});
+  await call(x.c,'follow',{data:{id:a.id,on:true}});
+  await call(a.c,'s_cf_set',{data:{username:b.username,on:true}});
+  const story=await json(a.c,'s_post',{multipart:{kind:'img',file:photo,text:'Close only',audience:'close',ment:JSON.stringify([x.username])}});
+  const shown=(await json(b.c,'s_user',{params:{u:a.username}})).stories.find(s=>s.id===story.id);
+  expect(shown).toBeTruthy();expect(Number(shown.audience)).toBe(1);
+  expect((await json(x.c,'s_user',{params:{u:a.username}})).stories.some(s=>s.id===story.id)).toBe(false);
+  expect((await json(x.c,'s_tray')).some(s=>Number(s.id)===a.id)).toBe(false);
+  expect(Number((await json(x.c,'profile',{params:{u:a.username}})).story)).toBe(0);
+  await call(x.c,'s_media',{params:{f:shown.file},status:404});await call(x.c,'s_view',{data:{id:story.id},status:404});await call(x.c,'s_like',{data:{id:story.id,on:true},status:404});
+  expect((await json(x.c,'notifs')).some(n=>n.type==='smention'&&Number(n.data)===story.id)).toBe(false);
+  await call(b.c,'s_media',{params:{f:shown.file}});
+  await call(a.c,'s_cf_set',{data:{username:x.username,on:true}});await call(x.c,'s_media',{params:{f:shown.file},status:404});
+  await call(a.c,'s_cf_set',{data:{username:b.username,on:false}});await call(b.c,'s_media',{params:{f:shown.file},status:404});
+  await call(a.c,'s_cf_set',{data:{username:b.username,on:true}});await call(b.c,'s_media',{params:{f:shown.file},status:404});
+  await call(a.c,'s_del',{data:{id:story.id}});
+  const publicStory=await json(a.c,'s_post',{multipart:{kind:'txt',text:'Public',audience:'public'}});
+  expect((await json(b.c,'s_user',{params:{u:a.username}})).stories.some(s=>s.id===publicStory.id)).toBe(true);
+  await call(a.c,'set_priv',{data:{priv:1}});expect((await json(b.c,'s_user',{params:{u:a.username}})).stories.some(s=>s.id===publicStory.id)).toBe(false);
+  await call(a.c,'s_del',{data:{id:publicStory.id}});
+ }finally{await Promise.all([a.c.close(),b.c.close(),x.c.close()])}
+});
 test('legacy HTTP: group membership, photo access and direct/group call signaling revocation',async({browser,page})=>{
  const a=await fresh(browser),b=await fresh(browser),x=await fresh(browser);
  try{
