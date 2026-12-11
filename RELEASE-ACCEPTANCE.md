@@ -143,3 +143,6 @@ Account-local drafts retain up to five original clips, trim points, order and us
 
 ### Reel recording and music offset backend
 Renderer accepts a validated music start offset and pads silence when the selected track ends. Browser-recorded WebM without a duration header is inspected using bounded video packet timestamps; normal source validation and private MP4 output remain unchanged. Regression adds a live-muxed WebM and nonzero music offset plus invalid segment rejection.
+
+### Embedded camera, drag timeline and music preview
+Camera/microphone requested only after Record clip; a separate start/stop control records bounded clips via MediaRecorder, with native device capture fallback. Tracks are stopped on close, hidden page or account change; in-progress clips are discarded on interruption. Timeline supports pointer reordering plus keyboard buttons and draggable trim ranges. Music start offset persists in account-local draft and is applied to render. Timeline preview uses clip-relative position plus prior clip durations to seek music and correct drift; clip transitions and browser autoplay/volume constraints are not sample-accurate. Physical camera, permission and iOS audio tests remain acceptance gates.
