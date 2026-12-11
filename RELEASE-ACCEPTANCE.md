@@ -150,3 +150,6 @@ Camera/microphone requested only after Record clip; a separate start/stop contro
 Regression additions: synthetic pointer reorder and trim-range events, music offset recovery after reload, rendered PCM energy after skipping initial silence, and synthetic camera permission/track-release checks. Hardware and real recording codec coverage are separate acceptance gates.
 
 Camera stop now has a three-second finalization watchdog and stops input playback during capture. The desktop Chromium test uses a moving synthetic canvas stream and real MediaRecorder to save two clips; capability-based skips are explicit. No physical camera access is needed in CI.
+
+### Reel templates and effects
+Three editable templates apply clip trim lengths, color looks and cut/fade presets to existing clips. Six allowlisted looks and cut/fade-through-black effects are applied during private MP4 render; CSS preview is approximate (not color-calibrated). Fade preserves duration, not overlapping crossfade. Regression verifies monochrome output bytes, rejects unknown filter values and checks local draft persistence. No arbitrary FFmpeg expressions accepted.

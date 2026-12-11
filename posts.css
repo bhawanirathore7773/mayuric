@@ -223,3 +223,5 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Touch/keyboard trim controls and camera preview. */
 .mp-reel-editor [hidden]{display:none!important}.mp-reel-camera{display:grid;gap:8px;border:1px solid var(--bd);padding:10px;border-radius:12px}.mp-reel-camera video{width:100%;max-height:35vh;object-fit:contain;background:#111}.mp-reel-clip>.mp-reel-clip-select{grid-column:1}.mp-reel-clip>.mp-reel-drag{grid-column:2;touch-action:none;cursor:grab;justify-self:end;min-height:40px;min-width:44px}.mp-reel-trim-track{grid-column:1/-1;position:relative;padding-top:12px;display:grid;gap:4px}.mp-reel-trim-track:before,.mp-reel-trim-fill{content:'';position:absolute;top:0;height:8px;border-radius:6px}.mp-reel-trim-track:before{left:0;right:0;background:var(--bd)}.mp-reel-trim-fill{background:var(--ac)}.mp-reel-trim-track input{touch-action:pan-y;min-height:24px}.mp-reel-drop{outline:2px solid var(--ac)}.mp-reel-clip.mp-dragging{opacity:.65}
+
+.mp-reel-templates{flex-wrap:wrap}.mp-reel-clip select{width:100%;min-width:0}.mp-reel-editor>video{transition:filter .12s ease}
