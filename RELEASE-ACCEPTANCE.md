@@ -156,3 +156,6 @@ Three editable templates apply clip trim lengths, color looks and cut/fade prese
 
 ### Permission-controlled response remix
 Reels can link an independently recorded response video to a public, non-sensitive, single-video original whose author explicitly enables quoting/remixing. Existing quote relations and revocation rules are reused; the source is never copied or composited, and the server rechecks eligibility at publish. Original link disappears when disabled or no longer authorized. Private, blocked, archived and deleted originals remain inaccessible. This is response remix, not split-screen visual remix. Cloud and local drafts preserve only the reference key. Regression covers publishing and author revocation.
+
+### Timed captions and optional automatic transcription
+After rendering or choosing a Reel, the composer offers timed caption editing, playback overlay, local ASR generation when explicitly configured, review/correction, and MP4 burn-in. Unapplied edits block publish and cloud saving; local drafts retain cues and original uncaptioned video so captions can be changed without stacking. CI exercises a deterministic ASR adapter and literal text burn-in with rendered pixel checks; real model accuracy, language coverage, font shaping and device performance remain deployment gates. Captions are burned-in, not toggleable subtitle tracks.
