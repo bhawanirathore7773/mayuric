@@ -509,7 +509,7 @@ function p_cards($rows,$uid) {
     // One followed liker for active public posts only, never hidden counts.
     $previewGate=p_comment_visible('cx',$u);
     $vis=p_vis($u);
-    $meta="SELECT p.id post_id,r.emoji,s.post_id saved,v.pos vote,m.enabled remix,mu.track,mu.start_sec,preview.id preview_id,preview.body preview_body,pcu.username preview_username,lu.username liker_username,lu.name liker_name,lu.avatar liker_avatar
+    $meta="SELECT p.id post_id,r.emoji,s.post_id saved,v.pos vote,m.enabled remix,mu.track,mu.start_sec,preview.id preview_id,preview.body preview_body,pcu.username preview_username,pcu.avatar preview_avatar,pcu.name preview_name,lu.username liker_username,lu.name liker_name,lu.avatar liker_avatar
       FROM mv_posts p JOIN users a ON a.id=p.user_id
       LEFT JOIN mv_post_reacts r ON r.post_id=p.id AND r.user_id=? LEFT JOIN mv_post_saves s ON s.post_id=p.id AND s.user_id=? LEFT JOIN mv_post_votes v ON v.post_id=p.id AND v.user_id=? LEFT JOIN mv_post_remix_prefs m ON m.post_id=p.id LEFT JOIN mv_post_music mu ON mu.post_id=p.id
       LEFT JOIN mv_post_comments preview ON preview.id=(SELECT cx.id FROM mv_post_comments cx WHERE cx.post_id=p.id AND cx.parent_id IS NULL AND cx.body NOT LIKE '[[%' AND NOT EXISTS(SELECT 1 FROM mv_post_voice vx WHERE vx.comment_id=cx.id) AND $previewGate ORDER BY cx.id DESC LIMIT 1) AND p.sensitive=0 AND $vis
@@ -520,7 +520,7 @@ function p_cards($rows,$uid) {
         ORDER BY EXISTS(SELECT 1 FROM follows pref WHERE pref.followee_id=lr.user_id AND pref.follower_id=$u AND pref.status=1) DESC,lr.user_id LIMIT 1) AND p.audience=0 AND a.priv=0 AND p.sensitive=0 AND p.hide_likes=0 AND $vis
       WHERE p.id IN ($ph)";
     foreach(q($meta,array_merge([$uid,$uid,$uid],$ids))->fetchAll() as $r){
-      if($r['preview_id']!==null&&$r['preview_username']!==null)$previews[$r['post_id']]=['id'=>(string)$r['preview_id'],'username'=>$r['preview_username'],'body'=>mb_substr($r['preview_body'],0,120)];
+      if($r['preview_id']!==null&&$r['preview_username']!==null)$previews[$r['post_id']]=['id'=>(string)$r['preview_id'],'username'=>$r['preview_username'],'avatar'=>$r['preview_avatar'],'name'=>$r['preview_name'],'body'=>mb_substr($r['preview_body'],0,120)];
       if(!$hideForViewer&&$r['liker_username']!==null)$likers[$r['post_id']]=['username'=>$r['liker_username'],'name'=>$r['liker_name'],'avatar'=>$r['liker_avatar']];
       $id=$r['post_id'];if($r['emoji']!==null)$react[$id]=(int)$r['emoji'];if($r['saved']!==null)$save[$id]=true;if($r['vote']!==null)$votes[$id]=(int)$r['vote'];$remix[$id]=(bool)$r['remix'];
       if($r['track']!==null){$library=$library??p_music_library();if(isset($library[$r['track']]))$music[$id]=$library[$r['track']]+['start'=>(int)$r['start_sec']];}
@@ -809,7 +809,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_for_you')p_discover_page($uid);
  if(in_array($a,['p_chunk_status','p_draft_get','p_draft_media'],true)){if($a==='p_chunk_status')p_upload_actions($a,$in,$uid);else p_draft_actions($a,$in,$uid);}
  if($a==='p_preview'){
-  $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
+  $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username,a.name,a.avatar,p.sensitive,CASE WHEN p.sensitive=0 THEN LEFT(p.caption,160) ELSE NULL END caption,CASE WHEN p.sensitive=0 THEN (SELECT MIN(m.pos) FROM mv_post_media m WHERE m.post_id=p.id) ELSE NULL END thumb_pos,CASE WHEN p.sensitive=0 THEN (SELECT COUNT(*) FROM mv_post_media m WHERE m.post_id=p.id) ELSE 0 END media_count FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
  }
  if($post){rl('posts:'.$uid,180,60);if($a!=='p_chunk_put')p_cleanup();}
  if($a==='p_voice_add')p_voice_add($uid);

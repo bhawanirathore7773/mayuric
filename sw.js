@@ -16,7 +16,8 @@ self.addEventListener('push',e=>e.waitUntil((async()=>{
   const t=j.call?'📞 '+j.name:j.name,b=j.call?j.body+' · tap to answer':j.body+(j.n>1?' (+'+(j.n-1)+' more)':'');
   const ex=j.call?{requireInteraction:true,vibrate:[300,150,300,150,300]}:{};
   if(typeof j.tag==='string')ex.tag=j.tag;
-  await self.registration.showNotification(t,{body:b,icon:'icon-192.png',badge:'icon-192.png',data:{h:safePushRoute(j.h)},timestamp:Date.now(),...ex});
+  const avatar=typeof j.avatar==='string'&&/^[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$/i.test(j.avatar)?'uploads/'+j.avatar:'icon-192.png';if(!j.private&&typeof j.post_thumb==='string'&&/^api\.php\?a=p_media&pk=[A-Za-z0-9]{11}&pos=[0-9]&v=thumb$/.test(j.post_thumb))ex.image=j.post_thumb;
+  await self.registration.showNotification(t,{body:b,icon:j.private?'icon-192.png':avatar,badge:'icon-192.png',data:{h:safePushRoute(j.h)},timestamp:Date.now(),...ex});
   if(generation!==notificationGeneration)(await self.registration.getNotifications()).forEach(n=>n.close());
  }catch(_){}finally{clearTimeout(timer)}
 })()));
