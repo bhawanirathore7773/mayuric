@@ -54,7 +54,7 @@ check(mv_rate_take($rateKey,3,60)===0,'expired window accepts first request');
 q('UPDATE mv_rate_windows SET expires=UNIX_TIMESTAMP()-1 WHERE bucket=?',[$bucket]);mv_rate_prune();
 check(!q('SELECT 1 FROM mv_rate_windows WHERE bucket=?',[$bucket])->fetchColumn(),'expired limiter buckets pruned');
 q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');
-q('CREATE TABLE IF NOT EXISTS users(id BIGINT UNSIGNED PRIMARY KEY,username VARCHAR(20),name VARCHAR(80),avatar VARCHAR(255),priv TINYINT NOT NULL DEFAULT 0,pass VARCHAR(255) NOT NULL DEFAULT \'\') ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS users(id BIGINT UNSIGNED PRIMARY KEY,username VARCHAR(20),name VARCHAR(80),avatar VARCHAR(255),priv TINYINT NOT NULL DEFAULT 0,act TINYINT NOT NULL DEFAULT 1,pass VARCHAR(255) NOT NULL DEFAULT \'\') ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS follows(follower_id BIGINT UNSIGNED,followee_id BIGINT UNSIGNED,status TINYINT,PRIMARY KEY(follower_id,followee_id)) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS blocks(blocker BIGINT UNSIGNED,blocked BIGINT UNSIGNED,PRIMARY KEY(blocker,blocked)) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS notifs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,type VARCHAR(12),actor BIGINT UNSIGNED,data VARCHAR(40),created INT UNSIGNED,read_at INT UNSIGNED NULL) ENGINE=InnoDB');
