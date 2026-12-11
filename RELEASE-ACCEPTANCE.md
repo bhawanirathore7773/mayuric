@@ -137,3 +137,6 @@ Added accessible timeline seeking, explicit play/pause, preservation of manual p
 
 ### Enabled Reels navigation regression
 CI run 48776292958 passed core checks but all four browser jobs failed at the enabled Reels nav visibility assertion. Both the inline legacy and Posts stylesheet allowlists now permit the feature-gated Reels link; disabled state still does not render the link. Rollback was not reached in that run.
+
+### Advanced Reels timeline (optional renderer)
+Account-local drafts retain up to five original clips, trim points, order and user-provided audio/volume controls, including binary IndexedDB fallback. Native camera capture is per clip, not an embedded camera recorder. Opt-in FFmpeg renderer produces one 540x960 H.264/AAC MP4 up to 60 seconds; existing post upload, privacy and publish receipts remain authoritative. Original clip and music previews are separate; final mix is exported. Cloud drafts contain the rendered video, not source timeline. No licensed catalog. Physical camera, long renders, sandboxing and full CI verification remain gates.
