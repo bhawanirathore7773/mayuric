@@ -766,7 +766,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -808,6 +808,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_memories')p_memories($uid);
  if($a==='p_for_you')p_discover_page($uid);
  if(in_array($a,['p_chunk_status','p_draft_get','p_draft_media'],true)){if($a==='p_chunk_status')p_upload_actions($a,$in,$uid);else p_draft_actions($a,$in,$uid);}
+ if($a==='p_places'){$term=p_text($_GET['q']??'',60);if(mb_strlen($term)<2)out(['items'=>[]]);rl('postplaces:'.$uid,60,60);$rows=q('SELECT p.place,COUNT(*) c FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE a.priv=0 AND p.audience=0 AND p.sensitive=0 AND p.place<>\'\' AND LOCATE(?,p.place)>0 AND '.p_vis($uid).' GROUP BY p.place ORDER BY c DESC,p.place LIMIT 8',[$term])->fetchAll();out(['items'=>array_column($rows,'place')]);}
  if($a==='p_preview'){
   $keys=explode(',',(string)($_GET['keys']??''));$keys=array_values(array_unique(array_filter(array_slice($keys,0,30),fn($v)=>preg_match('/^[A-Za-z0-9]{11}$/D',$v))));if(!$keys)out(['items'=>[]]);$ph=implode(',',array_fill(0,count($keys),'?'));out(['items'=>q('SELECT p.pk,a.username,a.name,a.avatar,p.sensitive,CASE WHEN p.sensitive=0 THEN LEFT(p.caption,160) ELSE NULL END caption,CASE WHEN p.sensitive=0 THEN (SELECT MIN(m.pos) FROM mv_post_media m WHERE m.post_id=p.id) ELSE NULL END thumb_pos,CASE WHEN p.sensitive=0 THEN (SELECT COUNT(*) FROM mv_post_media m WHERE m.post_id=p.id) ELSE 0 END media_count FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_vis($uid),$keys)->fetchAll()]);
  }
