@@ -47,7 +47,7 @@ function sheet(title,build){const full=nextSettingsPage;nextSettingsPage=null;
  try{build(m);if(full){m.classList.add('mp-settings-page');dismiss.textContent='‹';dismiss.setAttribute('aria-label','Back');dismiss.onclick=()=>close();m.addEventListener('mp-close',()=>{if(location.hash==='#/me')full.restore()},{once:true})}else if(!m.classList.contains('mp-composer-dialog')){enableSheetDrag(m,h);if(m.classList.contains('mp-comment-sheet')||m.classList.contains('mp-share-sheet'))dismiss.hidden=true}m.showModal();disposeViewport=bindSheetViewport(m);if(m.classList.contains('mp-comment-sheet')||m.classList.contains('mp-share-sheet')){m.tabIndex=-1;m.focus({preventScroll:true})}}catch(e){close();throw e}return m
 }
 function enableSheetDrag(m,h){
- m.classList.add('mp-drag-sheet');const handle=btn('',()=>{if(!suppress)requestClose()},'mp-sheet-handle');handle.setAttribute('aria-label','Dismiss sheet');h.prepend(handle);
+ m.classList.add('mp-drag-sheet');const handle=btn('',e=>{if(!suppress||e?.detail===0)requestClose()},'mp-sheet-handle');handle.setAttribute('aria-label','Dismiss sheet');h.prepend(handle);
  let drag=null,closing=false,timer=0,suppress=false,suppressTimer=0;
  function requestClose(){if(closing||dialog!==m)return;closing=true;m.classList.add('mp-sheet-dismissing');timer=setTimeout(()=>{if(dialog===m)close()},matchMedia('(prefers-reduced-motion:reduce)').matches?0:180)}
  function start(e){if(closing||drag||e.button!==0||e.isPrimary===false||e.target.closest('button')&&e.target!==handle)return;const target=e.target===handle?handle:h;try{target.setPointerCapture(e.pointerId)}catch{return}drag={id:e.pointerId,y:e.clientY,last:e.clientY,t:performance.now(),moved:false,target};m.classList.add('mp-sheet-dragging')}
