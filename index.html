@@ -276,7 +276,7 @@ body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] n
 #nav > :not(.brand):not(a[href="#/home"]):not(a[href="#/chats"]):not(a[href="#/search"]):not(a[href="#/me"]){display:none!important}
 #nav a[href="#/alerts"],#nav .mp-nav,#nav [data-mp-create]{display:none!important}
 .hh .mp-header-actions{display:flex;align-items:center;margin-left:auto;flex:none}.hh .mp-top-alerts{position:relative;display:grid;place-items:center;width:44px;height:44px;flex:none;color:var(--tx);text-decoration:none}.hh .mp-top-alerts svg{width:24px;height:24px}.hh .mp-alert-badge{position:absolute;top:0;right:0;border-radius:20px;min-width:18px;height:18px;display:grid;place-items:center;background:#d83154;color:#fff;padding:0 3px;font-size:10px;font-weight:700}
-</style><link rel="stylesheet" href="posts.css?v=36"><script src="posts.js?v=46" defer></script></head><body><div id="app"></div><div id="toast"></div>
+</style><link rel="stylesheet" href="posts.css?v=37"><script src="posts.js?v=47" defer></script></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ic=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
@@ -371,7 +371,7 @@ function route(){
  const wasPrivate=chatPrivateRoute;chatPrivateRoute=v==='locked'||v==='locked-chat';if(wasPrivate&&!chatPrivateRoute)api('chat_relock',{}).catch(()=>{});const mode=chatPrivateRoute?'locked':v==='archived'?'archived':'normal';if(mode!==inboxMode){inbox=[];inbSig='';inboxMode=mode}if(wasPrivate&&!chatPrivateRoute)msgs=[];
  if(v==='chat'&&/^\d+$/.test(x||'')){location.replace(x==='0'?'#/alerts':'#/chats');return}
  stopTyping();voiceCancel();closeGifDock(false);rt++;peer=null;gStop();
- if(['p','tag','explore'].includes(v)&&window.MVPosts){lm='posts';document.body.dataset.v='pane';document.body.dataset.nv='0';renderNav(v==='explore'?'search':'home');window.MVPosts.route(v,x,y);return}
+ if(['p','tag','explore','reels'].includes(v)&&window.MVPosts){lm='posts';document.body.dataset.v='pane';document.body.dataset.nv='0';renderNav(v==='reels'?'reels':v==='explore'?'search':'home');window.MVPosts.route(v,x,y);return}
  const tab=v==='home'?'home':v==='alerts'?'alerts':v==='search'?'search':v==='lists'?curTab:v==='u'?(curTab==='alerts'?'alerts':'search'):v==='me'||v==='edit'||v==='blocked'?'me':'chats';
  document.body.dataset.v=['chat','locked-chat','dm','g','ginfo','join','u','me','edit','lists','blocked'].includes(v)?'pane':'list';
  document.body.dataset.nv=v==='chat'||v==='locked-chat'||v==='dm'||v==='g'||v==='edit'?'1':'';

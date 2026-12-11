@@ -542,12 +542,14 @@ function p_discover_where($uid) {
  AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id=$u AND m.peer_id=p.user_id) AND NOT EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND ".p_collab_active()." AND EXISTS(SELECT 1 FROM mv_post_mutes cm WHERE cm.user_id=$u AND cm.peer_id=cu.id))
  AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id=$u AND h.post_id=p.id)";
 }
-function p_discover_start($uid) {
+function p_reels_enabled(){return p_enabled()&&(string)q("SELECT v FROM settings WHERE k='mv_reels_enabled'")->fetchColumn()==='1';}
+function p_reel_filter(){return ' AND EXISTS(SELECT 1 FROM mv_post_media rm WHERE rm.post_id=p.id AND rm.pos=0 AND rm.kind=1) AND NOT EXISTS(SELECT 1 FROM mv_post_media rm2 WHERE rm2.post_id=p.id AND rm2.pos<>0)';}
+function p_discover_start($uid,$reels=false) {
  global $db;
  rl('postdiscovery:'.$uid,12,60);
  // Bounded recent candidate pool. Ranking is frozen per session, but authorization is not.
  $u=(int)$uid;$now=time();$cut=$now-7*86400;
- $rows=q('SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c FROM (SELECT id FROM mv_posts WHERE publish_at BETWEEN ? AND ? AND deleted_at IS NULL AND archived=0 ORDER BY publish_at DESC,id DESC LIMIT 1000) recent JOIN mv_posts p ON p.id=recent.id JOIN users a ON a.id=p.user_id WHERE '.p_discover_where($u).' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',[$cut,$now])->fetchAll();
+ $rows=q('SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c FROM (SELECT id FROM mv_posts WHERE publish_at BETWEEN ? AND ? AND deleted_at IS NULL AND archived=0 ORDER BY publish_at DESC,id DESC LIMIT 1000) recent JOIN mv_posts p ON p.id=recent.id JOIN users a ON a.id=p.user_id WHERE '.p_discover_where($u).($reels?p_reel_filter():'').' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',[$cut,$now])->fetchAll();
  // Affinity comes from the user's reactions to the 60 highest-ID posts still visible to them.
  $history=q('SELECT DISTINCT t.tag FROM (SELECT r.post_id FROM mv_post_reacts r WHERE r.user_id=? ORDER BY r.post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_tags t ON t.post_id=p.id WHERE '.p_vis($u).' LIMIT 60',[$u])->fetchAll(PDO::FETCH_COLUMN);
  $tags=[];$interest=array_fill_keys($history,true);
@@ -562,7 +564,7 @@ function p_discover_start($uid) {
  q('INSERT INTO mv_post_discovery VALUES(?,?,?,?)',[$token,$u,$now,json_encode($ranked,JSON_THROW_ON_ERROR)]);$db->commit();
  out(['cursor'=>$token.':0']);
 }
-function p_discover_page($uid) {
+function p_discover_page($uid,$reels=false) {
  $cursor=$_GET['cursor']??'';if(!is_string($cursor)||!preg_match('/^([a-f0-9]{32}):(\d{1,3})$/D',$cursor,$m)||(int)$m[2]>120)err('Refresh For You',400);
  $s=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$m[1],$uid])->fetchColumn();if($s===false)err('Refresh For You',404);
  $ranked=json_decode($s,true,512,JSON_THROW_ON_ERROR);$start=(int)$m[2];$remaining=array_slice($ranked,$start);if(!$remaining)out(['items'=>[],'cursor'=>null,'now'=>time()]);
@@ -571,7 +573,7 @@ function p_discover_page($uid) {
  // until the page is full or the bounded ranked list is exhausted.
  foreach(array_chunk($remaining,24) as $chunk){
   $keys=array_column($chunk,'pk');$ph=implode(',',array_fill(0,count($keys),'?'));
-  $visible=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discover_where($u).' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',$keys)->fetchAll();
+  $visible=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discover_where($u).($reels?p_reel_filter():'').' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')',$keys)->fetchAll();
   $by=array_column($visible,null,'pk');
   foreach($chunk as $r){$i++;if(!isset($by[$r['pk']]))continue;$row=$by[$r['pk']];$row['why']=$r['reason'];$rows[]=$row;if(count($rows)>=12)break 2;}
  }
@@ -582,14 +584,14 @@ function p_discover_page($uid) {
 function p_feed($a,$uid){out(p_feed_page($a,$uid));}
 function p_feed_page($a,$uid) {
     [$t,$id]=p_cursor($_GET['cursor']??'');$u=(int)$uid;$where=p_vis($u);$params=[];
-    $discover=$a==='p_explore'||$a==='p_tag';
+    $discover=$a==='p_explore'||$a==='p_tag'||$a==='p_reels_recent';if($a==='p_reels_recent')$where.=p_reel_filter();
     if($discover){$where.=' AND a.priv=0 AND p.audience=0 AND p.sensitive=0';if($a==='p_tag'){$tag=p_text($_GET['tag']??'',60);$where.=' AND EXISTS(SELECT 1 FROM mv_post_tags h WHERE h.post_id=p.id AND h.tag=?)';$params[]=mb_strtolower($tag);}}
     if($a==='p_feed'||$a==='p_feed_new'||$a==='p_close_feed'){$where.=" AND (p.user_id=$u OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=p.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND ".p_collab_active()." AND (cu.id=$u OR EXISTS(SELECT 1 FROM follows cf WHERE cf.follower_id=$u AND cf.followee_id=cu.id AND cf.status=1))))";}
     if($a==='p_close_feed')$where.=' AND p.audience=2';
     if($a==='p_user'){$name=p_text($_GET['u']??'',20);$where.=' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))';$params[]=$name;$params[]=$name;}
     if($a==='p_saved'){$where.=" AND EXISTS(SELECT 1 FROM mv_post_saves s WHERE s.user_id=$u AND s.post_id=p.id)";if(isset($_GET['collection'])&&$_GET['collection']!==''){$c=p_collection($_GET['collection'],$uid);$where.=' AND EXISTS(SELECT 1 FROM mv_post_collection_items ci WHERE ci.user_id=? AND ci.collection_id=? AND ci.post_id=p.id)';$params[]=$uid;$params[]=$c['id'];}}
     if($a==='p_manage'){$mode=$_GET['mode']??'archive';if(!in_array($mode,['archive','deleted','scheduled'],true))err('Invalid view');$where="p.user_id=$u AND ".($mode==='deleted'?'p.deleted_at IS NOT NULL AND p.deleted_at>=UNIX_TIMESTAMP()-2592000':($mode==='scheduled'?'p.deleted_at IS NULL AND p.publish_at>UNIX_TIMESTAMP() AND p.archived=0':'p.deleted_at IS NULL AND (p.archived=1 OR p.expires<=UNIX_TIMESTAMP())'));}
-    if(in_array($a,['p_feed','p_feed_new','p_explore','p_tag','p_close_feed'],true))$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id=$u AND m.peer_id=p.user_id) AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id=$u AND h.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND ".p_collab_active()." AND EXISTS(SELECT 1 FROM mv_post_mutes cm WHERE cm.user_id=$u AND cm.peer_id=cu.id))";
+    if(in_array($a,['p_feed','p_feed_new','p_explore','p_tag','p_close_feed','p_reels_recent'],true))$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id=$u AND m.peer_id=p.user_id) AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id=$u AND h.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND ".p_collab_active()." AND EXISTS(SELECT 1 FROM mv_post_mutes cm WHERE cm.user_id=$u AND cm.peer_id=cu.id))";
     if($a==='p_feed_new'){return ['new'=>(bool)q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND p.publish_at>? LIMIT 1',array_merge($params,[(int)($_GET['since']??0)]))->fetchColumn()];}
     $sort='p.publish_at';if($a==='p_user'){$profileId=(int)q('SELECT id FROM users WHERE username=?',[p_text($_GET['u']??'',20)])->fetchColumn();$sort='CASE WHEN p.pinned_at IS NOT NULL THEN 9000000000 WHEN p.user_id='.$profileId.' THEN COALESCE((SELECT 5000000000+g.rank_no FROM mv_post_grid_order g WHERE g.post_id=p.id),p.publish_at) ELSE p.publish_at END';}
     $rows=q('SELECT '.p_select().',('.$sort.') sort_value FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND ('.$sort.'<? OR ('.$sort.'=? AND p.id<?)) ORDER BY '.$sort.' DESC,p.id DESC LIMIT 13',array_merge($params,[$t,$t,$id]))->fetchAll();
@@ -766,7 +768,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -774,7 +776,7 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_publish_status')out(p_publish_receipt($uid,p_key($_GET['client_key']??'')));
  if($a==='p_publish_cancel'){
@@ -806,6 +808,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_wellbeing_get')out(p_wellbeing($uid)+['voice_comments'=>(bool)q('SELECT enabled FROM mv_post_voice_policy WHERE user_id=?',[$uid])->fetchColumn()]);
  if($a==='p_prompt')out(['prompt'=>p_wellbeing($uid)['prompts']?p_daily_prompt():null]);
  if($a==='p_memories')p_memories($uid);
+ if(in_array($a,['p_reels','p_reels_recent','p_reels_start'],true)){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if($a==='p_reels_start')p_discover_start($uid,true);if($a==='p_reels')p_discover_page($uid,true);p_feed($a,$uid);}
  if($a==='p_for_you')p_discover_page($uid);
  if(in_array($a,['p_chunk_status','p_draft_get','p_draft_media'],true)){if($a==='p_chunk_status')p_upload_actions($a,$in,$uid);else p_draft_actions($a,$in,$uid);}
  if($a==='p_places'){$term=p_text($_GET['q']??'',60);if(mb_strlen($term)<2)out(['items'=>[]]);rl('postplaces:'.$uid,60,60);$rows=q('SELECT p.place,COUNT(*) c FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE a.priv=0 AND p.audience=0 AND p.sensitive=0 AND p.place<>\'\' AND LOCATE(?,p.place)>0 AND '.p_vis($uid).' GROUP BY p.place ORDER BY c DESC,p.place LIMIT 8',[$term])->fetchAll();out(['items'=>array_column($rows,'place')]);}
