@@ -342,6 +342,18 @@ action(2,'p_cmt_del',['pk'=>$eventPost,'comment'=>$eventB]);
 check(q("SELECT n.data FROM notifs n WHERE n.user_id=1 AND n.type='pcomment' AND ".p_notif_post_key_sql().'=?'.p_notif_where(1),[$eventPost])->fetchAll(PDO::FETCH_COLUMN)===[$eventPost.'/'.$eventA],'deleted exact event does not redirect to another visible comment');
 check(q("SELECT n.data FROM notifs n WHERE n.user_id=3 AND n.type='pcmention' AND ".p_notif_post_key_sql().'=?'.p_notif_where(3),[$eventPost])->fetchAll(PDO::FETCH_COLUMN)===[$eventPost.'/'.$eventA],'deleted exact mention event revoked independently');
 action(1,'p_del',['pk'=>$eventPost]);action(1,'p_purge',['pk'=>$eventPost]);
+// Hidden root edits must revoke descendants and prevent new replies, even for the root author.
+check(p_mention_names('Hi @Carol.Test mail@carol @abcdefghijklmnopqrstu @bob @BOB')===['carol.test','bob'],'mention parser supports dotted usernames without partial or email matches');
+$hiddenPost=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Hidden thread fixture']))['pk'];
+action(1,'p_prefs',['hidden_words'=>'blockword','quiet'=>false]);
+action(2,'p_cmt_add',array_replace($comment,['pk'=>$hiddenPost,'body'=>'Root before moderation','client_key'=>bin2hex(random_bytes(16))]));$hiddenRoot=action(2,'p_cmt_list',null,['pk'=>$hiddenPost])['items'][0]['id'];
+action(3,'p_cmt_add',array_replace($comment,['pk'=>$hiddenPost,'body'=>'Child before moderation','parent'=>$hiddenRoot,'client_key'=>bin2hex(random_bytes(16))]));$hiddenChild=action(2,'p_cmt_list',null,['pk'=>$hiddenPost,'parent'=>$hiddenRoot])['items'][0]['id'];action(1,'p_cmt_pin',['pk'=>$hiddenPost,'comment'=>$hiddenRoot,'on'=>true]);
+action(2,'p_cmt_edit',['pk'=>$hiddenPost,'comment'=>$hiddenRoot,'body'=>'blockword']);
+check((int)action(1,'p_insights',null,['pk'=>$hiddenPost])['cmt_c']===0,'hidden root excludes descendant from count');$ownHidden=action(2,'p_cmt_list',null,['pk'=>$hiddenPost])['items'][0];check((int)$ownHidden['hidden']===1&&!(int)$ownHidden['pinned'],'hidden root author sees status and pin is cleared');
+action(2,'p_cmt_list',null,['pk'=>$hiddenPost,'parent'=>$hiddenRoot],404);action(3,'p_cmt_list',null,['pk'=>$hiddenPost,'focus'=>$hiddenChild],404);
+action(2,'p_cmt_add',array_replace($comment,['pk'=>$hiddenPost,'body'=>'Cannot reply to hidden root','parent'=>$hiddenRoot,'client_key'=>bin2hex(random_bytes(16))]),[],404);
+action(2,'p_cmt_like',['pk'=>$hiddenPost,'comment'=>$hiddenRoot,'on'=>true],[],404);
+action(1,'p_prefs',['hidden_words'=>'','quiet'=>false]);action(2,'p_cmt_edit',['pk'=>$hiddenPost,'comment'=>$hiddenRoot,'body'=>'Restored root']);check((int)action(1,'p_insights',null,['pk'=>$hiddenPost])['cmt_c']===2,'visible root restores descendant count');action(1,'p_del',['pk'=>$hiddenPost]);action(1,'p_purge',['pk'=>$hiddenPost]);
 // Quote path shares the durable publishing fence with the ordinary composer.
 $source=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Quote source','allow_remix'=>true]))['pk'];
 $quoteKey=bin2hex(random_bytes(16));$quote=['source'=>$source,'client_key'=>$quoteKey,'caption'=>'A quote','audience'=>0];

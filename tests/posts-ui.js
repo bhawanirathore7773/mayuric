@@ -22,6 +22,11 @@ console.log('PASS bounded window search geometry work on 10000 synthetic slots')
 const v={dataset:{lazyPoster:'private-poster'}};ensureVideoPoster(v);assert.equal(v.poster,'private-poster');assert(!v.dataset.lazyPoster);
 console.log('PASS video poster is activated only by visibility handler');
 `,perf);
+const mentionContext=vm.createContext({assert,console,d:{createTextNode:text=>({textContent:text})},node:(tag,cls,text)=>({textContent:text})});
+vm.runInContext(section('function mentionAt(','\nfunction author(')+String.raw`
+assert.equal(mentionAt('Hi @carol.test',14).name,'carol.test');assert.equal(mentionAt('mail@carol.test',15),null);assert.equal(mentionAt('@abcdefghijklmnopqrstu',22),null);
+const parts=[],root={append:x=>parts.push(x)};linkify(root,'Hi @Carol.Test #परीक्षा mail@carol.test');assert.deepEqual(parts.filter(x=>x.href).map(x=>x.href),['#/u/carol.test','#/tag/'+encodeURIComponent('परीक्षा')]);assert.equal(parts.map(x=>x.textContent).join(''),'Hi @Carol.Test #परीक्षा mail@carol.test');console.log('PASS dotted mention parsing, email exclusion and literal text preservation');
+`,mentionContext);
 const queueContext=vm.createContext({console,assert,CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts.detail}}});
 vm.runInContext(`
 let me={id:1},accountGeneration=1,cfg={enabled:true},n=0,notices=[],writes=[],failure=null;
