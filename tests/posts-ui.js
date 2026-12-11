@@ -31,6 +31,10 @@ vm.runInContext(section('function mentionAt(','\nfunction author(')+String.raw`
 assert.equal(mentionAt('Hi @carol.test',14).name,'carol.test');assert.equal(mentionAt('mail@carol.test',15),null);assert.equal(mentionAt('@abcdefghijklmnopqrstu',22),null);
 const parts=[],root={append:x=>parts.push(x)};linkify(root,'Hi @Carol.Test #परीक्षा mail@carol.test');assert.deepEqual(parts.filter(x=>x.href).map(x=>x.href),['#/u/carol.test','#/tag/'+encodeURIComponent('परीक्षा')]);assert.equal(parts.map(x=>x.textContent).join(''),'Hi @Carol.Test #परीक्षा mail@carol.test');console.log('PASS dotted mention parsing, email exclusion and literal text preservation');
 `,mentionContext);
+const voiceContext=vm.createContext({assert,console,valid:s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s)});
+vm.runInContext(section('function voiceDraftRecordValid(','\nasync function voiceDraftAccess(')+`
+const now=100000000,record={pk:'AaBbCcDd123',key:'a'.repeat(32),parent:17,created:now,bytes:new ArrayBuffer(100),mime:'audio/webm;codecs=opus'};assert(voiceDraftRecordValid(record,now));for(const invalid of [{pk:'bad'},{key:'bad'},{parent:-1},{parent:1.5},{created:now-86400001},{bytes:new ArrayBuffer(1000001)},{bytes:new ArrayBuffer(0)},{mime:'text/html'}])assert(!voiceDraftRecordValid({...record,...invalid},now));console.log('PASS bounded voice draft identity, time, bytes and MIME validation');
+`,voiceContext);
 const queueContext=vm.createContext({console,assert,CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts.detail}}});
 vm.runInContext(`
 let me={id:1},accountGeneration=1,cfg={enabled:true},n=0,notices=[],writes=[],failure=null;
