@@ -130,3 +130,5 @@ Highlight viewer update 6.7c.3a: staging must verify per-slide reauthorization a
 Legacy v13 highlight customization: back up the cover BLOB table along with collections and memberships. Custom covers are bounded re-encoded JPEGs stored in DB, not uploaded directly to public_html. Verify GD, request limits, private media headers, storage quotas, cover reset/deletion and full order conflict behavior in staging before enabling highlights. No production migration or deployment.
 
 Story optimization 6.7c.4a: validate playback recovery on throttled mobile connections, offline/online and background transitions, and archive month/caption filters. No private persistent cache, no schema change. Continue to keep feature flags disabled until CI and staging acceptance.
+
+Legacy v14 Story publish recovery: keep receipts in DB backup/restore and deploy matching index/API/helper atomically. Device clock must be within allowed timestamp window. Verify lost response and concurrent same-attempt upload, layout/mention atomicity, progress, account switching and retained receipt after Story deletion on disposable staging. No production deployment.

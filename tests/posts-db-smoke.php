@@ -83,6 +83,7 @@ q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BI
 q('CREATE TABLE IF NOT EXISTS mv_story_highlights(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,title VARCHAR(40) NOT NULL,cover BIGINT UNSIGNED NOT NULL,version CHAR(32) CHARACTER SET ascii NOT NULL,sort_pos TINYINT UNSIGNED NOT NULL DEFAULT 0,KEY owner_id(user_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
 q('CREATE TABLE IF NOT EXISTS mv_story_highlight_items(highlight_id BIGINT UNSIGNED NOT NULL,story_id BIGINT UNSIGNED NOT NULL,pos TINYINT UNSIGNED NOT NULL,PRIMARY KEY(highlight_id,story_id),UNIQUE KEY item_order(highlight_id,pos),KEY story_id(story_id),FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS mv_story_highlight_covers(highlight_id BIGINT UNSIGNED PRIMARY KEY,jpeg MEDIUMBLOB NOT NULL,FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS mv_story_publish_receipts(user_id BIGINT UNSIGNED NOT NULL,attempt VARCHAR(43) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,story_id BIGINT UNSIGNED NOT NULL,archive_status VARCHAR(8) CHARACTER SET ascii NOT NULL,created BIGINT UNSIGNED NOT NULL,PRIMARY KEY(user_id,attempt),KEY expiry(created)) ENGINE=InnoDB');
 q('CREATE TABLE story_views(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,owner INT UNSIGNED NOT NULL,t INT UNSIGNED NOT NULL,liked TINYINT NOT NULL DEFAULT 0,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS mv_story_gc(name VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,next_try BIGINT UNSIGNED NOT NULL,KEY gc_due(next_try,name)) ENGINE=InnoDB');
 q('CREATE TABLE story_mentions(story_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
@@ -119,6 +120,12 @@ q('INSERT INTO stories(user_id,file,music,exp) VALUES(1,NULL,?,UNIX_TIMESTAMP()+
 check(mv_story_gc_one($audioFile,fn($name)=>throw new LogicException('referenced bytes must not be removed')),'shared legacy reference protects bytes');
 mv_story_delete_locked($shared,1);
 check(mv_story_gc_one($audioFile,fn($name)=>true)&&!(int)q('SELECT COUNT(*) FROM mv_story_gc')->fetchColumn(),'last reference deletion requeues cleanup');
+$attempt=time().':'.str_repeat('a',32);check(mv_story_publish_attempt($attempt)===$attempt,'canonical story attempt');denies(fn()=>mv_story_publish_attempt(['bad']),400,'attempt rejects arrays');denies(fn()=>mv_story_publish_attempt(str_repeat('a',32)),400,'attempt requires timestamp');
+denies(fn()=>mv_story_publish_new_attempt((time()-86401).':'.str_repeat('b',32)),409,'expired new attempt rejected');denies(fn()=>mv_story_publish_new_attempt((time()+301).':'.str_repeat('b',32)),409,'future new attempt rejected');
+mv_db_transaction(function()use($attempt){mv_lock_accounts(1);mv_story_publish_record_locked(1,$attempt,123,'saved');});
+check(mv_story_publish_receipt(1,$attempt)['id']==='123'&&mv_story_publish_receipt(1,$attempt)['archive']==='saved'&&!mv_story_publish_receipt(2,$attempt),'durable receipt scoped to owner');
+check(mv_db_transaction(function()use($attempt){mv_lock_accounts(1);return mv_story_publish_receipt(1,$attempt,true);})['attempt']===$attempt,'locked replay returns original attempt');
+q('DELETE FROM mv_story_publish_receipts WHERE user_id=1 AND attempt=?',[$attempt]);
 check(!mv_story_archive_auto(1)&&!mv_story_archive_auto(2),'automatic archive off by default and account isolated');
 denies(fn()=>mv_story_archive_set_auto(1,true),503,'disabled feature cannot opt in');
 denies(fn()=>mv_story_archive_set_auto(1,'true'),400,'archive preference rejects non-boolean');

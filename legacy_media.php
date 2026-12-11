@@ -14,6 +14,20 @@ function mv_story_media_allowed($name,$uid){
  if(!mv_story_name($name))return false;
  return (bool)q('SELECT 1 FROM stories s WHERE (s.file=? OR s.music=?) AND '.mv_story_visible($uid).' LIMIT 1',[$name,'u:'.$name])->fetchColumn();
 }
+function mv_story_publish_attempt($raw){
+ if(!is_string($raw)||!preg_match('/^[1-9][0-9]{9}:[a-f0-9]{32}$/D',$raw))err('Invalid story attempt',400);return $raw;
+}
+function mv_story_publish_receipt($uid,$attempt,$lock=false){
+ $row=q('SELECT story_id,archive_status FROM mv_story_publish_receipts WHERE user_id=? AND attempt=?'.($lock?' FOR UPDATE':''),[$uid,$attempt])->fetch();
+ return $row?['id'=>(string)$row['story_id'],'archive'=>$row['archive_status'],'attempt'=>$attempt]:null;
+}
+function mv_story_publish_new_attempt($attempt,$now=null){
+ $now=$now??time();$issued=(int)substr($attempt,0,10);
+ if($issued<$now-86400||$issued>$now+300)err('Story retry expired or device clock incorrect',409);
+}
+function mv_story_publish_record_locked($uid,$attempt,$sid,$archive){
+ q('INSERT INTO mv_story_publish_receipts(user_id,attempt,story_id,archive_status,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$attempt,$sid,$archive]);
+}
 function mv_story_archive_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_story_archive'")->fetchColumn()==='1';}
 // The legacy account ID is INT UNSIGNED; the per-user key fits settings.k.
 function mv_story_archive_auto_key($uid){return 'msa:'.(int)$uid;}

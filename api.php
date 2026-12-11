@@ -19,7 +19,7 @@ const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13') AND v='1'")->fetchColumn()===11;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13','v14') AND v='1'")->fetchColumn()===12;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -53,7 +53,9 @@ function mig(){ // additive legacy migration; commit markers only after success
  q('CREATE TABLE IF NOT EXISTS mv_story_highlight_items(highlight_id BIGINT UNSIGNED NOT NULL,story_id BIGINT UNSIGNED NOT NULL,pos TINYINT UNSIGNED NOT NULL,PRIMARY KEY(highlight_id,story_id),UNIQUE KEY item_order(highlight_id,pos),KEY story_id(story_id),FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
  mv_legacy_add_column('ALTER TABLE mv_story_highlights ADD COLUMN sort_pos TINYINT UNSIGNED NOT NULL DEFAULT 0');
  q('CREATE TABLE IF NOT EXISTS mv_story_highlight_covers(highlight_id BIGINT UNSIGNED PRIMARY KEY,jpeg MEDIUMBLOB NOT NULL,FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1') ON DUPLICATE KEY UPDATE v='1'");
+ q(STORY_LAYOUT);
+ q('CREATE TABLE IF NOT EXISTS mv_story_publish_receipts(user_id BIGINT UNSIGNED NOT NULL,attempt VARCHAR(43) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,story_id BIGINT UNSIGNED NOT NULL,archive_status VARCHAR(8) CHARACTER SET ascii NOT NULL,created BIGINT UNSIGNED NOT NULL,PRIMARY KEY(user_id,attempt),KEY expiry(created)) ENGINE=InnoDB');
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1'),('v14','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -404,15 +406,17 @@ case 's_cf_list':
  if($post)err('GET required',405);out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
 case 's_cf_set':
  if(!$post)err('POST required',405);rl('storycf:'.$uid,60,60);$un=$in['username']??null;if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');$peer=q('SELECT id FROM users WHERE username=?',[$un])->fetchColumn();if(!$peer||(int)$peer===$uid||is_blocked($uid,(int)$peer))err('Account unavailable',404);mv_db_transaction(function()use($uid,$peer,$in){q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);if(!empty($in['on'])){if((int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=?',[$uid])->fetchColumn()>=100&&!q('SELECT 1 FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer])->fetchColumn())err('Close Friends limit reached');q('INSERT IGNORE INTO story_close_friends VALUES(?,?)',[$uid,$peer]);}else{q('DELETE FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer]);q('DELETE sr FROM story_close_recipients sr JOIN stories s ON s.id=sr.story_id WHERE s.user_id=? AND sr.user_id=?',[$uid,$peer]);}});out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
+case 's_publish_status':
+ if($post)err('GET required',405);rl('storypublishstatus:'.$uid,60,60);$attempt=mv_story_publish_attempt($_GET['attempt']??null);out(['version'=>1,'receipt'=>mv_story_publish_receipt($uid,$attempt)]);
 case 's_post':
- if(!$post)err('POST required',405);rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);
+ if(!$post)err('POST required',405);$attempt=null;if(array_key_exists('attempt',$_POST)){$attempt=mv_story_publish_attempt($_POST['attempt']);rl('storypublishstatus:'.$uid,60,60);$receipt=mv_story_publish_receipt($uid,$attempt);if($receipt)out($receipt);mv_story_publish_new_attempt($attempt);}rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);
  $kind=in_array($_POST['kind']??'',['img','vid','txt'],true)?$_POST['kind']:'txt';
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
  $dir=__DIR__.'/uploads/stories';
  if(!is_dir($dir)){@mkdir($dir,0755,true);file_put_contents($dir.'/.htaccess',"Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n");}
- $file=null;$an=null;$stored=false;$f=$_FILES['file']??null;
+ $file=null;$an=null;$stored=false;$commitUncertain=false;$f=$_FILES['file']??null;
  // Remove files left by failed validation or failed story INSERT, not committed stories.
- register_shutdown_function(function()use(&$file,&$an,&$stored){if(!$stored){if($file)mv_story_unlink($file);if($an)mv_story_unlink($an);}});
+ register_shutdown_function(function()use(&$file,&$an,&$stored,&$commitUncertain){if(!$stored&&!$commitUncertain){if($file)mv_story_unlink($file);if($an)mv_story_unlink($an);}});
  if($kind==='img'){
   $im=mv_decode_image($f,10000000);
   $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1920/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
@@ -430,19 +434,33 @@ case 's_post':
   $mime=mv_upload_check($a,6000000);if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
   $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!move_uploaded_file($a['tmp_name'],$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
- [$sid,$archiveStatus]=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db){mv_lock_accounts($uid);$friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1&&!$friends)err('Add at least one Close Friend');q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);$sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);return [$sid,mv_story_archive_on_publish_locked($uid,$sid)];});$stored=true;$go=[];
- if(isset($_POST['layout'])){try{$lay=story_layout_clean(json_decode((string)$_POST['layout'],true));lz(STORY_LAYOUT,fn()=>q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,json_encode($lay)]));}catch(Throwable $e){}}
- foreach(array_slice(array_unique(array_map(fn($x)=>strtolower((string)$x),(array)json_decode((string)($_POST['ment']??'[]'),true))),0,5) as $un){
-  $m=q('SELECT id FROM users WHERE username=?',[$un])->fetch();
-  if(!$m||(int)$m['id']===$uid||is_blocked($uid,(int)$m['id']))continue;if($aud!==0&&!q('SELECT 1 FROM stories s WHERE s.id=? AND '.mv_story_visible((int)$m['id']),[$sid])->fetchColumn())continue;
-  q('INSERT IGNORE INTO story_mentions VALUES(?,?)',[$sid,(int)$m['id']]);notify((int)$m['id'],'smention',$uid,(string)$sid);
-  if(!q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[(int)$m['id']])->fetch())$go[]=(int)$m['id'];
- }
- finish(['id'=>$sid,'archive'=>$archiveStatus]);set_time_limit(25);foreach($go as $w){try{push_to($w);}catch(Throwable $e){}}exit;
+ $layout=null;if(isset($_POST['layout'])){if(!is_string($_POST['layout'])||strlen($_POST['layout'])>16000)err('Invalid story layout');$layout=json_encode(story_layout_clean(json_decode($_POST['layout'],true)),JSON_THROW_ON_ERROR);}
+ $mentions=[];if(isset($_POST['ment'])){if(!is_string($_POST['ment'])||strlen($_POST['ment'])>2048)err('Invalid mentions');$raw=json_decode($_POST['ment'],true);if(is_array($raw))foreach(array_slice($raw,0,5) as $un)if(is_string($un)&&preg_match('/^[a-z0-9_.]{3,20}$/D',strtolower($un)))$mentions[]=strtolower($un);$mentions=array_unique($mentions);}
+ // Do not unlink a possibly committed upload on an ambiguous DB connection failure.
+ try{$result=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db,$attempt,$layout,$mentions,&$commitUncertain){
+  $commitUncertain=false;
+  mv_lock_accounts($uid);
+  if($attempt!==null){$receipt=mv_story_publish_receipt($uid,$attempt,true);if($receipt)return ['receipt'=>$receipt,'new'=>false,'push'=>[]];mv_story_publish_new_attempt($attempt);}
+  $friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1&&!$friends)err('Add at least one Close Friend');
+  q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);
+  $sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);
+  $archiveStatus=mv_story_archive_on_publish_locked($uid,$sid);
+  if($layout!==null)q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,$layout]);
+  $go=[];foreach($mentions as $un){
+   $m=q('SELECT id FROM users WHERE username=?',[$un])->fetch();if(!$m||(int)$m['id']===$uid||is_blocked($uid,(int)$m['id']))continue;
+   if($aud!==0&&!q('SELECT 1 FROM stories s WHERE s.id=? AND '.mv_story_visible((int)$m['id']),[$sid])->fetchColumn())continue;
+   q('INSERT IGNORE INTO story_mentions VALUES(?,?)',[$sid,(int)$m['id']]);notify((int)$m['id'],'smention',$uid,(string)$sid);
+   if(!q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[(int)$m['id']])->fetch())$go[]=(int)$m['id'];
+  }
+  $receipt=['id'=>$sid,'archive'=>$archiveStatus];if($attempt!==null){mv_story_publish_record_locked($uid,$attempt,$sid,$archiveStatus);$receipt['id']=(string)$sid;$receipt['attempt']=$attempt;}
+  $commitUncertain=true;return ['receipt'=>$receipt,'new'=>true,'push'=>$go];
+ });}catch(Throwable $e){if(!($e instanceof PDOException)||mv_db_contention($e))$commitUncertain=false;throw $e;}
+ $commitUncertain=false;$stored=$result['new'];finish($result['receipt']);set_time_limit(25);foreach($result['push'] as $w){try{push_to($w);}catch(Throwable $e){}}exit;
 case 's_tray':
  if(mt_rand(1,12)===1){
   foreach(q('SELECT s.id FROM stories s WHERE s.exp<UNIX_TIMESTAMP()-600 AND NOT EXISTS(SELECT 1 FROM mv_story_archive r WHERE r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP()) LIMIT 50')->fetchAll() as $o)mv_story_delete_locked((int)$o['id'],null);
   mv_story_gc(10);
+  q('DELETE FROM mv_story_publish_receipts WHERE created<UNIX_TIMESTAMP()-604800 ORDER BY created LIMIT 100');
   q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
  $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE '.mv_story_visible($uid).' AND (s.user_id=:b OR s.audience=1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=:c AND f.followee_id=s.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=:d)) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid])->fetchAll();
  $aff=[];
