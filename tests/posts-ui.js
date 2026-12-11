@@ -62,3 +62,9 @@ assert(notif({type:'pcomment',data:pk,comment_id:'42',name:'<img>'}).includes('#
 assert(!notif({type:'pcomment',data:pk,comment_id:'42" onclick="bad',name:'A'}).includes('onclick'));
 const withThumb=notif({type:'plike',data:pk,post_thumb_pos:0,name:'Alice'});assert(withThumb.includes('mp-notif-thumb')&&withThumb.includes('pos=0')&&withThumb.includes('class="av"'));assert(!notif({type:'plike',data:pk,post_thumb_pos:null,name:'Alice'}).includes('a=p_media'));const commentIcon=notif({type:'pcomment',data:pk,post_thumb_pos:0,name:'Alice'});assert(commentIcon.includes('mp-notif-placeholder')&&!commentIcon.includes('a=p_media'));console.log('PASS aggregation, protected thumbnail markup and comment deep links reject injection');
 `,noticeContext);
+
+// A failed tracks request must leave an empty, usable local-vibes sheet.
+const storySource=require('fs').readFileSync('index.html','utf8');
+assert(storySource.includes('let lib=[],trend=[];musicLoading=true;'));
+assert(storySource.includes('class="mid story-track-select" data-use="1"'));
+console.log('PASS Story music library has local fallback and tappable track titles');
