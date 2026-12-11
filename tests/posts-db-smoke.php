@@ -76,8 +76,10 @@ $tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;q("INSERT INTO se
 $tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;$e=new PDOException('lock wait timeout');$e->errorInfo=['HY000',1205,'timeout'];throw $e;},2);throw new LogicException('unexpected success');}catch(PDOException $e){check($tries===2&&!$db->inTransaction(),'contention retry is bounded');}
 mv_db_transaction(fn()=>mv_lock_accounts(2,1,2));check(true,'deterministic account lock accepts existing distinct actors');
 denies(fn()=>mv_db_transaction(fn()=>mv_lock_accounts(999)),404,'deleted actor cannot enter locked write');
-q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED) ENGINE=InnoDB');
+q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED,audience TINYINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB');
 q('CREATE TABLE story_mentions(story_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
+q('CREATE TABLE story_close_friends(user_id INT UNSIGNED NOT NULL,peer_id INT UNSIGNED NOT NULL,PRIMARY KEY(user_id,peer_id),KEY(peer_id)) ENGINE=InnoDB');
+q('CREATE TABLE story_close_recipients(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,PRIMARY KEY(story_id,user_id),KEY(user_id)) ENGINE=InnoDB');
 q('CREATE TABLE messages(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,sender_id BIGINT UNSIGNED,receiver_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0,hid_s TINYINT DEFAULT 0,hid_r TINYINT DEFAULT 0) ENGINE=InnoDB');
 q('CREATE TABLE gmsgs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0) ENGINE=InnoDB');
 q('CREATE TABLE gmembers(group_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(group_id,user_id)) ENGINE=InnoDB');
@@ -89,6 +91,7 @@ q('INSERT INTO story_mentions VALUES(?,3),(?,4)',[$storyId,$storyId]);
 check(mv_story_media_allowed($audioFile,3)&&!mv_story_media_allowed($audioFile,4),'story mention permits audio but cannot override block');
 q('DELETE FROM story_mentions WHERE story_id=? AND user_id=3',[$storyId]);q('DELETE FROM follows WHERE follower_id=2 AND followee_id=1');
 check(!mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($audioFile,3),'story follow and mention revocation');
+q('UPDATE stories SET audience=1 WHERE id=?',[$storyId]);q('INSERT INTO story_close_friends VALUES(1,2)');q('INSERT INTO story_close_recipients VALUES(?,2)',[$storyId]);q('INSERT IGNORE INTO story_mentions VALUES(?,3)',[$storyId]);check(mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($storyFile,3),'close story snapshot and mention isolation');q('DELETE FROM story_close_friends WHERE user_id=1 AND peer_id=2');check(!mv_story_media_allowed($storyFile,2),'close story list revocation');q('DELETE FROM story_close_recipients WHERE story_id=?',[$storyId]);q('DELETE FROM story_mentions WHERE story_id=?',[$storyId]);
 q('INSERT INTO follows VALUES(2,1,1)');q('UPDATE stories SET exp=UNIX_TIMESTAMP()-1 WHERE id=?',[$storyId]);
 check(!mv_story_media_allowed($storyFile,1)&&!mv_story_media_allowed($audioFile,2),'expired story bytes denied even to owner');
 q('DELETE FROM stories WHERE id=?',[$storyId]);check(!mv_story_media_allowed($storyFile,1),'deleted story denied');
