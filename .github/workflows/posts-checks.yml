@@ -139,6 +139,8 @@ jobs:
           define('POST_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/posts');
           define('VOICE_PRIVATE_DIR',dirname(__DIR__).'/mayuric-private/voice');
           define('POST_MANUAL_MIGRATION',true);
+          define('MV_REEL_FFMPEG','/usr/bin/ffmpeg');
+          define('MV_REEL_FFPROBE','/usr/bin/ffprobe');
           PHP
           chmod 700 "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice"
           php tests/e2e/fixture.php seed

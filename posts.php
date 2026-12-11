@@ -300,6 +300,54 @@ function p_dir() {
     }
     return $real;
 }
+
+// Explicitly enabled only on a suitably isolated, trusted FFmpeg host.
+function p_reel_renderer(){
+ return defined('MV_REEL_FFMPEG')&&defined('MV_REEL_FFPROBE')&&function_exists('proc_open')&&is_string(MV_REEL_FFMPEG)&&is_string(MV_REEL_FFPROBE)&&str_starts_with(MV_REEL_FFMPEG,'/')&&str_starts_with(MV_REEL_FFPROBE,'/')&&is_executable(MV_REEL_FFMPEG)&&is_executable(MV_REEL_FFPROBE);
+}
+function p_reel_process($args,$deadline){
+ $pipes=[];$proc=proc_open($args,[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,null,null,['bypass_shell'=>true]);if(!is_resource($proc))throw new RuntimeException('Renderer unavailable');
+ fclose($pipes[0]);stream_set_blocking($pipes[1],false);stream_set_blocking($pipes[2],false);$stdout='';$code=-1;
+ try{while(true){$stdout.=stream_get_contents($pipes[1],65536);stream_get_contents($pipes[2],65536);if(strlen($stdout)>262144)throw new RuntimeException('Renderer response too large');$s=proc_get_status($proc);if(!$s['running']){$code=$s['exitcode'];$stdout.=stream_get_contents($pipes[1],65536);break;}if(microtime(true)>$deadline||connection_aborted())throw new RuntimeException('Renderer timed out');usleep(20000);}}
+ finally{if($code<0)proc_terminate($proc,9);fclose($pipes[1]);fclose($pipes[2]);$closed=proc_close($proc);if($code<0)$code=$closed;}
+ if($code!==0)throw new RuntimeException('Media could not be rendered');return $stdout;
+}
+function p_reel_number($v,$lo,$hi){if((!is_int($v)&&!is_float($v))||!is_finite((float)$v)||$v<$lo||$v>$hi)err('Invalid timeline value');return (float)$v;}
+function p_reel_probe($file,$format,$deadline){
+ $data=p_reel_process([MV_REEL_FFPROBE,'-v','error','-max_alloc','67108864','-protocol_whitelist','file','-f',$format,'-show_entries','format=duration:stream=codec_type,width,height,duration','-of','json',$file],$deadline);
+ $r=json_decode($data,true,512,JSON_THROW_ON_ERROR);$video=null;$audio=false;
+ foreach($r['streams']??[] as $s){if(($s['codec_type']??'')==='video'&&$video===null)$video=$s;if(($s['codec_type']??'')==='audio')$audio=true;}
+ return ['duration'=>(float)($r['format']['duration']??$video['duration']??0),'video'=>$video,'audio'=>$audio];
+}
+function p_reel_render($uid){
+ if(!p_reels_enabled()||!p_reel_renderer())err('Advanced Reel rendering is unavailable',503);
+ rl('reelrender:'.$uid,6,3600);
+ $raw=$_POST['timeline']??'';if(!is_string($raw)||strlen($raw)>4096)err('Invalid timeline');$data=json_decode($raw,true);
+ $clips=$data['clips']??null;if(!is_array($clips)||!array_is_list($clips)||count($clips)<1||count($clips)>5)err('Choose 1 to 5 clips');
+ $original=p_reel_number($data['original']??1,0,1);$musicGain=p_reel_number($data['musicGain']??0.5,0,1);$total=0;$bytes=0;$spec=[];
+ foreach($clips as $i=>$clip){if(!is_array($clip))err('Invalid clip');$start=p_reel_number($clip['start']??null,0,120);$end=p_reel_number($clip['end']??null,0,120);if($end-$start<0.25)err('Each clip must be at least 0.25 seconds');$total+=$end-$start;
+  $f=$_FILES['clip'.$i]??null;$mime=p_upload_file($f,p_limit());$format=['video/mp4'=>'mov','video/quicktime'=>'mov','video/webm'=>'matroska','video/x-matroska'=>'matroska'][$mime]??null;if(!$format)err('Choose MP4, MOV or WebM video');$bytes+=filesize($f['tmp_name']);$spec[]=[$f['tmp_name'],$format,$start,$end];}
+ if($total>60)err('Reels can be up to 60 seconds');
+ $music=$_FILES['music']??null;$musicSpec=null;if($music){$mime=p_upload_file($music,min(6000000,p_limit()));$format=['audio/mpeg'=>'mp3','audio/mp4'=>'mov','audio/x-m4a'=>'mov','audio/wav'=>'wav','audio/x-wav'=>'wav'][$mime]??null;if(!$format)err('Choose MP3, M4A or WAV audio');$musicSpec=[$music['tmp_name'],$format];$bytes+=filesize($music['tmp_name']);}
+ if($bytes>p_limit())err('Combined clips and music exceed the upload limit',413);
+ $base=p_dir();$lock=fopen($base.'/.reel-render.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if(is_resource($lock))fclose($lock);err('Renderer busy. Try again shortly',503);}
+ $dir=$base.'/.render-'.bin2hex(random_bytes(16));if(!mkdir($dir,0700)){fclose($lock);err('Renderer storage unavailable',503);}
+ $cleaned=false;$cleanup=function()use($dir,$lock,&$cleaned){if($cleaned)return;$cleaned=true;foreach(glob($dir.'/*')?:[] as $file)if(is_file($file))@unlink($file);@rmdir($dir);if(is_resource($lock)){flock($lock,LOCK_UN);fclose($lock);}};register_shutdown_function($cleanup);
+ $deadline=microtime(true)+75;$ff=[MV_REEL_FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-y','-max_alloc','67108864','-filter_threads','1','-filter_complex_threads','1'];$fmt=fn($v)=>number_format($v,3,'.','');$list='';
+ try{foreach($spec as $i=>[$src,$format,$start,$end]){$info=p_reel_probe($src,$format,$deadline);$v=$info['video'];if(!$v||$info['duration']<=0||$info['duration']>120.5||$end>$info['duration']+.15||($v['width']??0)<1||($v['height']??0)<1||($v['width']??0)>3840||($v['height']??0)>3840)throw new RuntimeException('Invalid video duration or dimensions');
+   $dur=$fmt($end-$start);$dest=$dir.'/clip'.$i.'.mp4';$args=array_merge($ff,['-threads','2','-protocol_whitelist','file','-f',$format,'-ss',$fmt($start),'-i',$src]);
+   if(!$info['audio'])$args=array_merge($args,['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']);
+   $args=array_merge($args,['-map','0:v:0','-map',$info['audio']?'0:a:0':'1:a:0','-t',$dur,'-vf','scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p','-af','apad','-c:v','libx264','-preset','veryfast','-threads','2','-b:v','1400k','-maxrate','1800k','-bufsize','3600k','-c:a','aac','-ar','48000','-ac','2','-b:a','128k','-map_metadata','-1','-map_chapters','-1','-fs','24000000',$dest]);p_reel_process($args,$deadline);$list.="file clip".$i.".mp4\n";}
+  file_put_contents($dir.'/list.txt',$list);$out=$dir.'/result.mp4';$args=array_merge($ff,['-protocol_whitelist','file','-f','concat','-safe','1','-i',$dir.'/list.txt']);
+  if($musicSpec){[$src,$format]=$musicSpec;$info=p_reel_probe($src,$format,$deadline);if(!$info['audio']||$info['video']||$info['duration']<=0||$info['duration']>600)throw new RuntimeException('Invalid music');$args=array_merge($args,['-protocol_whitelist','file','-f',$format,'-i',$src,'-filter_complex','[0:a]volume='.$fmt($original).'[a];[1:a]volume='.$fmt($musicGain).',aresample=48000,apad[b];[a][b]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[m]','-map','0:v:0','-map','[m]']);}
+  else $args=array_merge($args,['-map','0:v:0','-map','0:a:0','-af','volume='.$fmt($original)]);
+  $args=array_merge($args,['-t',$fmt($total),'-c:v','copy','-c:a','aac','-b:a','128k','-ar','48000','-ac','2','-movflags','+faststart','-map_metadata','-1','-map_chapters','-1','-fs','24000000',$out]);p_reel_process($args,$deadline);
+  $size=filesize($out);$duration=p_mp4_duration($out);if(!$size||$size>max(p_limit(),p_video_limit())||$duration<=0||abs($duration-$total)>.35)throw new RuntimeException('Rendered clip invalid');
+  header('Content-Type: video/mp4');header('Content-Length: '.$size);header('Cache-Control: private, no-store');header('Content-Disposition: attachment; filename="reel.mp4"');readfile($out);
+ }catch(Throwable $e){error_log('Mayuric Reel renderer: '.$e->getMessage());$cleanup();err('Could not render this timeline. Check formats and try a shorter edit.',422);}
+ finally{$cleanup();}
+ exit;
+}
 function p_path($f) { if(!preg_match('/^[a-f0-9]{32}\.(jpg|webp|mp4)$/D',$f))throw new RuntimeException('Invalid stored filename');$path=p_dir().'/'.$f;if(is_link($path))throw new RuntimeException('Post storage symlink denied');return $path; }
 function p_size($v) { $v=trim((string)$v);if($v==='-1')return PHP_INT_MAX;$n=(float)$v;return (int)($n*(['g'=>1073741824,'m'=>1048576,'k'=>1024][strtolower(substr($v,-1))]??1)); }
 function p_limit() { $post=p_size(ini_get('post_max_size'));if($post===0)$post=PHP_INT_MAX;return max(0,min(24000000,p_size(ini_get('upload_max_filesize')),$post-1500000)); }
@@ -776,8 +824,9 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
+ if($a==='p_reel_render')p_reel_render($uid);
  if($a==='p_publish_status')out(p_publish_receipt($uid,p_key($_GET['client_key']??'')));
  if($a==='p_publish_cancel'){
    rl('postcancel:'.$uid,30,3600);$key=p_key($in['client_key']??'');
