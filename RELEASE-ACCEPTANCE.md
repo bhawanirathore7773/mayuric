@@ -134,3 +134,6 @@ New stories store up to five independent mention transforms, sanitized on the se
 
 ## Reels player interaction pass
 Added accessible timeline seeking, explicit play/pause, preservation of manual pause across modal/visibility transitions, active-reel playback guards, and corrected pagination continuation after ranked pages. Enabled-state browser regression creates a real two-second synthetic MP4 and poster, verifies public eligibility and private denial, and checks playback controls. The flag remains off by default. FFmpeg is test-only; no production dependency. Full multi-clip capture/edit/export, mixed music, remix, captions, retention ranking and device acceptance are still outstanding.
+
+### Enabled Reels navigation regression
+CI run 48776292958 passed core checks but all four browser jobs failed at the enabled Reels nav visibility assertion. Both the inline legacy and Posts stylesheet allowlists now permit the feature-gated Reels link; disabled state still does not render the link. Rollback was not reached in that run.
