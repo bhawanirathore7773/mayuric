@@ -42,6 +42,7 @@ function collect_action($task,$expected=200,$raw=false){[$proc,$pipes,$action]=$
 }
 function action($uid,$action,$body=null,$query=[],$expected=200){return collect_action(start_action($uid,$action,$body,$query),$expected);}
 
+check(p_spam_text("  Hello\tWORLD  ")==='hello world'&&p_spam_text("नमस्ते   दोस्त")==="नमस्ते दोस्त",'spam normalization is case and whitespace aware');
 $rateKey='ci:'.bin2hex(random_bytes(12));$rateJobs=[];
 for($i=0;$i<8;$i++)$rateJobs[]=start_action(1,'--rate',['key'=>$rateKey]);
 $rateResults=array_map(fn($job)=>collect_action($job)['retry'],$rateJobs);
@@ -449,4 +450,28 @@ check(array_column($restored,'pk')===[$k1,$k2],'home restore preserves arbitrary
 q('UPDATE mv_posts SET archived=1 WHERE pk=?',[$k1]);
 check(array_column(action(2,'p_home_restore',null,['mode'=>'p_feed','keys'=>$k1.','.$k2])['items'],'pk')===[$k2],'home restore revalidates archive state');
 q('DELETE FROM mv_posts WHERE pk IN (?,?)',[$k1,$k2]);
+
+ // Disposable-only anti-abuse fixtures. New users avoid consuming unrelated smoke-test budgets.
+ q("INSERT INTO users(id,username,name,avatar) VALUES(91,'spamfixture','Spam fixture',''),(92,'spampeer','Spam peer','')");
+ q("INSERT INTO settings(k,v) VALUES('mv_spam_guard','1') ON DUPLICATE KEY UPDATE v='1'");
+ $spamCreate=['caption'=>'Distinct abuse fixture','client_key'=>bin2hex(random_bytes(16)),'media'=>[],'poll'=>[],'audience'=>0,'comments_mode'=>0];
+ $spamPost=action(91,'p_create',$spamCreate)['pk'];$spamId=q('SELECT id FROM mv_posts WHERE pk=?',[$spamPost])->fetchColumn();
+ $same=['pk'=>$spamPost,'parent'=>0,'body'=>'Repeated useful comment','client_key'=>bin2hex(random_bytes(16))];
+ for($i=0;$i<3;$i++){if($i)$same['client_key']=bin2hex(random_bytes(16));action(92,'p_cmt_add',$same);}
+ action(92,'p_cmt_add',$same);action(92,'p_cmt_add',array_replace($same,['body'=>'  REPEATED useful   comment ','client_key'=>bin2hex(random_bytes(16))]),[],409);
+ check((int)action(91,'p_insights',null,['pk'=>$spamPost])['cmt_c']===3,'exact comment replay accepted, fourth normalized duplicate rejected');
+ // Old synthetic rows avoid dependence on wall-clock duration of subprocess tests.
+ q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-120 WHERE post_id=?',[$spamId]);
+ for($i=0;$i<8;$i++)q('INSERT INTO mv_post_comments(post_id,user_id,client_key,body,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$spamId,92,bin2hex(random_bytes(16)),'Burst fixture '.$i]);
+ action(92,'p_cmt_add',array_replace($same,['body'=>'Different burst body','client_key'=>bin2hex(random_bytes(16))]),[],429);
+ q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-31 WHERE post_id=?',[$spamId]);
+ action(92,'p_cmt_add',array_replace($same,['body'=>'Different body after cooldown','client_key'=>bin2hex(random_bytes(16))]));
+ for($i=0;$i<2;$i++)action(91,'p_create',array_replace($spamCreate,['client_key'=>bin2hex(random_bytes(16))]));
+ check(action(91,'p_create',$spamCreate)['pk']===$spamPost,'publish receipt survives duplicate guard');
+ action(91,'p_create',array_replace($spamCreate,['caption'=>'  DISTINCT abuse   fixture ','client_key'=>bin2hex(random_bytes(16))]),[],409);
+ action(91,'p_create',array_replace($spamCreate,['caption'=>'Distinct abuse fixture','poll'=>['A','B'],'client_key'=>bin2hex(random_bytes(16))]));
+ q("UPDATE settings SET v='0' WHERE k='mv_spam_guard'");
+ action(91,'p_create',array_replace($spamCreate,['client_key'=>bin2hex(random_bytes(16))]));
+ check(true,'anti-spam flag rollback and legitimate distinct poll allowed');
+ q('DELETE FROM mv_posts WHERE user_id IN(91,92)');q('DELETE FROM mv_post_publish_attempts WHERE user_id IN(91,92)');q('DELETE FROM notifs WHERE user_id IN(91,92) OR actor IN(91,92)');q('DELETE FROM users WHERE id IN(91,92)');
 echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";

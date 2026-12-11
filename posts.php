@@ -97,6 +97,28 @@ function p_comment_id($raw,$allowZero=false){
  $id=filter_var($value,FILTER_VALIDATE_INT);if($id===false||$id<0||(!$allowZero&&$id===0))err('Invalid comment');return $id;
 }
 function p_media_account($uid){if(array_key_exists('account',$_GET)&&(!is_string($_GET['account'])||$_GET['account']!==(string)$uid))err("This post isn't available",404);}
+// Optional conservative staging guard. Existing global request limits always apply.
+function p_spam_guard_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_spam_guard'")->fetchColumn()==='1';}
+function p_spam_text($text){return mb_strtolower(trim(preg_replace('/[\p{Z}\s]+/u',' ',$text)??$text),'UTF-8');}
+function p_spam_retry($seconds){
+ if(!headers_sent())header('Retry-After: '.max(1,(int)$seconds));
+ err('Too many comments on this post. Please try again shortly.',429);
+}
+// Caller holds the actor account lock and the post lock. Only fresh attempts
+// reach these checks; do not inspect other users' text or disclose their data.
+function p_comment_spam_guard($uid,$post,$body=null){
+ if(!p_spam_guard_enabled())return;
+ $rows=q('SELECT c.created,c.body,EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id) voice,UNIX_TIMESTAMP() db_now FROM mv_post_comments c WHERE c.user_id=? AND c.post_id=? AND c.created>UNIX_TIMESTAMP()-300 ORDER BY c.id DESC LIMIT 30',[$uid,$post])->fetchAll();
+ if(!$rows)return;$now=(int)$rows[0]['db_now'];$burst=[];$matches=0;$normalized=$body===null?null:p_spam_text($body);
+ foreach($rows as $row){$created=(int)$row['created'];if($created>$now-30)$burst[]=$created;if($normalized!==null&&!$row['voice']&&p_spam_text($row['body'])===$normalized)$matches++;}
+ if(count($burst)>=8){sort($burst);p_spam_retry($burst[count($burst)-8]+30-$now);}
+ if($matches>=3)err('Repeated comment. Please write something different.',409);
+}
+function p_caption_spam_guard($uid,$caption){
+ if(!p_spam_guard_enabled())return;$normalized=p_spam_text($caption);if($normalized==='')return;
+ $rows=q('SELECT p.caption FROM mv_posts p WHERE p.user_id=? AND p.created>UNIX_TIMESTAMP()-3600 AND NOT EXISTS(SELECT 1 FROM mv_post_media m WHERE m.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_options o WHERE o.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id) ORDER BY p.id DESC LIMIT 50',[$uid])->fetchAll(PDO::FETCH_COLUMN);
+ $matches=0;foreach($rows as $old)if(p_spam_text($old)===$normalized&&++$matches>=3)err('Repeated text post. Please write something different.',409);
+}
 function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v17') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
@@ -1049,6 +1071,7 @@ function p_voice_add($uid){
  p_reply_parent($parent,$id,$uid);
  $old=q('SELECT c.id,c.post_id,c.parent_id,v.digest FROM mv_post_comments c LEFT JOIN mv_post_voice v ON v.comment_id=c.id WHERE c.user_id=? AND c.client_key=?',[$uid,$key])->fetch();
  if($old){if((int)$old['post_id']!==(int)$id||(int)$old['parent_id']!==$parent||$old['digest']!==$hash)err('Comment attempt already used',409);$db->commit();out(['ok'=>1]);}
+ p_comment_spam_guard($uid,$id);
  if(((int)q('SELECT COALESCE(SUM(OCTET_LENGTH(v.audio)),0) FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.user_id=?',[$uid])->fetchColumn())+strlen($data)>20000000)err('Voice comment storage limit reached',429);
  q('INSERT INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),0)',[$id,$uid,$parent?:null,$key,'Voice comment']);
  $cid=$db->lastInsertId();q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$cid,$hash,$types[$mime],$data]);q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$targets=p_reply_notifications($id,$pk,$cid,$parent,$to,$uid);$db->commit();p_push_many($targets,['ok'=>1]);
@@ -1205,6 +1228,7 @@ function posts_action($a,$in,$post) {
    $caption=p_text($in['caption']??'',2200);$slides=$in['media']??[];$opts=$in['poll']??[];
    if(!is_array($slides)||count($slides)>10||!is_array($opts)||(count($opts)!==0&&(count($opts)<2||count($opts)>4)))err('Invalid media or poll');
    if(!$slides&&!$opts&&$caption==='')err('Write something or add media');
+   if(!$slides&&!$opts&&($in['remix_source']??'')==='')p_caption_spam_guard($uid,$caption);
    if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');
    $opts=array_map(fn($v)=>p_text($v,40),$opts);if(in_array('',$opts,true)||count(array_unique($opts))!==count($opts))err('Use distinct non-empty poll choices');
    $aud=p_enum($in['audience']??0,3);$cm=p_enum($in['comments_mode']??0,2);$place=p_text($in['place']??'',60);$vibe=p_text($in['vibe']??'',24);$publish=max(time(),(int)($in['publish_at']??0));if($publish>time()+2592000)err('Schedule within 30 days');
@@ -1285,7 +1309,8 @@ function posts_action($a,$in,$post) {
    $body=p_text($in['body']??'',1000);if($body==='')err('Write a comment');p_gif($body);$key=p_key($in['client_key']??'');$parent=p_comment_id($in['parent']??0,true);
    p_reply_parent($parent,$id,$uid);
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
-   $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
+   $prior=q('SELECT c.post_id,c.parent_id,c.body,EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id) voice FROM mv_post_comments c WHERE c.user_id=? AND c.client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior){if((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body||$prior['voice'])err('Comment attempt already used',409);break;}
+   p_comment_spam_guard($uid,$id,$body);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
    if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$targets=p_reply_notifications($id,$pk,$cid,$parent,$to,$uid);}$targets=array_merge($targets,p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid));}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':

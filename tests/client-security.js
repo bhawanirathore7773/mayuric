@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
 const html=read('index.html'),sw=read('sw.js');
+const apiSource=read('api.php');assert.equal((apiSource.match(/rl\('su:'/g)||[]).length,2,'explicit and implicit signup share creation budget');
 const rx=html.slice(html.indexOf('function rxh('),html.indexOf('const hue='));
 assert(rx.startsWith('function rxh('));
 const context=vm.createContext({EM:['❤️','😂','😮','😢','🔥','👍'],me:{id:2}});

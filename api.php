@@ -206,6 +206,8 @@ if($a==='login'){
   start($r['id'],$r['pass']);out(['ok'=>1]);
  }
  mv_auth_password($pw,true);
+ // Implicit account creation shares the explicit signup budget; established logins do not consume it.
+ rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$un,password_hash($pw,PASSWORD_DEFAULT)]);
  $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1,'new'=>1]);
 }
