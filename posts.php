@@ -2,7 +2,7 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function p_migration_ready(){
- return q("SELECT v FROM settings WHERE k='mv_posts_v15'")->fetchColumn()==='1';
+ return q("SELECT v FROM settings WHERE k='mv_posts_v16'")->fetchColumn()==='1';
 }
 function p_migration_sql(){
  $sql=file_get_contents(__DIR__.'/posts-schema.sql');
@@ -17,7 +17,7 @@ function p_index_definitions(){
   'mv_post_comments'=>['author_posts'=>'user_id,post_id'],
   'mv_post_views'=>['viewer_posts'=>'user_id,post_id'],
   'mv_post_votes'=>['voter_posts'=>'user_id,post_id'],
-  'mv_post_reel_watches'=>['viewer_recent'=>'user_id,generation,updated','post_recent'=>'post_id,created','expiry'=>'created']
+  'mv_post_reel_watches'=>['viewer_recent'=>'user_id,generation,updated','post_recent'=>'post_id,created','expiry'=>'created'],'mv_post_media_tags'=>['tagged_user'=>'user_id,media_id']
  ];
 }
 function p_index_columns($table,$name){
@@ -44,7 +44,7 @@ function p_migration_issues(){
   }
  }
  foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
- $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id']];
+ $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token']];
  foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
   $nonUnique=q('SELECT MAX(non_unique) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
   if(p_index_columns($table,$name)!==$columns||$nonUnique===null||(int)$nonUnique!==0)$issues[]='Missing or incompatible uniqueness: '.$table.'.'.$name;
@@ -66,7 +66,7 @@ function posts_init($manual=false) {
   p_performance_indexes();
   $issues=p_migration_issues();if($issues)throw new RuntimeException(implode('; ',$issues));
   q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0')");
-  $values=[];for($i=1;$i<=15;$i++)$values[]="('mv_posts_v".$i."','1')";
+  $values=[];for($i=1;$i<=16;$i++)$values[]="('mv_posts_v".$i."','1')";
   q('INSERT INTO settings(k,v) VALUES'.implode(',',$values)." ON DUPLICATE KEY UPDATE v='1'");
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -90,12 +90,26 @@ function p_request_guard($method,$header,$site) {
 function p_account_guard($expected,$uid) {
     if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v15') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v16') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
 }
 function p_enum($v,$max) { if (!is_numeric($v) || (string)(int)$v !== (string)$v || (int)$v<0 || (int)$v>$max) err('Invalid option'); return (int)$v; }
+function p_media_note($slide){
+ $caption=p_text($slide['media_caption']??'',500);$tags=$slide['tags']??[];
+ if(!is_array($tags)||!array_is_list($tags)||count($tags)>5)err('Choose up to five account tags per media');
+ $names=[];foreach($tags as $name){if(!is_string($name)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$name))err('Invalid media account tag');$names[$name]=true;}
+ return ['media_caption'=>$caption,'tags'=>array_keys($names)];
+}
+function p_media_note_save($mediaId,$note,$uid){
+ if($note['media_caption']!=='')q('INSERT INTO mv_post_media_notes VALUES(?,?)',[$mediaId,$note['media_caption']]);
+ if(!$note['tags'])return;$u=(int)$uid;$ph=implode(',',array_fill(0,count($note['tags']),'?'));
+ // Only existing active public accounts; a tag never grants audience access.
+ $targets=q("SELECT id,username FROM users t WHERE t.username IN ($ph) AND t.act=1 AND (t.priv=0 OR t.id=$u) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=$u))",$note['tags'])->fetchAll();
+ if(count($targets)!==count($note['tags']))err('One or more account tags are unavailable');
+ foreach($targets as $target)q('INSERT INTO mv_post_media_tags VALUES(?,?)',[$mediaId,$target['id']]);
+}
 function p_key($v) { if (!is_string($v)||!preg_match('/^[a-f0-9]{32}$/D',$v)) err('Invalid attempt key'); return $v; }
 function p_pk() { $s='';$alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';for($i=0;$i<11;$i++)$s.=$alphabet[random_int(0,61)];return $s; }
 function p_follow($a,$b) { return (bool)q('SELECT 1 FROM follows WHERE follower_id=? AND followee_id=? AND status=1',[$a,$b])->fetchColumn(); }
@@ -608,7 +622,8 @@ function p_quote_create($in,$uid) {
 
 function p_cards($rows,$uid) {
     if(!$rows)return [];$hideForViewer=p_wellbeing($uid)['hide_counts'];$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$media=$poll=$react=$save=$votes=$music=$quote=$remix=$collabs=$collabState=$previews=$likers=[];
-    foreach(q("SELECT m.post_id,m.pos,m.kind,m.w,m.h,m.alt,CASE WHEN p.sensitive=0 AND ".p_vis($uid)." THEN l.preview ELSE NULL END lqip FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id LEFT JOIN mv_post_lqip l ON l.file=m.thumb WHERE m.post_id IN ($ph) ORDER BY m.post_id,m.pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$media[$id][]=$m;}
+    $viewer=(int)$uid;$noteGate='p.sensitive=0 AND '.p_vis($viewer);$tagGate="t.act=1 AND (t.priv=0 OR t.id=$viewer) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$viewer AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=$viewer) OR (b.blocker=p.user_id AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=p.user_id))";
+    foreach(q("SELECT m.post_id,m.pos,m.kind,m.w,m.h,m.alt,CASE WHEN $noteGate THEN n.caption ELSE NULL END media_caption,CASE WHEN $noteGate THEN (SELECT GROUP_CONCAT(t.username ORDER BY t.username SEPARATOR ',') FROM mv_post_media_tags mt JOIN users t ON t.id=mt.user_id WHERE mt.media_id=m.id AND $tagGate) ELSE NULL END tag_names,CASE WHEN p.sensitive=0 AND ".p_vis($uid)." THEN l.preview ELSE NULL END lqip FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id LEFT JOIN mv_post_lqip l ON l.file=m.thumb LEFT JOIN mv_post_media_notes n ON n.media_id=m.id WHERE m.post_id IN ($ph) ORDER BY m.post_id,m.pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$m['tags']=$m['tag_names']!==null?explode(',',$m['tag_names']):[];unset($m['tag_names']);$media[$id][]=$m;}
     foreach(q("SELECT post_id,pos,label,ends,votes FROM mv_post_options WHERE post_id IN ($ph) ORDER BY post_id,pos",$ids)->fetchAll() as $m){$id=$m['post_id'];unset($m['post_id']);$poll[$id][]=$m;}
     // All one-to-one viewer metadata in a single bounded query, without joining
     // one-to-many media/poll rows. Keep authenticated viewer predicates.
@@ -920,7 +935,7 @@ function p_draft_actions($a,$in,$uid){
  $key=p_key($in['client_key']??'');if(q('SELECT 1 FROM mv_posts WHERE user_id=? AND client_key=?',[$uid,$key])->fetchColumn())err('This draft has already been published',409);
  $data=$in['data']??null;if(!is_array($data))err('Invalid draft');$slides=$data['media']??[];$poll=$data['poll']??[];
  if(!is_array($slides)||count($slides)>10||!is_array($poll)||count($poll)>4)err('Invalid draft');
- $media=[];$seen=[];foreach($slides as $m){if(!is_array($m))err('Invalid slide');$token=p_key($m['token']??'');if(isset($seen[$token]))err('Duplicate slide');$seen[$token]=true;if(!q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetchColumn())err('Upload expired or unavailable',409);$media[]=['token'=>$token,'alt'=>p_text($m['alt']??'',300)];}
+ $media=[];$seen=[];foreach($slides as $m){if(!is_array($m))err('Invalid slide');$token=p_key($m['token']??'');if(isset($seen[$token]))err('Duplicate slide');$seen[$token]=true;if(!q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetchColumn())err('Upload expired or unavailable',409);$media[]=['token'=>$token,'alt'=>p_text($m['alt']??'',300)]+p_media_note($m);}
  $safe=['caption'=>p_text($data['caption']??'',2200),'place'=>p_text($data['place']??'',60),'vibe'=>p_text($data['vibe']??'',24),'audience'=>p_enum($data['audience']??0,3),'comments_mode'=>p_enum($data['comments_mode']??0,2),'hide_likes'=>!empty($data['hide_likes']),'sensitive'=>!empty($data['sensitive']),'allow_remix'=>!empty($data['allow_remix']),'music'=>p_text($data['music']??'',64),'music_start'=>max(0,min(3600,(int)($data['music_start']??0))),'expire_days'=>p_enum($data['expire_days']??0,7),'poll'=>array_map(fn($v)=>p_text($v,40),array_values($poll)),'poll_days'=>p_enum($data['poll_days']??1,7),'schedule'=>p_text($data['schedule']??'',32),'media'=>$media];
  $sourceKey=$data['remix_source']??'';if($sourceKey!==''){if(!is_string($sourceKey)||!preg_match('/^[A-Za-z0-9]{11}$/D',$sourceKey))err('Invalid remix source');$safe['remix_source']=$sourceKey;}
  $new=bin2hex(random_bytes(16));q('INSERT INTO mv_post_drafts VALUES(?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE client_key=VALUES(client_key),revision=VALUES(revision),payload=VALUES(payload),updated=VALUES(updated)',[$uid,$key,$new,json_encode($safe,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE)]);$db->commit();out(['revision'=>$new,'updated'=>time()]);
@@ -1077,14 +1092,17 @@ function posts_action($a,$in,$post) {
    rl('postup:'.$uid,60,3600);$f=$_FILES['media']??null;$mime=p_upload_file($f,p_limit());$made=[];$kind=0;
    // Serialize quota check per account, including simultaneous tabs.
    $db->beginTransaction();mv_lock_accounts($uid);
+   $attempt=isset($_POST['attempt'])?p_key($_POST['attempt']):null;$digest=null;
+   if($attempt!==null){$posterDigest='';if($mime==='video/mp4'){$poster=$_FILES['poster']??null;p_upload_file($poster,min(p_limit(),10000000));$posterDigest=hash_file('sha256',$poster['tmp_name']);}$digest=hash('sha256',hash_file('sha256',$f['tmp_name']).':'.$posterDigest);$existing=q('SELECT s.user_id,s.created,r.digest FROM mv_post_stage s LEFT JOIN mv_post_stage_receipts r ON r.token=s.token WHERE s.token=? FOR UPDATE',[$attempt])->fetch();if($existing){if((int)$existing['user_id']!==(int)$uid||!is_string($existing['digest'])||!hash_equals($existing['digest'],$digest))err('Upload attempt unavailable',409);if((int)$existing['created']<=time()-86400)err('Upload attempt expired',409);$db->commit();out(['token'=>$attempt]);}}
    if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+filesize($f['tmp_name'])>100000000)err('Upload quota reached',429);
    try{
      if($mime==='video/mp4'){$dur=p_mp4_duration($f['tmp_name']);if($dur<=0||$dur>120)err('Use a standard MP4 video up to 2 minutes');$poster=$_FILES['poster']??null; // Validate before generating any files.
        p_upload_file($poster,min(p_limit(),10000000));[$unused,$thumb,$full,$w,$h]=p_image($poster,$made);unlink(p_path($unused));$made=array_values(array_diff($made,[$unused]));$file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!move_uploaded_file($f['tmp_name'],p_path($file)))throw new RuntimeException('Video store failed');$kind=1;
      }else{[$file,$thumb,$full,$w,$h]=p_image($f,$made);}
-     $token=bin2hex(random_bytes(16));$bytes=0;foreach($made as $n)$bytes+=filesize(p_path($n));if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+$bytes>100000000){$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));err('Upload quota reached',429);}q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,$kind,$file,$thumb,$full,$w,$h,$bytes]);$db->commit();out(['token'=>$token]);
+     $token=$attempt??bin2hex(random_bytes(16));$bytes=0;foreach($made as $n)$bytes+=filesize(p_path($n));if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+$bytes>100000000){$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));err('Upload quota reached',429);}q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,$kind,$file,$thumb,$full,$w,$h,$bytes]);if($attempt!==null)q('INSERT INTO mv_post_stage_receipts VALUES(?,?)',[$token,$digest]);$db->commit();out(['token'=>$token]);
    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));throw $e;}
  }
+ if($a==='p_media_tag_remove'){$pk=$in['pk']??'';$r=p_available($pk,$uid);$pos=p_enum($in['pos']??-1,9);$name=$in['username']??'';if(!is_string($name)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$name))err('Tag unavailable',404);q('DELETE mt FROM mv_post_media_tags mt JOIN mv_post_media m ON m.id=mt.media_id JOIN mv_posts p ON p.id=m.post_id JOIN users t ON t.id=mt.user_id WHERE p.id=? AND m.pos=? AND t.username=? AND (p.user_id=? OR t.id=?)',[$r['id'],$pos,$name,$uid,$uid]);out(['ok'=>1]);}
  if($a==='p_create'){
    $key=p_key($in['client_key']??'');rl('postcreate:'.$uid,20,3600);$db->beginTransaction();mv_lock_accounts($uid);
    $receipt=p_publish_receipt($uid,$key);if($receipt['committed']){$db->commit();out(['pk'=>$receipt['pk'],'state'=>$receipt['state']]);}if($receipt['state']==='cancelled')err('Publishing attempt cancelled',409);
@@ -1099,8 +1117,8 @@ function posts_action($a,$in,$post) {
    $days=(int)($in['poll_days']??1);if(!in_array($days,[1,3,7],true))err('Invalid poll duration');
    $source=null;$sourceKey=$in['remix_source']??'';if($sourceKey!==''){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if(count($slides)!==1||$opts||$publish>time()+5)err('A response remix requires one video and immediate publishing');$source=p_remix_source($sourceKey,$uid);if(!q('SELECT 1 FROM mv_posts p WHERE p.id=?'.p_reel_filter(),[$source['id']])->fetchColumn())err('Reel unavailable',404);}
    $pk=p_pk();q('INSERT INTO mv_posts(pk,user_id,client_key,caption,audience,comments_mode,hide_likes,`sensitive`,vibe,place,created,publish_at,expires) VALUES(?,?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP(),?,?)',[$pk,$uid,$key,$caption,$aud,$cm,!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,$vibe,$place,$publish,$expires]);$id=$db->lastInsertId();
-   foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
-     if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
+   foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$note=p_media_note($sl);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
+     if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));$mediaId=$db->lastInsertId();p_media_note_save($mediaId,$note,$uid);q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
    if($source)q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);if($source){$to=(int)$source['user_id'];if($to!=$uid&&q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($to),[$id])->fetchColumn()&&p_notify($to,'pquote',$pk))array_unshift($targets,$to);}q('INSERT INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,$key,$pk]);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk,'state'=>$publish>time()?'scheduled':'published']);
  }
@@ -1209,7 +1227,7 @@ function p_deleted_account_cleanup($target){
   q('DELETE child FROM mv_post_comments child JOIN mv_post_comments parent ON child.parent_id=parent.id AND child.post_id=parent.post_id WHERE parent.user_id=?',[$target]);
   q('DELETE FROM mv_post_comments WHERE user_id=?',[$target]);
   q('DELETE FROM mv_post_comment_likes WHERE user_id=?',[$target]);
-  foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_epochs'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
+  foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_epochs','mv_post_media_tags'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
   foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);
   q('DELETE FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target]);
   q('DELETE FROM mv_post_review WHERE target_type=2 AND target_id=?',[$target]);

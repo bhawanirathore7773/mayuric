@@ -201,3 +201,18 @@ CREATE TABLE IF NOT EXISTS mv_post_reel_watches (
  KEY expiry(created),
  FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_media_notes (
+ media_id BIGINT UNSIGNED PRIMARY KEY,caption VARCHAR(500) NOT NULL,
+ FOREIGN KEY(media_id) REFERENCES mv_post_media(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS mv_post_media_tags (
+ media_id BIGINT UNSIGNED NOT NULL,user_id BIGINT UNSIGNED NOT NULL,
+ PRIMARY KEY(media_id,user_id),KEY tagged_user(user_id,media_id),
+ FOREIGN KEY(media_id) REFERENCES mv_post_media(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS mv_post_stage_receipts (
+ token CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ FOREIGN KEY(token) REFERENCES mv_post_stage(token) ON DELETE CASCADE
+) ENGINE=InnoDB;
