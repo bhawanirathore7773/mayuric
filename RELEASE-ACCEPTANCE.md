@@ -140,3 +140,6 @@ CI run 48776292958 passed core checks but all four browser jobs failed at the en
 
 ### Advanced Reels timeline (optional renderer)
 Account-local drafts retain up to five original clips, trim points, order and user-provided audio/volume controls, including binary IndexedDB fallback. Native camera capture is per clip, not an embedded camera recorder. Opt-in FFmpeg renderer produces one 540x960 H.264/AAC MP4 up to 60 seconds; existing post upload, privacy and publish receipts remain authoritative. Original clip and music previews are separate; final mix is exported. Cloud drafts contain the rendered video, not source timeline. No licensed catalog. Physical camera, long renders, sandboxing and full CI verification remain gates.
+
+### Reel recording and music offset backend
+Renderer accepts a validated music start offset and pads silence when the selected track ends. Browser-recorded WebM without a duration header is inspected using bounded video packet timestamps; normal source validation and private MP4 output remain unchanged. Regression adds a live-muxed WebM and nonzero music offset plus invalid segment rejection.

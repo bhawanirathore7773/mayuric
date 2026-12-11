@@ -317,17 +317,25 @@ function p_reel_probe($file,$format,$deadline){
  $data=p_reel_process([MV_REEL_FFPROBE,'-v','error','-max_alloc','67108864','-protocol_whitelist','file','-f',$format,'-show_entries','format=duration:stream=codec_type,width,height,duration','-of','json',$file],$deadline);
  $r=json_decode($data,true,512,JSON_THROW_ON_ERROR);$video=null;$audio=false;
  foreach($r['streams']??[] as $s){if(($s['codec_type']??'')==='video'&&$video===null)$video=$s;if(($s['codec_type']??'')==='audio')$audio=true;}
- return ['duration'=>(float)($r['format']['duration']??$video['duration']??0),'video'=>$video,'audio'=>$audio];
+ $duration=(float)($r['format']['duration']??$video['duration']??0);
+ // Browser MediaRecorder WebM often has no duration header. Inspect bounded video
+ // packets instead of trusting client elapsed time or accepting unknown duration.
+ if($video&&$duration<=0&&$format==='matroska'){
+  $packets=p_reel_process([MV_REEL_FFPROBE,'-v','error','-max_alloc','67108864','-protocol_whitelist','file','-f',$format,'-select_streams','v:0','-show_entries','packet=pts_time,duration_time','-of','csv=p=0',$file],$deadline);
+  $first=null;$last=0;foreach(explode("\n",$packets) as $line){$parts=explode(',',trim($line));if(!is_numeric($parts[0]??null))continue;$pts=(float)$parts[0];$delta=is_numeric($parts[1]??null)?max(0,(float)$parts[1]):0.033;$first=$first===null?$pts:min($first,$pts);$last=max($last,$pts+$delta);if($first!==null&&$last-$first>120.5)throw new RuntimeException('Clip duration exceeds limit');}
+  if($first!==null)$duration=max(0,$last-$first);
+ }
+ return ['duration'=>$duration,'video'=>$video,'audio'=>$audio];
 }
 function p_reel_render($uid){
  if(!p_reels_enabled()||!p_reel_renderer())err('Advanced Reel rendering is unavailable',503);
  rl('reelrender:'.$uid,6,3600);
  $raw=$_POST['timeline']??'';if(!is_string($raw)||strlen($raw)>4096)err('Invalid timeline');$data=json_decode($raw,true);
  $clips=$data['clips']??null;if(!is_array($clips)||!array_is_list($clips)||count($clips)<1||count($clips)>5)err('Choose 1 to 5 clips');
- $original=p_reel_number($data['original']??1,0,1);$musicGain=p_reel_number($data['musicGain']??0.5,0,1);$total=0;$bytes=0;$spec=[];
+ $original=p_reel_number($data['original']??1,0,1);$musicGain=p_reel_number($data['musicGain']??0.5,0,1);$musicStart=p_reel_number($data['musicStart']??0,0,600);$total=0;$bytes=0;$spec=[];
  foreach($clips as $i=>$clip){if(!is_array($clip))err('Invalid clip');$start=p_reel_number($clip['start']??null,0,120);$end=p_reel_number($clip['end']??null,0,120);if($end-$start<0.25)err('Each clip must be at least 0.25 seconds');$total+=$end-$start;
   $f=$_FILES['clip'.$i]??null;$mime=p_upload_file($f,p_limit());$format=['video/mp4'=>'mov','video/quicktime'=>'mov','video/webm'=>'matroska','video/x-matroska'=>'matroska'][$mime]??null;if(!$format)err('Choose MP4, MOV or WebM video');$bytes+=filesize($f['tmp_name']);$spec[]=[$f['tmp_name'],$format,$start,$end];}
- if($total>60)err('Reels can be up to 60 seconds');
+ if($total>60.00001)err('Reels can be up to 60 seconds');
  $music=$_FILES['music']??null;$musicSpec=null;if($music){$mime=p_upload_file($music,min(6000000,p_limit()));$format=['audio/mpeg'=>'mp3','audio/mp4'=>'mov','audio/x-m4a'=>'mov','audio/wav'=>'wav','audio/x-wav'=>'wav'][$mime]??null;if(!$format)err('Choose MP3, M4A or WAV audio');$musicSpec=[$music['tmp_name'],$format];$bytes+=filesize($music['tmp_name']);}
  if($bytes>p_limit())err('Combined clips and music exceed the upload limit',413);
  $base=p_dir();$lock=fopen($base.'/.reel-render.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if(is_resource($lock))fclose($lock);err('Renderer busy. Try again shortly',503);}
@@ -339,7 +347,7 @@ function p_reel_render($uid){
    if(!$info['audio'])$args=array_merge($args,['-f','lavfi','-i','anullsrc=r=48000:cl=stereo']);
    $args=array_merge($args,['-map','0:v:0','-map',$info['audio']?'0:a:0':'1:a:0','-t',$dur,'-vf','scale=540:960:force_original_aspect_ratio=decrease,pad=540:960:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p','-af','apad','-c:v','libx264','-preset','veryfast','-threads','2','-b:v','1400k','-maxrate','1800k','-bufsize','3600k','-c:a','aac','-ar','48000','-ac','2','-b:a','128k','-map_metadata','-1','-map_chapters','-1','-fs','24000000',$dest]);p_reel_process($args,$deadline);$list.="file clip".$i.".mp4\n";}
   file_put_contents($dir.'/list.txt',$list);$out=$dir.'/result.mp4';$args=array_merge($ff,['-protocol_whitelist','file','-f','concat','-safe','1','-i',$dir.'/list.txt']);
-  if($musicSpec){[$src,$format]=$musicSpec;$info=p_reel_probe($src,$format,$deadline);if(!$info['audio']||$info['video']||$info['duration']<=0||$info['duration']>600)throw new RuntimeException('Invalid music');$args=array_merge($args,['-protocol_whitelist','file','-f',$format,'-i',$src,'-filter_complex','[0:a]volume='.$fmt($original).'[a];[1:a]volume='.$fmt($musicGain).',aresample=48000,apad[b];[a][b]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[m]','-map','0:v:0','-map','[m]']);}
+  if($musicSpec){[$src,$format]=$musicSpec;$info=p_reel_probe($src,$format,$deadline);if(!$info['audio']||$info['video']||$info['duration']<=0||$info['duration']>600||$musicStart>=$info['duration'])throw new RuntimeException('Invalid music segment');$args=array_merge($args,['-protocol_whitelist','file','-f',$format,'-ss',$fmt($musicStart),'-i',$src,'-filter_complex','[0:a]volume='.$fmt($original).'[a];[1:a]volume='.$fmt($musicGain).',aresample=48000,apad[b];[a][b]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[m]','-map','0:v:0','-map','[m]']);}
   else $args=array_merge($args,['-map','0:v:0','-map','0:a:0','-af','volume='.$fmt($original)]);
   $args=array_merge($args,['-t',$fmt($total),'-c:v','copy','-c:a','aac','-b:a','128k','-ar','48000','-ac','2','-movflags','+faststart','-map_metadata','-1','-map_chapters','-1','-fs','24000000',$out]);p_reel_process($args,$deadline);
   $size=filesize($out);$duration=p_mp4_duration($out);if(!$size||$size>max(p_limit(),p_video_limit())||$duration<=0||abs($duration-$total)>.35)throw new RuntimeException('Rendered clip invalid');
