@@ -68,3 +68,6 @@ const storySource=require('fs').readFileSync('index.html','utf8');
 assert(storySource.includes('let lib=[],trend=[];musicLoading=true;'));
 assert(storySource.includes('class="mid story-track-select" data-use="1"'));
 console.log('PASS Story music library has local fallback and tappable track titles');
+
+vm.runInContext(section('function reelWatchDelta(','function reelInsights(')+
+"\nassert.equal(reelWatchDelta(1,1.25,250,10),250);\nassert.equal(reelWatchDelta(1,1,250,10),0);\nassert.equal(reelWatchDelta(1,8,250,10),0);\nassert.equal(reelWatchDelta(7,2,250,10),0);\nassert.ok(Math.abs(reelWatchDelta(.9,.1,250,1)-200)<.01);\nassert.equal(reelWatchDelta(1,2,5000,10),0);\nassert.equal(reelWatchDelta(NaN,2,250,10),0);\nconsole.log('PASS bounded active Reel media progress, loop and seek estimates');",sandbox);
