@@ -766,7 +766,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -831,6 +831,7 @@ function posts_action($a,$in,$post) {
    $c=p_collection($in['collection']??'',$uid);if($a==='p_col_del')q('DELETE FROM mv_post_collections WHERE id=? AND user_id=?',[$c['id'],$uid]);else{$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');if(q('SELECT 1 FROM mv_post_collections WHERE user_id=? AND name=? AND id<>?',[$uid,$name,$c['id']])->fetchColumn())err('That collection already exists',409);q('UPDATE mv_post_collections SET name=? WHERE id=? AND user_id=?',[$name,$c['id'],$uid]);}$db->commit();out(['ok'=>1]);
  }
  if(in_array($a,['p_feed','p_feed_new','p_user','p_saved','p_manage','p_explore','p_tag','p_close_feed'],true))p_feed($a,$uid);
+ if($a==='p_profile_count'){$name=p_text($_GET['u']??'',20);$u=(int)$uid;rl('postprofilecount:'.$uid,60,60);$count=q('SELECT COUNT(*) FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))',[$name,$name])->fetchColumn();out(['count'=>(int)$count]);}
  if($a==='p_get'){$r=p_available($_GET['pk']??'',$uid);$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($uid),[$r['id']])->fetchAll();if(!$rows)err("This post isn't available",404);out(p_cards($rows,$uid)[0]);}
  if($a==='p_suggest'){
    $s=p_text($_GET['q']??'',60);if($s==='')out(['people'=>[],'tags'=>[]]);$like=str_replace(['!','%','_'],['!!','!%','!_'],$s).'%';
