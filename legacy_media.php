@@ -56,15 +56,39 @@ function mv_story_highlights_list($uid,$owner){
  if(!mv_story_highlights_enabled())return [];
  $out=[];
  // Owner may manage an empty collection; other viewers see only eligible items.
- if($uid===$owner)foreach(q('SELECT id,title,cover,version FROM mv_story_highlights WHERE user_id=? ORDER BY id DESC LIMIT 20',[$owner])->fetchAll() as $h){$h['id']=(string)$h['id'];$h['cover']=(string)$h['cover'];$h['items']=[];$out[$h['id']]=$h;}
- foreach(q('SELECT h.id,h.title,h.cover,h.version,s.id story_id,s.kind,s.text,s.bg,s.created,r.retain_until FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.user_id=? AND '.mv_story_highlight_profile_gate($uid).' ORDER BY h.id DESC,hi.pos',[$owner])->fetchAll() as $row){
-  $key=(string)$row['id'];if(!isset($out[$key]))$out[$key]=['id'=>$key,'title'=>$row['title'],'cover'=>(string)$row['cover'],'items'=>[]];
+ if($uid===$owner)foreach(q('SELECT h.id,h.title,h.cover,h.version,EXISTS(SELECT 1 FROM mv_story_highlight_covers c WHERE c.highlight_id=h.id) custom_cover FROM mv_story_highlights h WHERE h.user_id=? ORDER BY h.sort_pos,h.id DESC LIMIT 20',[$owner])->fetchAll() as $h){$h['id']=(string)$h['id'];$h['cover']=(string)$h['cover'];$h['custom_cover']=(bool)$h['custom_cover'];$h['items']=[];$out[$h['id']]=$h;}
+ foreach(q('SELECT h.id,h.title,h.cover,h.version,EXISTS(SELECT 1 FROM mv_story_highlight_covers c WHERE c.highlight_id=h.id) custom_cover,s.id story_id,s.kind,s.text,s.bg,s.created,r.retain_until FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.user_id=? AND '.mv_story_highlight_profile_gate($uid).' ORDER BY h.sort_pos,h.id DESC,hi.pos',[$owner])->fetchAll() as $row){
+  $key=(string)$row['id'];if(!isset($out[$key]))$out[$key]=['id'=>$key,'title'=>$row['title'],'cover'=>(string)$row['cover'],'custom_cover'=>(bool)$row['custom_cover'],'items'=>[]];
   $out[$key]['items'][]=['id'=>(string)$row['story_id'],'kind'=>$row['kind'],'text'=>$row['text'],'bg'=>(int)$row['bg'],'created'=>(int)$row['created'],'retain_until'=>(int)$row['retain_until']];
  }
  foreach($out as &$h){if(!in_array($h['cover'],array_column($h['items'],'id'),true))$h['cover']=$h['items'][0]['id']??null;}unset($h);
  return array_values($out);
 }
 function mv_story_highlight_version($raw){if(!is_string($raw)||!preg_match('/^[a-f0-9]{32}$/D',$raw))err('Invalid highlight version',400);return $raw;}
+function mv_story_highlight_cover_encode($raw){
+ if(!is_string($raw)||strlen($raw)>140000||strlen($raw)<4)err('Invalid cover image',400);
+ $bytes=base64_decode($raw,true);if($bytes===false||strlen($bytes)>100000)err('Invalid cover image',400);
+ if(!function_exists('imagecreatefromstring'))err('Image processing unavailable',503);
+ $size=@getimagesizefromstring($bytes);if(!$size||$size[0]!==256||$size[1]!==256||$size[2]!==IMAGETYPE_JPEG)err('Cover must be a 256px square JPEG',400);
+ $image=@imagecreatefromstring($bytes);if(!$image)err('Invalid cover image',400);
+ ob_start();try{$ok=imagejpeg($image,null,84);$jpeg=ob_get_contents();}finally{ob_end_clean();imagedestroy($image);}
+ if(!$ok||!is_string($jpeg)||strlen($jpeg)>100000)err('Cover processing failed',400);return $jpeg;
+}
+function mv_story_highlight_cover($uid,$id){
+ if(!mv_story_highlights_enabled())return null;
+ $row=q('SELECT c.jpeg FROM mv_story_highlights h'.mv_story_highlight_join().' JOIN mv_story_highlight_covers c ON c.highlight_id=h.id WHERE h.id=? AND '.mv_story_highlight_profile_gate($uid).' LIMIT 1',[$id])->fetchColumn();
+ return is_string($row)&&strlen($row)<=100000?$row:null;
+}
+function mv_story_highlight_reorder($uid,$in){
+ if(!mv_story_highlights_enabled())err('Highlights unavailable',503);
+ $parse=function($raw){if(!is_array($raw)||array_values($raw)!==$raw||count($raw)>20)err('Invalid highlight order',400);$ids=array_map(fn($x)=>p_comment_id($x),$raw);if(count(array_unique($ids))!==count($ids))err('Duplicate highlights',400);return $ids;};
+ $ids=$parse($in['ids']??null);$expected=$parse($in['expected']??null);
+ return mv_db_transaction(function()use($uid,$ids,$expected){
+  mv_lock_accounts($uid);$current=array_map('intval',q('SELECT id FROM mv_story_highlights WHERE user_id=? ORDER BY sort_pos,id DESC FOR UPDATE',[$uid])->fetchAll(PDO::FETCH_COLUMN));
+  if($current!==$expected)err('Highlight order changed. Refresh and try again.',409);$sorted=$ids;$compare=$current;sort($sorted,SORT_NUMERIC);sort($compare,SORT_NUMERIC);if($sorted!==$compare)err('Invalid highlight order',400);
+  foreach($ids as $pos=>$id)q('UPDATE mv_story_highlights SET sort_pos=? WHERE id=? AND user_id=?',[$pos+1,$id,$uid]);return ['ok'=>1];
+ });
+}
 function mv_story_highlight_save($uid,$in){
  if(!mv_story_highlights_enabled())err('Highlights unavailable',503);
  $id=p_comment_id($in['id']??0,true);$version=$id?mv_story_highlight_version($in['version']??null):null;
@@ -72,7 +96,8 @@ function mv_story_highlight_save($uid,$in){
  $raw=$in['stories']??null;if(!is_array($raw)||array_values($raw)!==$raw||count($raw)<1||count($raw)>20)err('Select 1–20 stories',400);
  $ids=array_map(fn($x)=>p_comment_id($x),$raw);if(count(array_unique($ids))!==count($ids))err('Duplicate stories',400);
  $cover=p_comment_id($in['cover']??null);if(!in_array($cover,$ids,true))err('Choose a cover from selected stories',400);
- return mv_db_transaction(function()use($uid,$id,$version,$title,$ids,$cover){
+ $mode=$in['cover_mode']??'keep';if(!in_array($mode,['keep','story','custom'],true))err('Invalid cover mode',400);$jpeg=$mode==='custom'?mv_story_highlight_cover_encode($in['cover_jpeg']??null):null;
+ return mv_db_transaction(function()use($uid,$id,$version,$title,$ids,$cover,$mode,$jpeg){
   global $db;mv_lock_accounts($uid);
   // Lock stories in canonical order, matching archive removal/expiry cleanup.
   $sorted=$ids;sort($sorted,SORT_NUMERIC);
@@ -81,6 +106,7 @@ function mv_story_highlight_save($uid,$in){
   if($id){$current=q('SELECT version FROM mv_story_highlights WHERE id=? AND user_id=? FOR UPDATE',[$id,$uid])->fetchColumn();if(!$current)err('Highlight unavailable',404);if(!hash_equals($current,$version))err('Highlight changed. Refresh and try again.',409);q('UPDATE mv_story_highlights SET title=?,cover=?,version=? WHERE id=?',[$title,$cover,$next,$id]);q('DELETE FROM mv_story_highlight_items WHERE highlight_id=?',[$id]);}
   else{if((int)q('SELECT COUNT(*) FROM mv_story_highlights WHERE user_id=?',[$uid])->fetchColumn()>=20)err('Highlight limit reached',409);q('INSERT INTO mv_story_highlights(user_id,title,cover,version) VALUES(?,?,?,?)',[$uid,$title,$cover,$next]);$id=(int)$db->lastInsertId();}
   foreach($ids as $pos=>$sid)q('INSERT INTO mv_story_highlight_items(highlight_id,story_id,pos) VALUES(?,?,?)',[$id,$sid,$pos]);
+  if($mode==='story')q('DELETE FROM mv_story_highlight_covers WHERE highlight_id=?',[$id]);elseif($mode==='custom')q('INSERT INTO mv_story_highlight_covers(highlight_id,jpeg) VALUES(?,?) ON DUPLICATE KEY UPDATE jpeg=VALUES(jpeg)',[$id,$jpeg]);
   return ['id'=>(string)$id,'version'=>$next];
  });
 }
@@ -92,6 +118,7 @@ function mv_story_highlight_detach_locked($sid){
  // Removing a private archive receipt revokes its public highlight membership too.
  q('UPDATE mv_story_highlights h JOIN mv_story_highlight_items hi ON hi.highlight_id=h.id SET h.version=REPLACE(UUID(),"-","") WHERE hi.story_id=?',[$sid]);
  q('DELETE FROM mv_story_highlight_items WHERE story_id=?',[$sid]);
+ q('DELETE c FROM mv_story_highlight_covers c WHERE NOT EXISTS(SELECT 1 FROM mv_story_highlight_items hi WHERE hi.highlight_id=c.highlight_id)');
 }
 function mv_story_highlight_item($uid,$id,$sid){
  if(!mv_story_highlights_enabled())return null;

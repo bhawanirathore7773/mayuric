@@ -19,7 +19,7 @@ const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12') AND v='1'")->fetchColumn()===10;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13') AND v='1'")->fetchColumn()===11;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -51,7 +51,9 @@ function mig(){ // additive legacy migration; commit markers only after success
  q('CREATE TABLE IF NOT EXISTS mv_story_gc(name VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,next_try BIGINT UNSIGNED NOT NULL,KEY gc_due(next_try,name)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_story_highlights(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,title VARCHAR(40) NOT NULL,cover BIGINT UNSIGNED NOT NULL,version CHAR(32) CHARACTER SET ascii NOT NULL,KEY owner_id(user_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
  q('CREATE TABLE IF NOT EXISTS mv_story_highlight_items(highlight_id BIGINT UNSIGNED NOT NULL,story_id BIGINT UNSIGNED NOT NULL,pos TINYINT UNSIGNED NOT NULL,PRIMARY KEY(highlight_id,story_id),UNIQUE KEY item_order(highlight_id,pos),KEY story_id(story_id),FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1') ON DUPLICATE KEY UPDATE v='1'");
+ mv_legacy_add_column('ALTER TABLE mv_story_highlights ADD COLUMN sort_pos TINYINT UNSIGNED NOT NULL DEFAULT 0');
+ q('CREATE TABLE IF NOT EXISTS mv_story_highlight_covers(highlight_id BIGINT UNSIGNED PRIMARY KEY,jpeg MEDIUMBLOB NOT NULL,FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -360,6 +362,10 @@ case 's_highlight_save':
  if(!$post)err('POST required',405);rl('storyhlwrite:'.$uid,30,60);out(mv_story_highlight_save($uid,$in));
 case 's_highlight_delete':
  if(!$post)err('POST required',405);rl('storyhlwrite:'.$uid,30,60);mv_story_highlight_delete($uid,p_comment_id($in['id']??null),$in['version']??null);out(['ok'=>1]);
+case 's_highlight_reorder':
+ if(!$post)err('POST required',405);rl('storyhlwrite:'.$uid,30,60);out(mv_story_highlight_reorder($uid,$in));
+case 's_highlight_cover':
+ if($post)err('GET required',405);p_media_account($uid);rl('storymedia:'.$uid,360,60);$jpeg=mv_story_highlight_cover($uid,p_comment_id($_GET['id']??null));if($jpeg===null)err('Not found',404);header('Content-Type: image/jpeg');header('Content-Length: '.strlen($jpeg));header('X-Content-Type-Options: nosniff');echo $jpeg;exit;
 case 's_highlight_item':
  if($post)err('GET required',405);rl('storyhlitem:'.$uid,120,60);$hid=p_comment_id($_GET['id']??null);$sid=p_comment_id($_GET['story']??null);
  $item=mv_story_highlight_item($uid,$hid,$sid);if(!$item)err('Not found',404);
