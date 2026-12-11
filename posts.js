@@ -325,7 +325,7 @@ function reelsView(pane,stamp,cfg){
  function setSource(x,q,activeMode,keepPosition=false){
   const v=x.video;if(x.loaded===q&&v.hasAttribute('src')){if(activeMode)playActive(x);return}
   const time=keepPosition&&Number.isFinite(v.currentTime)?v.currentTime:0;resetWatch(x);v.pause();clearTimeout(x.stallTimer);x.stallTimer=0;x.loaded=q;x.restore=time>0?{time,active:activeMode}:null;
-  v.preload=activeMode?'auto':'metadata';v.src=media(x.p,x.m)+'&quality='+q+'&account='+encodeURIComponent(String(watchAccount));v.load();if(activeMode&&!x.restore)playActive(x)
+  v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q+'&account='+encodeURIComponent(String(watchAccount));v.load();if(activeMode&&!x.restore)playActive(x)
  }
  async function activate(x,activeMode,keepPosition=false){
   if(!alive()||d.hidden||!x)return;if(x.pending&&x.pendingKind===(activeMode?'active':'next'))return;
@@ -335,7 +335,7 @@ function reelsView(pane,stamp,cfg){
    const result=await get('p_reel_sources',{pk:x.p.pk});if(!alive()||x.ticket!==ticket||d.hidden||!entries.includes(x))return;
    if(activeMode&&entries[current]!==x||!activeMode&&entries[current+1]!==x)return;
    const available=Array.isArray(result.qualities)?result.qualities.filter(q=>['original','low','medium'].includes(q)):[];if(!available.includes('original'))throw Error('Reel unavailable');
-   x.available=available;x.authorized=activeMode;const q=reelQuality(available,preference,connection,x.stalls||0);x.video.poster=media(x.p,x.m,'thumb')+'&account='+encodeURIComponent(String(watchAccount));setSource(x,q,activeMode,keepPosition);x.retry.hidden=true;
+   x.available=available;x.authorized=activeMode;const usable=available.filter(q=>!x.failedQualities?.has(q));const q=reelQuality(usable,preference,connection,x.stalls||0);if(!q)throw Error('No playable rendition');x.video.poster=media(x.p,x.m,'thumb')+'&account='+encodeURIComponent(String(watchAccount));setSource(x,q,activeMode,keepPosition);x.retry.hidden=true;
   }catch(e){if(alive()&&x.ticket===ticket){releaseBuffer(x);x.retry.hidden=!activeMode;}}
   finally{if(x.ticket===ticket){x.pending=false;x.pendingKind=null}}
  }
@@ -345,7 +345,7 @@ function reelsView(pane,stamp,cfg){
   if(!alive()||current<0)return;const selected=entries[current],v=selected?.video;let ready=false;
   if(v&&!v.paused&&v.readyState>=3&&!dialog)try{for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)-v.currentTime>=Math.min(1,Math.max(.15,v.duration-v.currentTime)))ready=true}catch{}
   const weak=constrainedNetwork();
-  entries.forEach((x,i)=>{const plan=reelBufferPlan(i,current,weak,d.hidden,ready);if(plan==='none'){if(x.pending||x.loaded||x.video.hasAttribute('poster'))releaseBuffer(x)}else if(plan==='next'){if(!x.loaded&&!x.pending&&!x.prefetchFailed){x.prefetchFailed=true;activate(x,false)}}else if(plan==='previous'){if(x.pending)releaseBuffer(x);x.authorized=false;x.video.pause()}});
+  entries.forEach((x,i)=>{const plan=reelBufferPlan(i,current,weak,d.hidden,ready);if(plan==='none'){if(x.pending||x.loaded||x.video.hasAttribute('poster'))releaseBuffer(x);x.prefetchFailed=false}else if(plan==='next'){if(!x.loaded&&!x.pending&&!x.prefetchFailed){x.prefetchFailed=true;activate(x,false)}}else if(plan==='previous'){if(x.pending)releaseBuffer(x);x.authorized=false;x.video.pause()}});
  }
  function compact(){if(current<18||entries.length<=24)return;const n=current-12,removed=entries.splice(0,n),height=scroller.clientHeight;for(const x of removed){resetWatch(x);releaseBuffer(x);x.cardEl.remove()}current-=n;scroller.scrollTop=Math.max(0,scroller.scrollTop-n*height);while(seen.size>600)seen.delete(seen.values().next().value)}
  connection?.addEventListener?.('change',networkChange);bufferTimer=setInterval(maintainBuffers,750);
@@ -375,7 +375,7 @@ function reelsView(pane,stamp,cfg){
  async function like(){if(heart.disabled)return;heart.disabled=true;const old=p.reaction,n=p.like_c;p.reaction=old?0:1;if(n!==null)p.like_c=Math.max(0,Number(n)+(old?-1:1));paint();try{const r=await writeOrQueue('p_react',{pk:p.pk,emoji:p.reaction});if(!r.queued&&r.result)Object.assign(p,r.result)}catch(e){p.reaction=old;p.like_c=n;error(e)}finally{heart.disabled=false;paint()}}
  async function bookmark(){if(save.disabled)return;save.disabled=true;const old=p.saved;p.saved=!old;paint();try{await writeOrQueue('p_save',{pk:p.pk,on:p.saved})}catch(e){p.saved=old;error(e)}finally{save.disabled=false;paint()}}
  function toggleSound(){muted=!muted;for(const e of entries){e.video.muted=muted;e.paint()}if(video.paused&&!dialog&&!manuallyPaused&&entries[current]?.video===video)playActive(entries[current])}
- video.onclick=togglePlayback;video.ondblclick=()=>{if(!p.reaction)like()};video.onplay=()=>{if(!alive()||entries[current]?.video!==video||!entries[current]?.authorized||d.hidden||dialog){video.pause();return}if(active&&active!==video)active.pause();active=video;paintPlayback();beginWatch(entries[current])};const retry=btn('Retry video',()=>{retry.hidden=true;manuallyPaused=false;const x=entries.find(e=>e.video===video);if(x&&entries[current]===x){releaseBuffer(x);x.stalls=0;activate(x,true)}},'mp-reel-retry');retry.hidden=true;video.onerror=()=>{const x=entries.find(e=>e.video===video);if(alive()&&x&&entries[current]===x&&video.getAttribute('src')){retry.hidden=false;x.authorized=false}};rail.append(heart,comment,share,save,sound,details);cardEl.append(video,info,rail,retry,playback,progress);scroller.append(cardEl);entries.push({p,video,cardEl,paint,m,retry,pausedByUser:()=>manuallyPaused,ticket:0,authorized:false,loaded:null,stalls:0});paint()}
+ video.onclick=togglePlayback;video.ondblclick=()=>{if(!p.reaction)like()};video.onplay=()=>{if(!alive()||entries[current]?.video!==video||!entries[current]?.authorized||d.hidden||dialog){video.pause();return}if(active&&active!==video)active.pause();active=video;paintPlayback();beginWatch(entries[current])};const retry=btn('Retry video',()=>{retry.hidden=true;manuallyPaused=false;const x=entries.find(e=>e.video===video);if(x&&entries[current]===x){releaseBuffer(x);x.stalls=0;x.failedQualities=null;activate(x,true)}},'mp-reel-retry');retry.hidden=true;video.onerror=()=>{const x=entries.find(e=>e.video===video);if(alive()&&x&&entries[current]===x&&video.getAttribute('src')){const failed=x.loaded;x.failedQualities??=new Set();if(failed)x.failedQualities.add(failed);if(x.available?.some(q=>!x.failedQualities.has(q))&&!x.pending){activate(x,true,true);return}retry.hidden=false;x.authorized=false}};rail.append(heart,comment,share,save,sound,details);cardEl.append(video,info,rail,retry,playback,progress);scroller.append(cardEl);entries.push({p,video,cardEl,paint,m,retry,pausedByUser:()=>manuallyPaused,ticket:0,authorized:false,loaded:null,stalls:0});paint()}
  function sync(force=false){
   if(!alive()||!entries.length)return;const best=Math.max(0,Math.min(entries.length-1,Math.round(scroller.scrollTop/Math.max(1,scroller.clientHeight)))),changed=best!==current;
   if(changed){const prev=entries[current];resetWatch(prev);if(prev){prev.authorized=false;prev.video.pause();if(prev.pending)releaseBuffer(prev)}current=best}
