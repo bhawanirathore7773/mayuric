@@ -11,7 +11,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 function err($m,$code=400){throw new RuntimeException($m,$code);}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
 define('MAYURIC_RATE_LIMIT',true);require $root.'/rate_limit.php';
-if(q("SELECT v FROM settings WHERE k='mv_posts_v14'")->fetchColumn()!=='1')throw new RuntimeException('Apply V14 migration first; no cleanup performed');
+if(q("SELECT v FROM settings WHERE k='mv_posts_v15'")->fetchColumn()!=='1')throw new RuntimeException('Apply V15 migration first; no cleanup performed');
 $raw=$argv[2]??'1';if(!ctype_digit($raw)||(int)$raw<1||(int)$raw>10)throw new RuntimeException('Batch count must be 1–10');$batches=(int)$raw;
 for($i=0;$i<$batches;$i++){
  $stats=p_cleanup(true);if($stats===null){echo "Cleanup busy; skipped\n";break;}

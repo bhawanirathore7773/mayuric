@@ -1,4 +1,4 @@
-# Mayuric / Hostinger release runbook — V14 candidate
+# Mayuric / Hostinger release runbook — V15 candidate
 
 **Not authorization to deploy.** Draft PR #3; no merge, release, cron installation or production changes performed. This runbook supersedes the historical deployment instructions in POSTS-DELIVERY.md. All commands below are for an isolated staging copy first. Do not execute against live users without a separately approved maintenance window, verified backups and release decision.
 
@@ -50,17 +50,18 @@ Use a supported PHP version (release preflight requires >=8.1; choose a currentl
 | V12 | Publish receipts and cancellation fences |
 | V13 | Twelve performance indexes |
 | V14 | Bounded 12×12 PNG media preview metadata, current-visibility gate and durable GC |
+| V15 | Account-scoped Reel watch sessions and recommendation reset generations |
 
 Current schema is cumulative CREATE TABLE IF NOT EXISTS plus index additions. It does not automatically reconcile arbitrary incompatible existing definitions. MySQL DDL implicitly commits; a failed migration can leave partial tables/indexes. Readiness is written only after schema/critical uniqueness checks and idempotent report backfill. A DB-scoped advisory lock serializes Posts migrations. Existing enable flag preserved by initialization; fresh default is disabled. Never manually fake version markers or blindly drop/recreate a table. Existing legacy automatic migrations v3–v8 now serialize under a separate advisory lock and write markers only after successful DDL; duplicate-column errors alone are tolerated. Other lazy tables are distinct; warm and verify them on the staging copy with actual authenticated flows. Manual Posts mode does not suppress legacy DDL.
 
 ## 5. Preflight and staging migration
 
-Install tools/posts-release.php outside public_html, set MV_APP_DIR to the staging app directory. Explicitly name the staging DB and absolute document root, which must contain the app. The preflight is read-only. It checks required release files, PHP extensions, storage boundary and permissions, DB target, legacy minimum columns/engines, SQL mode and flag. --check additionally validates V1–V14 markers, cumulative column/table contract and critical indexes and warmed legacy columns/markers. It cannot fully validate all production schema constraints, host settings or FPM behavior.
+Install tools/posts-release.php outside public_html, set MV_APP_DIR to the staging app directory. Explicitly name the staging DB and absolute document root, which must contain the app. The preflight is read-only. It checks required release files, PHP extensions, storage boundary and permissions, DB target, legacy minimum columns/engines, SQL mode and flag. --check additionally validates V1–V15 markers, cumulative column/table contract and critical indexes and warmed legacy columns/markers. It cannot fully validate all production schema constraints, host settings or FPM behavior.
 
 Example, replace placeholders (never run against live DB by mistake):
     MV_APP_DIR=/absolute/staging/public_html php /absolute/private/tools/posts-release.php --preflight staging_db /absolute/staging/public_html
 
-After backup and write freeze, disable Posts using the exact settings key mv_posts_enabled (update v to '0'; check result). Set POST_MANUAL_MIGRATION=true in staging config, then transfer the complete new bundle. The API returns disabled config/503 for Posts until V14 readiness exists; ordinary legacy routes are not gated by this flag.
+After backup and write freeze, disable Posts using the exact settings key mv_posts_enabled (update v to '0'; check result). Set POST_MANUAL_MIGRATION=true in staging config, then transfer the complete new bundle. The API returns disabled config/503 for Posts until V15 readiness exists; ordinary legacy routes are not gated by this flag.
 
     MV_APP_DIR=/absolute/staging/public_html php /absolute/private/tools/posts-release.php --migrate staging_db /absolute/staging/public_html --confirm-maintenance
     MV_APP_DIR=/absolute/staging/public_html php /absolute/private/tools/posts-release.php --check staging_db /absolute/staging/public_html
@@ -94,3 +95,5 @@ Off unless both MV_REEL_FFMPEG and MV_REEL_FFPROBE are explicitly configured as 
 
 ### Optional timed captions and offline speech recognition
 Manual caption burn-in requires a trusted absolute `MV_REEL_CAPTION_FONT` path and FFmpeg drawtext support. Automatic captions additionally require an executable `MV_REEL_TRANSCRIBE` adapter. It receives only a private temporary mono 16 kHz WAV and returns a JSON array of up to 40 non-overlapping `{start,end,text}` cues, max 100 characters per cue. No shell or network provider is called. The sample `tools/reel-transcribe.py` uses a preinstalled faster-whisper CPU model with `MV_REEL_ASR_MODEL` pointing to a local model directory; configure a dedicated isolated process environment with no network and no access to application secrets. The model, dependencies, language/font coverage and real transcription quality require independent staging verification. CI uses a deterministic fake ASR adapter, not real speech. Keep both config flags absent until these conditions are verified. Caption text is written to fixed private files with expansion disabled; no user-generated filter syntax. Captions are burned into the exported video and are not selectable subtitle tracks. No database migration.
+
+V15 adds two InnoDB tables only. Require the same disabled migration/backup/rollback rehearsal; prior V14 bundle remains disabled during rollback. Watch samples retain a rolling 30-day window, pruned in bounded batches by the current maintenance task. Reset ignores old watch sessions for recommendations but does not erase owner aggregate history; existing likes/saves, follows and hidden posts remain unchanged. Shared discovery cursors are invalidated. Do not run old maintenance during rollback.

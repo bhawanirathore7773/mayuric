@@ -187,3 +187,17 @@ CREATE TABLE IF NOT EXISTS mv_post_lqip (
  file VARCHAR(40) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
  preview VARCHAR(600) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS mv_post_reel_epochs (
+ user_id BIGINT UNSIGNED PRIMARY KEY,generation INT UNSIGNED NOT NULL DEFAULT 0
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS mv_post_reel_watches (
+ session_key CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+ user_id BIGINT UNSIGNED NOT NULL,post_id BIGINT UNSIGNED NOT NULL,
+ generation INT UNSIGNED NOT NULL,duration_ms INT UNSIGNED NOT NULL,
+ watch_ms INT UNSIGNED NOT NULL DEFAULT 0,seq INT UNSIGNED NOT NULL DEFAULT 0,
+ created INT UNSIGNED NOT NULL,updated INT UNSIGNED NOT NULL,
+ KEY viewer_recent(user_id,generation,updated),KEY post_recent(post_id,created),
+ KEY expiry(created),
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
