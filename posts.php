@@ -774,8 +774,12 @@ function p_reel_sources($uid){
  $qualities=['original'];if(p_reel_variants_enabled())foreach(['low','medium'] as $quality)if(p_reel_variant_available($file,$quality))$qualities[]=$quality;
  out(['qualities'=>$qualities]);
 }
+function p_reel_variant_done($name,$create=false){
+ $path=p_reel_variant_path($name,'low',$create);if(!$path)return null;$done=dirname($path).'/'.substr($name,0,32).'.done';if(is_link($done))throw new RuntimeException('Variant marker symlink denied');return $done;
+}
 function p_reel_variant_gc($name){
  if(!str_ends_with($name,'.mp4'))return;
+ $done=p_reel_variant_done($name);if($done&&file_exists($done)&&(!is_file($done)||!@unlink($done)))throw new RuntimeException('Variant marker unlink failed');
  foreach(['low','medium'] as $quality){$path=p_reel_variant_path($name,$quality);if($path&&file_exists($path)&&(!is_file($path)||!@unlink($path)))throw new RuntimeException('Variant unlink failed');}
 }
 // CLI caller must have explicitly approved DB and processing environment.
@@ -800,7 +804,8 @@ function p_reel_make_variants($pk){
    $still=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.id=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis(0).p_reel_filter().' FOR UPDATE',[$row['id']])->fetchColumn();
    if($still===$row['file']&&is_file($source)){if(!rename($temp,$dest))throw new RuntimeException('Variant publish failed');$temp=null;$result[]=$quality;}
    $db->commit();if($temp!==null){unlink($temp);$temp=null;}
-  }return $result;
+  }
+  $db->beginTransaction();$still=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.id=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis(0).p_reel_filter().' FOR UPDATE',[$row['id']])->fetchColumn();if($still===$row['file']&&is_file($source)){$done=p_reel_variant_done($row['file'],true);if(file_put_contents($done,'v1',LOCK_EX)===false)throw new RuntimeException('Variant marker write failed');chmod($done,0600);}$db->commit();return $result;
  }finally{if($db->inTransaction())$db->rollBack();if($temp!==null&&is_file($temp))@unlink($temp);flock($lock,LOCK_UN);fclose($lock);}
 }
 
