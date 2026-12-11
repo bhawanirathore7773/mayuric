@@ -805,7 +805,7 @@ function p_reel_make_variants($pk){
 }
 
 function p_media($uid) {
-    $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';
+    $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';if(isset($_GET['account'])&&(!is_string($_GET['account'])||$_GET['account']!==(string)$uid))err("This post isn't available",404);
     if(!is_string($quality)||!in_array($quality,['original','low','medium'],true))err("This post isn't available",404);
     if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||$pos===false||$pos===null||$pos<0||$pos>9||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
     // Visibility and file selection share a single SQL snapshot.
