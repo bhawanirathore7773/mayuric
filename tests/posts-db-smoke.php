@@ -42,6 +42,7 @@ function collect_action($task,$expected=200,$raw=false){[$proc,$pipes,$action]=$
 }
 function action($uid,$action,$body=null,$query=[],$expected=200){return collect_action(start_action($uid,$action,$body,$query),$expected);}
 
+check(p_notif_type_bit('pcomment')===p_notif_type_bit('preply')&&p_notif_type_bit('pcmention')===4,'notification category mapping');
 check(p_spam_text("  Hello\tWORLD  ")==='hello world'&&p_spam_text("नमस्ते   दोस्त")==="नमस्ते दोस्त",'spam normalization is case and whitespace aware');
 $rateKey='ci:'.bin2hex(random_bytes(12));$rateJobs=[];
 for($i=0;$i<8;$i++)$rateJobs[]=start_action(1,'--rate',['key'=>$rateKey]);
@@ -212,6 +213,8 @@ action(4,'p_get',null,['pk'=>$real],404);
 $jobs=[start_action(2,'p_react',['pk'=>$real,'emoji'=>1]),start_action(2,'p_react',['pk'=>$real,'emoji'=>1])];foreach($jobs as $job)check(collect_action($job)['like_c']===1,'parallel reaction stays at one');
 check(action(2,'p_react',['pk'=>$real,'emoji'=>1])['like_c']===1,'real reaction idempotency');
 check((bool)q("SELECT 1 FROM notifs n WHERE n.user_id=1 AND n.type='plike' AND n.data=?".p_notif_where(1),[$real])->fetchColumn(),'active reaction notification visible');
+action(1,'p_prefs',['hidden_words'=>'','quiet'=>false,'notif_mask'=>30]);check((int)action(1,'p_prefs_get')['notif_mask']===30&&!q("SELECT 1 FROM notifs n WHERE n.user_id=1 AND n.type='plike' AND n.data=?".p_notif_where(1),[$real])->fetchColumn(),'disabled likes suppressed from read gate');
+action(1,'p_prefs',['hidden_words'=>'','quiet'=>false]);check((int)action(1,'p_prefs_get')['notif_mask']===30,'legacy prefs write preserves category mask');action(1,'p_prefs',['hidden_words'=>'','quiet'=>false,'notif_mask'=>31]);
 action(2,'p_react',['pk'=>$real,'emoji'=>0]);check(action(1,'p_get',null,['pk'=>$real])['like_c']==0,'real unlike');
 check(!q("SELECT 1 FROM notifs n WHERE n.user_id=1 AND n.type='plike' AND n.data=?".p_notif_where(1),[$real])->fetchColumn(),'unlike revokes notification and unread eligibility');
 $jobs=[start_action(2,'p_save',['pk'=>$real,'on'=>true]),start_action(2,'p_save',['pk'=>$real,'on'=>true])];foreach($jobs as $job)collect_action($job);check(action(1,'p_insights',null,['pk'=>$real])['save_c']==1,'parallel save idempotency');

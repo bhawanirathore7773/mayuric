@@ -15,6 +15,7 @@ vm.runInContext(routeLine,context);
 for(const h of ['https://evil.invalid','javascript:alert(1)','#/dm/<script>','#/p/short',null])assert.equal(context.safePushRoute(h),'#/home');
 assert.equal(context.safePushRoute('#/dm/alice'),'#/dm/alice');assert.equal(context.safePushRoute('#/p/AbCdEf12345'),'#/p/AbCdEf12345');assert.equal(context.safePushRoute('#/p/AbCdEf12345/42'),'#/p/AbCdEf12345/42');for(const h of ['#/p/AbCdEf12345/0','#/p/AbCdEf12345/1/2','#/p/AbCdEf12345/42?x=1','#/p/AbCdEf12345/012'])assert.equal(context.safePushRoute(h),'#/home');
 console.log('PASS browser notification route allowlist');
+const watermarkLine=html.split('\n').find(l=>l.startsWith('function alertWatermark(')),throughLine=html.split('\n').find(l=>l.startsWith('function alertThrough('));assert(watermarkLine&&throughLine);vm.runInContext(watermarkLine+'\n'+throughLine,context);assert.equal(context.alertWatermark([{id:'9007199254740993'},{id:'9007199254740992'},{id:'invalid'}]),'9007199254740993');assert(!context.alertThrough('9007199254740994','9007199254740993'));assert.equal(context.alertWatermark([]),null);console.log('PASS snapshot acknowledgement uses lossless notification IDs');
 const posts=read('posts.js'),authLine=html.split('\n').find(l=>l.startsWith('function validAuthChange('));assert(authLine);vm.runInContext(authLine,context);assert.equal(context.validAuthChange(JSON.stringify({kind:'logout',nonce:'a'.repeat(32)})),'logout');for(const value of ['null','{}','<script>',JSON.stringify({kind:'other',nonce:'a'.repeat(32)}),JSON.stringify({kind:'login',nonce:'bad'})])assert.equal(context.validAuthChange(value),null);assert(posts.includes("'X-Mayuric-Account':String(id)"));assert(posts.includes("'&account='+encodeURIComponent(String(me?.id??''))"));console.log('PASS cross-tab auth event validation and account-bound client media/share headers');
 const handlers={},scope='https://example.test/app/',shown=[];let closed=0,fetchReply={ok:false,status:401},focused=0,opened=null,message=null;
 const registration={scope,showNotification:async(t,o)=>shown.push({t,o}),getNotifications:async()=>[{close:()=>closed++}]};
@@ -24,8 +25,8 @@ assert(!handlers.fetch,'Push worker must not intercept or cache authenticated fe
 async function dispatch(name,props={}){let work;handlers[name]({...props,waitUntil:p=>{work=p}});await work;}
 (async()=>{
  await dispatch('push');assert.equal(shown.length,0);
- fetchReply={ok:true,json:async()=>({n:1,name:'Mayuric',body:'New activity',h:'https://evil.invalid'})};
- await dispatch('push');assert.equal(shown.length,1);assert.equal(shown[0].o.data.h,'#/home');
+ fetchReply={ok:true,json:async()=>({n:1,name:'Mayuric',body:'New activity',h:'https://evil.invalid',tag:'post-preply-AbCdEf12345-42'})};
+ await dispatch('push');assert.equal(shown.length,1);assert.equal(shown[0].o.data.h,'#/home');assert.equal(shown[0].o.tag,'post-preply-AbCdEf12345-42');assert.equal(shown[0].o.renotify,false);
  await dispatch('notificationclick',{notification:{close(){},data:{h:'#/dm/alice'}}});
  assert.equal(focused,1);assert.equal(message.go,'#/dm/alice');assert.equal(opened,null);await dispatch('notificationclick',{notification:{close(){},data:{h:'#/p/AbCdEf12345/42'}}});assert.equal(message.go,'#/p/AbCdEf12345/42');
  await dispatch('message',{source:{url:'https://evil.invalid/'},data:{type:'clear-private-notifications'}});assert.equal(closed,0);
