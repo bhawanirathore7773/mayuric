@@ -79,7 +79,7 @@ $tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;q("INSERT INTO se
 $tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;$e=new PDOException('lock wait timeout');$e->errorInfo=['HY000',1205,'timeout'];throw $e;},2);throw new LogicException('unexpected success');}catch(PDOException $e){check($tries===2&&!$db->inTransaction(),'contention retry is bounded');}
 mv_db_transaction(fn()=>mv_lock_accounts(2,1,2));check(true,'deterministic account lock accepts existing distinct actors');
 denies(fn()=>mv_db_transaction(fn()=>mv_lock_accounts(999)),404,'deleted actor cannot enter locked write');
-q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED,audience TINYINT UNSIGNED NOT NULL DEFAULT 0,kind VARCHAR(4) NOT NULL DEFAULT "img",text VARCHAR(300) NOT NULL DEFAULT "",bg TINYINT NOT NULL DEFAULT 0,created BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED,audience TINYINT UNSIGNED NOT NULL DEFAULT 0,kind VARCHAR(4) NOT NULL DEFAULT "img",text VARCHAR(300) NOT NULL DEFAULT "",bg TINYINT NOT NULL DEFAULT 0,created BIGINT UNSIGNED NOT NULL DEFAULT 0,mt VARCHAR(64) NOT NULL DEFAULT "") ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS mv_story_highlights(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,title VARCHAR(40) NOT NULL,cover BIGINT UNSIGNED NOT NULL,version CHAR(32) CHARACTER SET ascii NOT NULL,KEY owner_id(user_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
 q('CREATE TABLE IF NOT EXISTS mv_story_highlight_items(highlight_id BIGINT UNSIGNED NOT NULL,story_id BIGINT UNSIGNED NOT NULL,pos TINYINT UNSIGNED NOT NULL,PRIMARY KEY(highlight_id,story_id),UNIQUE KEY item_order(highlight_id,pos),KEY story_id(story_id),FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
 q('CREATE TABLE story_views(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,owner INT UNSIGNED NOT NULL,t INT UNSIGNED NOT NULL,liked TINYINT NOT NULL DEFAULT 0,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
@@ -145,6 +145,10 @@ $payload=['title'=>'Trip','stories'=>[$ha,$hb],'cover'=>$hb];
 $hl=mv_story_highlight_save(1,$payload);$hid=(int)$hl['id'];
 check(count(mv_story_highlights_list(3,1))===1&&mv_story_highlight_media(3,$hid,$ha)!==null&&!mv_story_media_allowed($storyFile,3),'public highlight uses dedicated media gate without reopening expired story');
 check(!mv_story_highlights_list(4,1)&&!mv_story_highlight_media(4,$hid,$ha),'blocked viewer denied both list and media');
+q('UPDATE stories SET music=?,mt=? WHERE id=?',['u:'.$audioFile,'Recorded audio',$ha]);
+check(mv_story_highlight_item(3,$hid,$ha)['id']===(string)$ha&&mv_story_highlight_audio(3,$hid,$ha)===$audioFile,'fresh item and uploaded audio authorized by exact membership');
+check(!mv_story_highlight_item(4,$hid,$ha)&&!mv_story_highlight_audio(4,$hid,$ha)&&!mv_story_highlight_item(3,$hid,$hc),'blocked and unlisted item denied including audio');
+q('UPDATE users SET priv=1 WHERE id=1');check(!mv_story_highlight_item(3,$hid,$ha)&&!mv_story_highlight_audio(3,$hid,$ha)&&mv_story_highlight_audio(2,$hid,$ha)===$audioFile,'item and music respect profile privacy');q('UPDATE users SET priv=0 WHERE id=1');
 q('UPDATE users SET priv=1 WHERE id=1');check(!mv_story_highlights_list(3,1)&&!mv_story_highlight_media(3,$hid,$ha)&&mv_story_highlight_media(2,$hid,$ha)!==null,'private profile gate uses current approved follow');q('UPDATE users SET priv=0 WHERE id=1');
 foreach([$hc,$hd] as $restricted)denies(fn()=>mv_story_highlight_save(1,['title'=>'Private','stories'=>[$restricted],'cover'=>$restricted]),409,'restricted archived story cannot be published');
 denies(fn()=>mv_story_highlight_save(2,$payload),409,'cannot publish another user archive');
@@ -152,7 +156,7 @@ denies(fn()=>mv_story_highlight_save(1,['title'=>'Bad','stories'=>[$ha,$ha],'cov
 $edit=mv_story_highlight_save(1,['id'=>$hid,'version'=>$hl['version'],'title'=>'Reordered','stories'=>[$hb,$ha],'cover'=>$ha]);
 check(array_column(mv_story_highlights_list(1,1)[0]['items'],'id')=== [(string)$hb,(string)$ha],'ordered items persisted');
 denies(fn()=>mv_story_highlight_delete(1,$hid,$hl['version']),409,'stale delete rejected');denies(fn()=>mv_story_highlight_delete(2,$hid,$edit['version']),404,'foreign delete rejected');
-q('UPDATE mv_story_archive SET retain_until=UNIX_TIMESTAMP()-1 WHERE story_id=?',[$ha]);check(!mv_story_highlight_media(3,$hid,$ha)&&mv_story_highlights_list(3,1)[0]['cover']===(string)$hb,'expired item revoked and cover falls back');
+q('UPDATE mv_story_archive SET retain_until=UNIX_TIMESTAMP()-1 WHERE story_id=?',[$ha]);check(!mv_story_highlight_media(3,$hid,$ha)&&!mv_story_highlight_item(3,$hid,$ha)&&!mv_story_highlight_audio(3,$hid,$ha)&&mv_story_highlights_list(3,1)[0]['cover']===(string)$hb,'expired item and audio revoked and cover falls back');
 mv_db_transaction(function()use($hb){q('SELECT id FROM stories WHERE id=? FOR UPDATE',[$hb]);mv_story_highlight_detach_locked($hb);q('DELETE FROM mv_story_archive WHERE story_id=?',[$hb]);});
 check(!mv_story_highlights_list(3,1)&&!mv_story_highlight_media(3,$hid,$hb)&&count(mv_story_highlights_list(1,1))===1,'archive removal hides empty public collection');
 $empty=mv_story_highlights_list(1,1)[0];mv_story_highlight_delete(1,$hid,$empty['version']);

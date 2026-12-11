@@ -93,6 +93,22 @@ function mv_story_highlight_detach_locked($sid){
  q('UPDATE mv_story_highlights h JOIN mv_story_highlight_items hi ON hi.highlight_id=h.id SET h.version=REPLACE(UUID(),"-","") WHERE hi.story_id=?',[$sid]);
  q('DELETE FROM mv_story_highlight_items WHERE story_id=?',[$sid]);
 }
+function mv_story_highlight_item($uid,$id,$sid){
+ if(!mv_story_highlights_enabled())return null;
+ $row=q('SELECT s.id,s.kind,s.text,s.bg,s.created,s.music,s.mt,s.file,r.retain_until FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.id=? AND s.id=? AND '.mv_story_highlight_profile_gate($uid).' LIMIT 1',[$id,$sid])->fetch();
+ if(!$row)return null;
+ $row['id']=(string)$row['id'];$row['bg']=(int)$row['bg'];$row['retain_until']=(int)$row['retain_until'];
+ return $row;
+}
+function mv_story_highlight_audio($uid,$id,$sid){
+ $row=mv_story_highlight_item($uid,$id,$sid);if(!$row)return null;
+ $music=(string)$row['music'];if(strpos($music,'u:')!==0)return null;$name=substr($music,2);
+ return mv_story_name($name)&&strlen(explode('.',$name)[0])===25&&mv_story_mime(pathinfo($name,PATHINFO_EXTENSION),true)?$name:null;
+}
+function mv_story_highlight_audio_stream($uid,$id,$sid){
+ $name=mv_story_highlight_audio($uid,$id,$sid);if(!$name)err('Not found',404);
+ mv_stream_media(mv_story_path($name),mv_story_mime(pathinfo($name,PATHINFO_EXTENSION),true)[0]);
+}
 function mv_story_highlight_media($uid,$id,$sid){
  if(!mv_story_highlights_enabled())return null;
  $row=q('SELECT s.file,s.kind FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.id=? AND s.id=? AND '.mv_story_highlight_profile_gate($uid).' LIMIT 1',[$id,$sid])->fetch();

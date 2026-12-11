@@ -360,6 +360,17 @@ case 's_highlight_save':
  if(!$post)err('POST required',405);rl('storyhlwrite:'.$uid,30,60);out(mv_story_highlight_save($uid,$in));
 case 's_highlight_delete':
  if(!$post)err('POST required',405);rl('storyhlwrite:'.$uid,30,60);mv_story_highlight_delete($uid,p_comment_id($in['id']??null),$in['version']??null);out(['ok'=>1]);
+case 's_highlight_item':
+ if($post)err('GET required',405);rl('storyhlitem:'.$uid,120,60);$hid=p_comment_id($_GET['id']??null);$sid=p_comment_id($_GET['story']??null);
+ $item=mv_story_highlight_item($uid,$hid,$sid);if(!$item)err('Not found',404);
+ // Only restore sanitized presentation fields. Mention identities are intentionally omitted.
+ $item['layout']=null;try{$layout=q('SELECT layout FROM story_layout WHERE story_id=?',[$sid])->fetchColumn();if($layout){$clean=story_layout_clean(json_decode($layout,true));unset($clean['mentions']);$item['layout']=$clean;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
+ $item['audio']=null;$music=(string)$item['music'];
+ if(strpos($music,'u:')===0&&mv_story_highlight_audio($uid,$hid,$sid))$item['audio']='upload';
+ elseif(preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$music)){$catalog=__DIR__.'/music/tracks.json';$name=substr($music,2);if(is_file($catalog)&&is_file(__DIR__.'/music/'.$name)&&!is_link(__DIR__.'/music/'.$name)){foreach((array)json_decode((string)file_get_contents($catalog),true) as $track){if(is_array($track)&&($track['id']??null)===$music){$item['audio']='local';$item['track']=$name;break;}}}}
+ if(!$item['audio'])$item['mt']='';unset($item['file'],$item['music']);out($item);
+case 's_highlight_audio':
+ if($post)err('GET required',405);p_media_account($uid);rl('storymedia:'.$uid,360,60);mv_story_highlight_audio_stream($uid,p_comment_id($_GET['id']??null),p_comment_id($_GET['story']??null));
 case 's_highlight_media':
  if($post)err('GET required',405);p_media_account($uid);rl('storymedia:'.$uid,360,60);mv_story_highlight_stream($uid,p_comment_id($_GET['id']??null),p_comment_id($_GET['story']??null));
 case 's_archive_config':
