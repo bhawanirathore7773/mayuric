@@ -472,7 +472,7 @@ function p_gc_files($limit=20){
    if(!q('UPDATE mv_post_file_gc SET next_try=UNIX_TIMESTAMP()+300 WHERE file=? AND next_try<=UNIX_TIMESTAMP()',[$f])->rowCount())continue;
    $ref=q('SELECT EXISTS(SELECT 1 FROM mv_post_stage WHERE file=?) OR EXISTS(SELECT 1 FROM mv_post_stage WHERE thumb=?) OR EXISTS(SELECT 1 FROM mv_post_stage WHERE fullfile=?) OR EXISTS(SELECT 1 FROM mv_post_media WHERE file=?) OR EXISTS(SELECT 1 FROM mv_post_media WHERE thumb=?) OR EXISTS(SELECT 1 FROM mv_post_media WHERE fullfile=?)',array_fill(0,6,$f))->fetchColumn();
    if($ref){q('UPDATE mv_post_file_gc SET next_try=UNIX_TIMESTAMP()+3600 WHERE file=?',[$f]);continue;}
-   $path=p_path($f);clearstatcache(true,$path);
+   p_reel_variant_gc($f);$path=p_path($f);clearstatcache(true,$path);
    if(file_exists($path)&&(!is_file($path)||!@unlink($path)))throw new RuntimeException('File unlink failed');
    mv_db_transaction(function()use($f){q('DELETE FROM mv_post_lqip WHERE file=?',[$f]);q('DELETE FROM mv_post_file_gc WHERE file=?',[$f]);});
   }catch(Throwable $e){
@@ -750,13 +750,74 @@ function p_feed_page($a,$uid) {
     $rows=q('SELECT '.p_select().',('.$sort.') sort_value FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND ('.$sort.'<? OR ('.$sort.'=? AND p.id<?)) ORDER BY '.$sort.' DESC,p.id DESC LIMIT 13',array_merge($params,[$t,$t,$id]))->fetchAll();
     $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['sort_value'].':'.$last['pk']:null;foreach($rows as &$row)unset($row['sort_value']);unset($row);return ['items'=>p_cards($rows,$uid),'cursor'=>$next,'now'=>time()];
 }
+
+// Optional private progressive MP4 variants; never transcode during an HTTP read.
+function p_reel_variants_enabled(){return defined('MV_REEL_VARIANTS')&&MV_REEL_VARIANTS===true;}
+function p_reel_variant_path($name,$quality,$create=false){
+ if(!preg_match('/^[a-f0-9]{32}\.mp4$/D',$name)||!in_array($quality,['low','medium'],true))throw new RuntimeException('Invalid variant');
+ $dir=p_dir().'/.reel-variants-v1';
+ if(is_link($dir))throw new RuntimeException('Variant storage symlink denied');
+ if(!is_dir($dir)){if(!$create)return null;if(!mkdir($dir,0700)&&!is_dir($dir))throw new RuntimeException('Variant storage unavailable');}
+ $file=$dir.'/'.substr($name,0,32).'-'.$quality.'.mp4';
+ if(is_link($file))throw new RuntimeException('Variant symlink denied');
+ return $file;
+}
+function p_reel_variant_available($name,$quality){
+ $path=p_reel_variant_path($name,$quality);return $path&&is_file($path)&&filesize($path)>0?$path:null;
+}
+function p_reel_sources($uid){
+ if(!p_reels_enabled())err('Reels are temporarily unavailable',503);
+ rl('reelsources:'.$uid,180,60);
+ $pk=$_GET['pk']??'';if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err('Reel unavailable',404);
+ $file=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter(),[$pk])->fetchColumn();
+ if(!$file)err('Reel unavailable',404);
+ $qualities=['original'];if(p_reel_variants_enabled())foreach(['low','medium'] as $quality)if(p_reel_variant_available($file,$quality))$qualities[]=$quality;
+ out(['qualities'=>$qualities]);
+}
+function p_reel_variant_gc($name){
+ if(!str_ends_with($name,'.mp4'))return;
+ foreach(['low','medium'] as $quality){$path=p_reel_variant_path($name,$quality);if($path&&file_exists($path)&&(!is_file($path)||!@unlink($path)))throw new RuntimeException('Variant unlink failed');}
+}
+// CLI caller must have explicitly approved DB and processing environment.
+function p_reel_make_variants($pk){
+ global $db;
+ if(PHP_SAPI!=='cli'||!p_reel_variants_enabled()||!p_reel_renderer())throw new RuntimeException('Variant generation unavailable');
+ if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new InvalidArgumentException('Invalid Reel key');
+ $row=q('SELECT p.id,m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis(0).p_reel_filter(),[$pk])->fetch();if(!$row)return [];
+ $source=p_path($row['file']);if(!is_file($source))return [];
+ $lock=fopen(p_dir().'/.reel-render.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if(is_resource($lock))fclose($lock);throw new RuntimeException('Renderer busy');}
+ $result=[];$temp=null;$deadline=microtime(true)+75;
+ try{
+  $duration=p_mp4_duration($source);if($duration<.25||$duration>120)return [];
+  $probe=p_reel_probe($source,'mov',$deadline);$v=$probe['video'];if(!$v||($v['width']??0)<2||($v['height']??0)<2||$v['width']>3840||$v['height']>3840)return [];
+  foreach(['low'=>[360,640,350,500,64],'medium'=>[540,960,700,900,96]] as $quality=>[$width,$height,$bitrate,$maxrate,$audio]){
+   $dest=p_reel_variant_path($row['file'],$quality,true);if(is_file($dest)&&filesize($dest)>0){$result[]=$quality;continue;}
+   $temp=dirname($dest).'/.tmp-'.bin2hex(random_bytes(16)).'.mp4';
+   $vf="scale=w='min($width,iw)':h='min($height,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24,format=yuv420p";
+   p_reel_process([MV_REEL_FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-y','-max_alloc','67108864','-filter_threads','1','-threads','2','-protocol_whitelist','file','-f','mov','-i',$source,'-map','0:v:0','-map','0:a:0?','-vf',$vf,'-c:v','libx264','-preset','veryfast','-threads','2','-b:v',$bitrate.'k','-maxrate',$maxrate.'k','-bufsize',($maxrate*2).'k','-c:a','aac','-b:a',$audio.'k','-ac','2','-movflags','+faststart','-map_metadata','-1','-map_chapters','-1','-fs','24000000',$temp],$deadline);
+   $size=filesize($temp);$len=p_mp4_duration($temp);if(!$size||$size>=filesize($source)*.9||abs($len-$duration)>.35){unlink($temp);$temp=null;continue;}
+   chmod($temp,0600);$db->beginTransaction();
+   $still=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.id=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis(0).p_reel_filter().' FOR UPDATE',[$row['id']])->fetchColumn();
+   if($still===$row['file']&&is_file($source)){if(!rename($temp,$dest))throw new RuntimeException('Variant publish failed');$temp=null;$result[]=$quality;}
+   $db->commit();if($temp!==null){unlink($temp);$temp=null;}
+  }return $result;
+ }finally{if($db->inTransaction())$db->rollBack();if($temp!==null&&is_file($temp))@unlink($temp);flock($lock,LOCK_UN);fclose($lock);}
+}
+
 function p_media($uid) {
-    $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';
+    $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';
+    if(!is_string($quality)||!in_array($quality,['original','low','medium'],true))err("This post isn't available",404);
     if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||$pos===false||$pos===null||$pos<0||$pos>9||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
     // Visibility and file selection share a single SQL snapshot.
     $m=q('SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.p_vis($uid),[$pk,$pos])->fetch();
     if(!$m)err("This post isn't available",404);
     $name=$m[['feed'=>'file','thumb'=>'thumb','full'=>'fullfile'][$v]];$path=p_path($name);
+    if($quality!=='original'){
+      if($v!=='feed'||$pos!==0||(int)$m['kind']!==1||!p_reel_variants_enabled()||!p_reels_enabled())err("This post isn't available",404);
+      // Reauthorize the same file and current public Reel eligibility; never accept a file name from the request.
+      $authorized=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter(),[$pk])->fetchColumn();
+      if($authorized!==$name||!($path=p_reel_variant_available($name,$quality)))err("This post isn't available",404);
+    }
     $f=@fopen($path,'rb');if(!$f)err("This post isn't available",404);
     $stat=fstat($f);$len=$stat['size']??0;if($len<1||($stat['mode']&0170000)!==0100000){fclose($f);err("This post isn't available",404);}
     $start=0;$end=$len-1;$range=$_SERVER['HTTP_RANGE']??'';
@@ -922,7 +983,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -930,7 +991,7 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if(in_array($a,['p_reel_watch_start','p_reel_watch','p_reel_reset','p_reel_insights'],true))p_reel_watch_actions($a,$in,$uid);
  if($a==='p_reel_render')p_reel_render($uid);
@@ -945,6 +1006,7 @@ function posts_action($a,$in,$post) {
    });out($result);
  }
  if($a==='p_media')p_media($uid);
+ if($a==='p_reel_sources')p_reel_sources($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
  if($a==='p_voice_media')p_voice_media($uid);
  if($a==='p_review_list')p_review_actions($a,$in,$uid);

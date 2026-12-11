@@ -147,6 +147,7 @@ jobs:
           define('POST_MANUAL_MIGRATION',true);
           define('MV_REEL_FFMPEG','/usr/bin/ffmpeg');
           define('MV_REEL_FFPROBE','/usr/bin/ffprobe');
+          define('MV_REEL_VARIANTS',true);
           define('MV_REEL_CAPTION_FONT','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
           define('MV_REEL_TRANSCRIBE',dirname(__DIR__).'/reel-asr-fixture');
           PHP
