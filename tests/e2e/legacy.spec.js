@@ -158,7 +158,7 @@ test('browser navigation: legacy chat and profile routes coexist with Posts and 
  const gtext='Browser group message '+key();await page.locator('#gtx').fill(gtext);await page.locator('#gsd').click();
  await expect.poll(async()=> (await json(ctx,'g_open',{params:{gk:group.gk}})).msgs.some(m=>m.body===gtext)).toBe(true);
  await page.goto('/#/me');await expect(page.getByRole('link',{name:'Edit profile'})).toBeVisible();
- await page.goto('/#/search');await expect(page.locator('#sr')).toBeVisible();
+ await page.goto('/#/search');await expect(page.locator('#si')).toBeVisible();
  await page.locator('#si').fill('e2e_follower');await expect(page.locator('#sr a[href="#/u/e2e_follower"]')).toBeVisible();
  await page.goto('/#/home');await expect(page.locator('.mp-top-alerts')).toBeVisible();
  await page.locator('.mp-top-alerts').click();await expect(page).toHaveURL(/#\/alerts$/);await expect(page.locator('#nav a[href="#/alerts"]')).toHaveCount(0);

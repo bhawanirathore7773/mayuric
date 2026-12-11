@@ -60,5 +60,5 @@ const pk='AaBbCcDd123',rows=[{type:'plike',data:pk,r:null,mpOthers:83},{type:'pl
 assert.equal(groupNotifs(rows).length,2);assert.equal(groupNotifs(rows)[0].mpOthers,83);
 assert(notif({type:'pcomment',data:pk,comment_id:'42',name:'<img>'}).includes('#/p/'+pk+'/42'));
 assert(!notif({type:'pcomment',data:pk,comment_id:'42" onclick="bad',name:'A'}).includes('onclick'));
-const withThumb=notif({type:'plike',data:pk,post_thumb_pos:0,name:'Alice'});assert(withThumb.includes('mp-notif-thumb')&&withThumb.includes('pos=0')&&withThumb.includes('class="av"'));assert(!notif({type:'plike',data:pk,post_thumb_pos:null,name:'Alice'}).includes('a=p_media'));console.log('PASS aggregation, protected thumbnail markup and comment deep links reject injection');
+const withThumb=notif({type:'plike',data:pk,post_thumb_pos:0,name:'Alice'});assert(withThumb.includes('mp-notif-thumb')&&withThumb.includes('pos=0')&&withThumb.includes('class="av"'));assert(!notif({type:'plike',data:pk,post_thumb_pos:null,name:'Alice'}).includes('a=p_media'));const commentIcon=notif({type:'pcomment',data:pk,post_thumb_pos:0,name:'Alice'});assert(commentIcon.includes('mp-notif-placeholder')&&!commentIcon.includes('a=p_media'));console.log('PASS aggregation, protected thumbnail markup and comment deep links reject injection');
 `,noticeContext);
