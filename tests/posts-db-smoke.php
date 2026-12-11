@@ -366,4 +366,13 @@ try{p_deleted_account_cleanup(5);throw new LogicException('Active account cleanu
 q('DELETE FROM users WHERE id=5');p_deleted_account_cleanup(5);p_deleted_account_cleanup(5);
 check(!q('SELECT 1 FROM mv_posts WHERE user_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_reports WHERE target_type=2 AND target_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_review WHERE target_type=2 AND target_id=5')->fetchColumn(),'deleted account cascade removes own posts and account reports idempotently');
 $counts=action(2,'p_insights',null,['pk'=>$survivor]);check((int)$counts['like_c']===0&&(int)$counts['cmt_c']===0&&action(2,'p_get',null,['pk'=>$survivor])['caption']==='Surviving account fixture','deleted account cascade preserves other owner and reconciles counters');
+// Deterministic keyset boundary: two posts share one publication second.
+$stamp=time()-2;$k1=p_pk();$k2=p_pk();
+foreach([$k1,$k2] as $k)q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,2,?,?,?,?)',[$k,bin2hex(random_bytes(16)),'Home boundary fixture',$stamp,$stamp]);
+check(action(2,'p_feed_new',null,['since'=>$stamp,'boundary'=>$k1])['new'],'same-second newer key triggers feed refresh');
+$restored=action(2,'p_home_restore',null,['mode'=>'p_feed','keys'=>$k1.','.$k2])['items'];
+check(array_column($restored,'pk')===[$k1,$k2],'home restore preserves arbitrary loaded order');
+q('UPDATE mv_posts SET archived=1 WHERE pk=?',[$k1]);
+check(array_column(action(2,'p_home_restore',null,['mode'=>'p_feed','keys'=>$k1.','.$k2])['items'],'pk')===[$k2],'home restore revalidates archive state');
+q('DELETE FROM mv_posts WHERE pk IN (?,?)',[$k1,$k2]);
 echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";

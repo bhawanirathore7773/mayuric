@@ -1023,7 +1023,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -1123,6 +1123,15 @@ function posts_action($a,$in,$post) {
    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));throw $e;}
  }
  if($a==='p_home_restore')p_home_restore($uid);
+ if($a==='p_home_suggestions'){
+  rl('homesuggest:'.$uid,30,60);
+  $rows=q('SELECT a.username,a.name,MAX(p.publish_at) recent FROM (SELECT id FROM mv_posts WHERE publish_at BETWEEN UNIX_TIMESTAMP()-604800 AND UNIX_TIMESTAMP() AND archived=0 AND deleted_at IS NULL ORDER BY publish_at DESC,id DESC LIMIT 300) recent JOIN mv_posts p ON p.id=recent.id JOIN users a ON a.id=p.user_id WHERE a.act=1 AND '.p_discover_where($uid).' GROUP BY a.id,a.username,a.name ORDER BY recent DESC,a.username LIMIT 6')->fetchAll();out(['people'=>$rows]);
+ }
+ if($a==='p_tag_suggest'){
+  rl('tagsuggest:'.$uid,60,60);$term=p_text($_GET['q']??'',20);if(!preg_match('/^[a-z0-9_.]{1,20}$/D',$term))out(['people'=>[]]);
+  $prefix=str_replace(['!','%','_'],['!!','!%','!_'],$term).'%';$u=(int)$uid;
+  out(['people'=>q("SELECT t.username,t.name FROM users t LEFT JOIN mv_post_tag_policy tp ON tp.user_id=t.id WHERE t.username LIKE ? ESCAPE '!' AND t.act=1 AND (t.id=$u OR (t.priv=0 AND COALESCE(tp.mode,0)<>2)) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=$u)) ORDER BY t.username LIMIT 8",[$prefix])->fetchAll()]);
+ }
  if($a==='p_tag_policy_get'){out(['mode'=>(int)q('SELECT mode FROM mv_post_tag_policy WHERE user_id=?',[$uid])->fetchColumn()]);}
  if($a==='p_tag_policy_set'){rl('tagpolicy:'.$uid,20,60);$mode=p_enum($in['mode']??-1,2);$db->beginTransaction();mv_lock_accounts($uid);q('INSERT INTO mv_post_tag_policy VALUES(?,?) ON DUPLICATE KEY UPDATE mode=VALUES(mode)',[$uid,$mode]);$db->commit();out(['mode'=>$mode]);}
  if($a==='p_tag_inbox'){rl('taginbox:'.$uid,60,60);out(['items'=>q('SELECT p.pk,m.pos,a.username FROM mv_post_media_tag_details td JOIN mv_post_media m ON m.id=td.media_id JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE td.user_id=? AND td.status=0 AND p.sensitive=0 AND '.p_vis($uid).' ORDER BY td.media_id DESC LIMIT 50',[$uid])->fetchAll()]);}
