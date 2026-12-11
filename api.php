@@ -171,7 +171,8 @@ if($auth){
  $_SESSION=[];if(isset($_COOKIE['gs_rt']))mv_auth_cookie('gs_rt','',1);
 }
 // Optional consistency assertion for updated browser clients; auth still comes from the session.
-if(isset($_SERVER['HTTP_X_MAYURIC_ACCOUNT'])&&$uid&&$_SERVER['HTTP_X_MAYURIC_ACCOUNT']!==(string)$uid)err('Account changed. Refresh and try again.',409);
+// Posts clients also call legacy chat/share actions; reject stale assertions before dispatch.
+foreach(['HTTP_X_MAYURIC_ACCOUNT','HTTP_X_POSTS_ACCOUNT'] as $accountHeader)if(isset($_SERVER[$accountHeader])&&$uid&&$_SERVER[$accountHeader]!==(string)$uid)err('Account changed. Refresh and try again.',409);
 function start($id,$verifiedPass=null){
  global $db,$uid;mv_auth_tokens_init();$db->beginTransaction();
  try{

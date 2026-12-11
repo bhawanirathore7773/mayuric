@@ -418,3 +418,8 @@ test('compact keyboard-height and interrupted sheet drag preserve the comment co
  await sheet.locator('.mp-head').evaluate(el=>{const handle=el.querySelector('.mp-sheet-handle');handle.setPointerCapture=()=>{};for(const [type,y] of [['pointerdown',40],['pointermove',220],['pointercancel',220]])handle.dispatchEvent(new PointerEvent(type,{pointerId:42,clientY:y,button:0,isPrimary:true,bubbles:true}))});await expect(sheet).toBeVisible();await expect(input).toHaveValue('Keep this draft');await expect(sheet).not.toHaveClass(/mp-sheet-dragging/);await expect.poll(()=>sheet.evaluate(el=>el.style.getPropertyValue('--mp-drag'))).toBe('0px');await sheet.getByRole('button',{name:'Dismiss sheet'}).focus();await page.keyboard.press('Enter');await expect(sheet).toHaveCount(0);
  }finally{if(viewport)await page.setViewportSize(viewport)}
 });
+
+test('legacy share writes reject stale Posts account assertion and logout event clears sibling tab',async({page})=>{
+ await uiLogin(page,false);const ctx=page.context(),me=(await (await req(ctx,'me')).json()).me;const other=await ctx.newPage();try{await other.goto('/#/home');await expect(other.locator('.mp-home')).toBeVisible();await req(ctx,'send',{data:{to:me.id,body:'stale-account fixture'},headers:{'X-Posts-Account':String(Number(me.id)+1)},status:409});await req(ctx,'g_send',{data:{gk:'0000000000000000',body:'stale-account fixture'},headers:{'X-Posts-Account':String(Number(me.id)+1)},status:409});await req(ctx,'logout',{data:{}});await page.evaluate(()=>localStorage.setItem('mv-auth-change-v1',JSON.stringify({kind:'logout',nonce:'a'.repeat(32)})));await expect(other.locator('[name=password]')).toBeVisible();await expect(other.locator('.mp-home')).toHaveCount(0);
+ }finally{await other.close()}
+});

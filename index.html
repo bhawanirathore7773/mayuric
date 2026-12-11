@@ -276,7 +276,7 @@ body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] n
 #nav > :not(.brand):not(a[href="#/home"]):not(a[href="#/chats"]):not(a[href="#/search"]):not(a[href="#/me"]):not(a[data-mp-reels][href="#/reels"]){display:none!important}
 #nav a[href="#/alerts"],#nav .mp-nav,#nav [data-mp-create]{display:none!important}
 .hh .mp-header-actions{display:flex;align-items:center;margin-left:auto;flex:none}.hh .mp-top-alerts{position:relative;display:grid;place-items:center;width:44px;height:44px;flex:none;color:var(--tx);text-decoration:none}.hh .mp-top-alerts svg{width:24px;height:24px}.hh .mp-alert-badge{position:absolute;top:0;right:0;border-radius:20px;min-width:18px;height:18px;display:grid;place-items:center;background:#d83154;color:#fff;padding:0 3px;font-size:10px;font-weight:700}
-</style><link rel="stylesheet" href="posts.css?v=52"><script src="posts.js?v=82" defer></script></head><body><div id="app"></div><div id="toast"></div>
+</style><link rel="stylesheet" href="posts.css?v=52"><script src="posts.js?v=83" defer></script></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ic=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
@@ -333,6 +333,10 @@ const av=(u,c='')=>u.avatar?`<img class="av ${c}${u.live?' live':''}" src="uploa
 const sk=n=>Array(n).fill('<div class="row sk"><div class="av"></div><div class="mid"><b></b><small></small></div></div>').join('');
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),2800)}
 let authGeneration=0,logoutBusy=false;
+const authEventKey='mv-auth-change-v1';
+function broadcastAuthChange(kind){try{localStorage.setItem(authEventKey,JSON.stringify({kind,nonce:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')}))}catch{}}
+function validAuthChange(value){try{const event=JSON.parse(value);return event&&['login','logout'].includes(event.kind)&&typeof event.nonce==='string'&&/^[a-f0-9]{32}$/.test(event.nonce)?event.kind:null}catch{return null}}
+window.addEventListener('storage',e=>{if(e.key!==authEventKey||!e.newValue)return;const kind=validAuthChange(e.newValue);if(!kind)return;authGeneration++;window.MVPosts?.logout({preservePending:kind==='login'});voiceCancel();me=peer=null;inbox=[];msgs=[];clearTimeout(pt);const app=$('#app');if(app)app.replaceChildren();location.reload()});
 async function api(a,d,f){
  const account=me?.id,stamp=authGeneration,action=a.split('&')[0];
  const o={headers:{'X-Req':1},credentials:'same-origin',cache:'no-store'};
@@ -357,7 +361,7 @@ function authView(mode='login'){
  <button class="btn line ab" id="sw">${s?'I already have an account':'Create new account'}</button></div>`;
  $('#sw').onclick=()=>authView(s?'login':'signup');
  $('#af').onsubmit=async e=>{e.preventDefault();const b=$('#ab');b.disabled=1;
-  try{const r=await api(mode,Object.fromEntries(new FormData(e.target)));await boot();if(r.new)toast('Welcome! Your new account is ready 🎉')}catch(x){toast(x.message);b.disabled=0}}}
+  try{const r=await api(mode,Object.fromEntries(new FormData(e.target)));broadcastAuthChange('login');await boot();if(r.new)toast('Welcome! Your new account is ready 🎉')}catch(x){toast(x.message);b.disabled=0}}}
 function shell(){
  $('#app').innerHTML='<div class="shell"><nav id="nav"></nav><section class="list" id="list"></section><section class="pane" id="pane"></section></div>';
  if(!location.hash)history.replaceState(null,'','#/home');
@@ -442,7 +446,7 @@ async function logout(){
  if(logoutBusy)return;logoutBusy=true;const button=$('#lo');if(button)button.disabled=true;
  let reg=null,sb=null;try{if('serviceWorker'in navigator){reg=await navigator.serviceWorker.getRegistration();sb=await reg?.pushManager.getSubscription()}}catch{}
  try{await api('logout',sb?{endpoint:sb.endpoint}:{})}catch(e){logoutBusy=false;if(button)button.disabled=false;toast('Log out failed. '+e.message);return}
- authGeneration++;window.MVPosts?.logout();voiceCancel();typingIds.clear();me=peer=null;inbox=[];msgs=[];clearTimeout(pt);
+ broadcastAuthChange('logout');authGeneration++;window.MVPosts?.logout();voiceCancel();typingIds.clear();me=peer=null;inbox=[];msgs=[];clearTimeout(pt);
  try{reg?.active?.postMessage({type:'clear-private-notifications'});(await reg?.getNotifications())?.forEach(n=>n.close());await sb?.unsubscribe()}catch{}
  history.replaceState(null,'',location.pathname);location.reload()
 }

@@ -90,6 +90,13 @@ function p_request_guard($method,$header,$site) {
 function p_account_guard($expected,$uid) {
     if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
 }
+// Reject ambiguous JSON IDs before selecting rows.
+function p_comment_id($raw,$allowZero=false){
+ if(!is_int($raw)&&!is_string($raw))err('Invalid comment');
+ $value=(string)$raw;if(!preg_match($allowZero?'/^(?:0|[1-9][0-9]{0,18})$/D':'/^[1-9][0-9]{0,18}$/D',$value))err('Invalid comment');
+ $id=filter_var($value,FILTER_VALIDATE_INT);if($id===false||$id<0||(!$allowZero&&$id===0))err('Invalid comment');return $id;
+}
+function p_media_account($uid){if(array_key_exists('account',$_GET)&&(!is_string($_GET['account'])||$_GET['account']!==(string)$uid))err("This post isn't available",404);}
 function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v17') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
@@ -880,7 +887,7 @@ function p_reel_make_variants($pk){
 }
 
 function p_media($uid) {
-    $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';if(isset($_GET['account'])&&(!is_string($_GET['account'])||$_GET['account']!==(string)$uid))err("This post isn't available",404);
+    $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';p_media_account($uid);
     if(!is_string($quality)||!in_array($quality,['original','low','medium'],true))err("This post isn't available",404);
     if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||$pos===false||$pos===null||$pos<0||$pos>9||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
     // Visibility and file selection share a single SQL snapshot.
@@ -1004,6 +1011,7 @@ function p_voice_allowed($owner) {
  return (bool)q('SELECT 1 FROM mv_post_voice_policy v LEFT JOIN mv_post_prefs pref ON pref.user_id=v.user_id WHERE v.user_id=? AND v.enabled=1 AND COALESCE(TRIM(pref.hidden_words),\'\')=\'\'',[$owner])->fetchColumn();
 }
 function p_voice_media($uid){
+ p_media_account($uid);
  $pk=$_GET['pk']??'';$cid=filter_var($_GET['comment']??null,FILTER_VALIDATE_INT);
  if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!$cid||$cid<1)err('Comment unavailable',404);
  $u=(int)$uid;
@@ -1015,7 +1023,7 @@ function p_voice_media($uid){
 }
 function p_voice_add($uid){
  global $db;
- rl('postvoice:'.$uid,10,3600);$pk=$_POST['pk']??'';$key=p_key($_POST['client_key']??'');$parent=filter_var($_POST['parent']??0,FILTER_VALIDATE_INT);if($parent===false||$parent<0)err('Invalid reply');
+ rl('postvoice:'.$uid,10,3600);$pk=$_POST['pk']??'';$key=p_key($_POST['client_key']??'');$parent=p_comment_id($_POST['parent']??0,true);
  $f=$_FILES['voice']??null;$mime=p_upload_file($f,min(p_limit(),1000000));$types=['audio/webm'=>'audio/webm','video/webm'=>'audio/webm','audio/mp4'=>'audio/mp4','audio/x-m4a'=>'audio/mp4','video/mp4'=>'audio/mp4','audio/ogg'=>'audio/ogg','application/ogg'=>'audio/ogg'];
  if(!isset($types[$mime]))err('Unsupported recording format');$data=file_get_contents($f['tmp_name']);if($data===false)throw new RuntimeException('Recording read failed');$hash=hash('sha256',$data);
  $db->beginTransaction();mv_lock_accounts($uid);$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];
@@ -1256,14 +1264,14 @@ function posts_action($a,$in,$post) {
    if(q('INSERT IGNORE INTO mv_post_votes VALUES(?,?,?)',[$id,$uid,$pos])->rowCount())q('UPDATE mv_post_options SET votes=votes+1 WHERE post_id=? AND pos=?',[$id,$pos]);$result=['vote'=>(int)q('SELECT pos FROM mv_post_votes WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn()];break;
  case 'p_cmt_add':
    if($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to))))err('Comments are restricted',403);
-   $body=p_text($in['body']??'',1000);if($body==='')err('Write a comment');p_gif($body);$key=p_key($in['client_key']??'');$parent=filter_var($in['parent']??0,FILTER_VALIDATE_INT);if($parent===false||$parent<0)err('Invalid reply');
+   $body=p_text($in['body']??'',1000);if($body==='')err('Write a comment');p_gif($body);$key=p_key($in['client_key']??'');$parent=p_comment_id($in['parent']??0,true);
    p_reply_parent($parent,$id,$uid);
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
    $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
    if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk,$cid);}$targets=p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid);}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
-   $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body,parent_id,edited_at,(created>=UNIX_TIMESTAMP()-900) editable_now FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
+   $cid=p_comment_id($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body,parent_id,edited_at,(created>=UNIX_TIMESTAMP()-900) editable_now FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if($a==='p_cmt_del'&&$c&&$c['deleted_at']&&($uid==$c['user_id']||$uid==$to)&&!is_blocked($uid,$c['user_id']))break;
     if(!$c||$c['deleted_at']||($a!=='p_cmt_del'&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid,true,$a==='p_cmt_edit'),[$cid,$id])->fetchColumn())||($c['hidden']&&$uid!=$c['user_id']&&$uid!=$to)||is_blocked($uid,$c['user_id']))err('Comment unavailable',404);
    if($a==='p_cmt_edit'){if(q('SELECT 1 FROM mv_post_voice WHERE comment_id=?',[$cid])->fetchColumn())err('Voice comments cannot be edited',403);if((int)$uid!==(int)$c['user_id'])err('Not allowed',403);$b=p_text($in['body']??'',1000);if($b==='')err('Write a comment');p_gif($b);if(array_key_exists('expected_body',$in)||array_key_exists('expected_edited_at',$in)){if(!is_string($in['expected_body']??null)||!is_int($in['expected_edited_at']??null)||$in['expected_edited_at']<0)err('Invalid edit precondition');if($c['body']===$b)break;if(!(int)$c['editable_now'])err('Edit window ended',403);if($c['body']!==$in['expected_body']||(int)$c['edited_at']!==$in['expected_edited_at'])err('Comment changed. Refresh before editing.',409);}elseif(!(int)$c['editable_now'])err('Edit window ended',403);$hidden=0;$words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($b,trim($word))!==false)$hidden=1;q('UPDATE mv_post_comments SET body=?,hidden=?,pinned=IF(?=1,0,pinned),edited_at=UNIX_TIMESTAMP() WHERE id=?',[$b,$hidden,$hidden,$cid]);p_recount_comments($id);$targets=p_comment_mentions($id,$pk,$cid,$b,$hidden,$uid);}
@@ -1271,7 +1279,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_cmt_like'){if($c['hidden'])err('Comment unavailable',404);$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);if(!empty($in['on'])&&($c['parent_id']||$c['hidden']))err('Only visible top-level comments can be pinned',409);if(!empty($in['on']))q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':
-   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=filter_var($in['comment']??0,FILTER_VALIDATE_INT);if($cid===false||$cid<0)err('Invalid comment');if($cid){$author=q('SELECT c.user_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$id])->fetchColumn();if(!$author)err('Comment unavailable',404);if((int)$author===$uid)err('Cannot report your own comment');}
+   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=p_comment_id($in['comment']??0,true);if($cid){$author=q('SELECT c.user_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$id])->fetchColumn();if(!$author)err('Comment unavailable',404);if((int)$author===$uid)err('Cannot report your own comment');}
    if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid)q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
  default:err('Unknown posts action',404);
  }
