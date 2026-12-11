@@ -216,3 +216,13 @@ CREATE TABLE IF NOT EXISTS mv_post_stage_receipts (
  digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  FOREIGN KEY(token) REFERENCES mv_post_stage(token) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_media_tag_details (
+ media_id BIGINT UNSIGNED NOT NULL,user_id BIGINT UNSIGNED NOT NULL,
+ x SMALLINT UNSIGNED NOT NULL,y SMALLINT UNSIGNED NOT NULL,status TINYINT UNSIGNED NOT NULL,
+ PRIMARY KEY(media_id,user_id),KEY pending(user_id,status,media_id),
+ FOREIGN KEY(media_id,user_id) REFERENCES mv_post_media_tags(media_id,user_id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS mv_post_tag_policy (
+ user_id BIGINT UNSIGNED PRIMARY KEY,mode TINYINT UNSIGNED NOT NULL
+) ENGINE=InnoDB;

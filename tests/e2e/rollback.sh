@@ -59,7 +59,7 @@ echo 'PASS candidate feature disable blocks existing private media and writes wh
 # while prior version is running.
 for file in "${files[@]}"; do cp "$work/prior/$file" "$web/$file"; done
 disabled_checks
-echo 'PASS prior hardened bundle runs disabled on candidate V16 schema'
+echo 'PASS prior hardened bundle runs disabled on candidate V17 schema'
 for file in "${files[@]}"; do cp "$work/candidate/$file" "$web/$file"; done
 disabled_checks
 php tests/e2e/fixture.php enable

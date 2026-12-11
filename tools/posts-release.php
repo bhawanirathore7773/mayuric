@@ -48,9 +48,9 @@ try{
   posts_init(true);
  }
  if($mode!=='--preflight'){
-  if(!p_migration_ready())fail('Posts V16 migration marker missing');
+  if(!p_migration_ready())fail('Posts V17 migration marker missing');
   $issues=p_migration_issues();if($issues){foreach($issues as $issue)fwrite(STDERR,$issue.PHP_EOL);exit(1);}
-  for($i=1;$i<=16;$i++)if(q('SELECT v FROM settings WHERE k=?',['mv_posts_v'.$i])->fetchColumn()!=='1')fail('Missing historical migration marker: V'.$i);
+  for($i=1;$i<=17;$i++)if(q('SELECT v FROM settings WHERE k=?',['mv_posts_v'.$i])->fetchColumn()!=='1')fail('Missing historical migration marker: V'.$i);
  }
  $flag=q("SELECT v FROM settings WHERE k='mv_posts_enabled'")->fetchColumn();
  echo json_encode(['mode'=>$mode,'php'=>PHP_VERSION,'database_version'=>q('SELECT VERSION()')->fetchColumn(),'migration_ready'=>p_migration_ready(),'posts_enabled'=>$flag==='1','manual_migration'=>defined('POST_MANUAL_MIGRATION')&&POST_MANUAL_MIGRATION===true,'cli_upload_limit'=>p_limit(),'cli_memory_limit'=>ini_get('memory_limit'),'status'=>'passed'],JSON_THROW_ON_ERROR).PHP_EOL;
