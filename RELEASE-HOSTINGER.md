@@ -128,3 +128,5 @@ Legacy v12 highlights: keep both `mv_story_hl` and `mv_story_archive` disabled u
 Highlight viewer update 6.7c.3a: staging must verify per-slide reauthorization and uploaded music privacy, actual playback and buffering on iOS/Android, sound activation, reduced motion, pause on background and gesture cancellation. Catalog content must already be licensed and present. No new schema or feature flags; keep highlight flags disabled pending acceptance.
 
 Legacy v13 highlight customization: back up the cover BLOB table along with collections and memberships. Custom covers are bounded re-encoded JPEGs stored in DB, not uploaded directly to public_html. Verify GD, request limits, private media headers, storage quotas, cover reset/deletion and full order conflict behavior in staging before enabling highlights. No production migration or deployment.
+
+Story optimization 6.7c.4a: validate playback recovery on throttled mobile connections, offline/online and background transitions, and archive month/caption filters. No private persistent cache, no schema change. Continue to keep feature flags disabled until CI and staging acceptance.
