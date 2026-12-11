@@ -179,8 +179,14 @@ function p_moderator($uid){
 function p_review_enqueue($type,$id){
  q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) VALUES(?,?,?,0,UNIX_TIMESTAMP())',[$type,$id,bin2hex(random_bytes(16))]);
 }
+function p_review_cursor($raw,$state,$type){
+ if($raw==='')return null;
+ if(!is_string($raw)||!preg_match('/^([0-2]):([0-3]):([1-9][0-9]{0,9}):([0-9]{1,10}):([a-f0-9]{32})$/D',$raw,$m)||(int)$m[1]!==$state||(int)$m[2]!==$type)err('Invalid review cursor');
+ return [(int)$m[3],(int)$m[4],$m[5]];
+}
 function p_review_version($r,$public){
- $n=q('SELECT COUNT(*) FROM mv_post_reports WHERE target_type=? AND target_id=?',[$r['target_type'],$r['target_id']])->fetchColumn();
+ // Reason distribution can change without changing total report count.
+ $n=q('SELECT reason,COUNT(*) count FROM mv_post_reports WHERE target_type=? AND target_id=? GROUP BY reason ORDER BY reason',[$r['target_type'],$r['target_id']])->fetchAll();
  $last=q('SELECT COALESCE(MAX(id),0) FROM mv_post_review_log WHERE case_key=?',[$r['case_key']])->fetchColumn();
  return hash('sha256',json_encode([$r['case_key'],$r['state'],$n,$last,$public?:null],JSON_THROW_ON_ERROR));
 }
@@ -198,8 +204,11 @@ function p_review_actions($a,$in,$uid){
  global $db;
  if(!p_moderator($uid))err('Not available',404);
  if($a==='p_review_list'){
-   rl('postreviewread:'.$uid,30,60);$state=p_enum($_GET['state']??0,2);
-   $rows=q('SELECT r.case_key,r.target_type,r.target_id,r.state,r.updated,COUNT(*) reports,MAX(rp.created) latest FROM mv_post_review r JOIN mv_post_reports rp ON rp.target_type=r.target_type AND rp.target_id=r.target_id WHERE r.state=? GROUP BY r.case_key,r.target_type,r.target_id,r.state,r.updated ORDER BY reports DESC,latest DESC LIMIT 50',[$state])->fetchAll();
+   rl('postreviewread:'.$uid,30,60);$state=p_enum($_GET['state']??0,2);$type=p_enum($_GET['type']??3,3);$cursor=p_review_cursor($_GET['cursor']??'',$state,$type);
+   $where='r.state=?';$args=[$state];if($type!==3){$where.=' AND r.target_type=?';$args[]=$type;}
+   $having='';if($cursor){[$count,$latest,$key]=$cursor;$having=' HAVING (COUNT(*)<? OR (COUNT(*)=? AND MAX(rp.created)<?) OR (COUNT(*)=? AND MAX(rp.created)=? AND r.case_key<?))';array_push($args,$count,$count,$latest,$count,$latest,$key);}
+   $rows=q('SELECT r.case_key,r.target_type,r.target_id,r.state,r.updated,COUNT(*) reports,MAX(rp.created) latest FROM mv_post_review r JOIN mv_post_reports rp ON rp.target_type=r.target_type AND rp.target_id=r.target_id WHERE '.$where.' GROUP BY r.case_key,r.target_type,r.target_id,r.state,r.updated'.$having.' ORDER BY reports DESC,latest DESC,r.case_key DESC LIMIT 51',$args)->fetchAll();
+   $more=count($rows)>50;if($more)array_pop($rows);$last=end($rows);$next=$more?$state.':'.$type.':'.$last['reports'].':'.$last['latest'].':'.$last['case_key']:null;
    foreach($rows as &$r){
      $r['reasons']=q('SELECT reason,COUNT(*) count FROM mv_post_reports WHERE target_type=? AND target_id=? GROUP BY reason',[$r['target_type'],$r['target_id']])->fetchAll();
      $public=p_review_public($r,$uid);$r['pk']=$public['pk']??null;$r['preview']=$public['preview']??null;
@@ -207,7 +216,7 @@ function p_review_actions($a,$in,$uid){
      $r['version']=p_review_version($r,$public);
      $r['history']=q('SELECT state,created FROM mv_post_review_log WHERE case_key=? ORDER BY id DESC LIMIT 5',[$r['case_key']])->fetchAll();
      unset($r['target_id']);
-   }unset($r);out(['items'=>$rows]);
+   }unset($r);out(['items'=>$rows,'cursor'=>$next]);
  }
  if($a==='p_review_decide'){
    rl('postreviewwrite:'.$uid,30,60);

@@ -288,6 +288,21 @@ q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-901 WHERE id=?',[$cid]);
 action(2,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam'],[],400);
 action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'harassment']);action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam']);
 action(2,'p_review_list',null,[],404);
+denies(fn()=>p_review_cursor('0:3:1:1:'.str_repeat('a',32),1,3),400,'review cursor cannot cross queue filters');
+$reviewPageKeys=[];$reviewPageIds=[];
+for($i=0;$i<52;$i++){
+ $pk='R'.sprintf('%010d',$i);q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$pk,1,bin2hex(random_bytes(16)),'Pagination fixture']);
+ $pid=(int)$db->lastInsertId();$reviewPageIds[]=$pid;$caseKey=bin2hex(random_bytes(16));$reviewPageKeys[]=$caseKey;
+ q('INSERT INTO mv_post_review(target_type,target_id,case_key,state,updated) VALUES(0,?,?,0,1700000000)',[$pid,$caseKey]);
+ q("INSERT INTO mv_post_reports VALUES(2,0,?,'spam',1700000000)",[$pid]);
+}
+$rp1=action(3,'p_review_list',null,['type'=>0]);check(count($rp1['items'])===50&&is_string($rp1['cursor']),'review pagination first page bounded');
+$rp2=action(3,'p_review_list',null,['type'=>0,'cursor'=>$rp1['cursor']]);$page1=array_column($rp1['items'],'case_key');$page2=array_column($rp2['items'],'case_key');
+check(!array_intersect($page1,$page2)&&!array_diff($reviewPageKeys,array_merge($page1,$page2)),'tied report priorities paginate without gaps or duplicates');
+action(3,'p_review_list',null,['type'=>1,'cursor'=>$rp1['cursor']],400);action(3,'p_review_list',null,['cursor'=>['bad']],400);
+$versionCase=$rp1['items'][0];$target=q('SELECT target_id FROM mv_post_review WHERE case_key=?',[$versionCase['case_key']])->fetchColumn();q("UPDATE mv_post_reports SET reason='other' WHERE target_type=0 AND target_id=?",[$target]);
+action(3,'p_review_decide',['case_key'=>$versionCase['case_key'],'state'=>1,'reason'=>'Stale reasons','version'=>$versionCase['version']],[],409);
+foreach($reviewPageIds as $pid){q('DELETE FROM mv_post_reports WHERE target_type=0 AND target_id=?',[$pid]);q('DELETE FROM mv_post_review WHERE target_type=0 AND target_id=?',[$pid]);q('DELETE FROM mv_posts WHERE id=?',[$pid]);}
 $queue=action(3,'p_review_list');$case=array_values(array_filter($queue['items'],fn($x)=>(int)$x['target_type']===1))[0];
 check((int)$case['reports']===1&&$case['preview']==='Edited without mention'&&$case['can_decide']&&!isset($case['target_id'])&&!isset($case['reporter']),'moderator public comment preview and deduplicated anonymous reporting');
 $decision=['case_key'=>$case['case_key'],'state'=>2,'reason'=>'Reviewed test fixture','version'=>$case['version']];
