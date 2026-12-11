@@ -1297,10 +1297,22 @@ function posts_action($a,$in,$post) {
 
 // CLI-only Posts cascade for an already deleted identity. The external legacy
 // account lifecycle must freeze creation/deletion and never recycle user IDs.
-function p_deleted_account_cleanup($target){
- global $db;
+function p_deleted_account_guard($target){
  if(PHP_SAPI!=='cli'||!is_int($target)||$target<1||!p_migration_ready())throw new RuntimeException('Invalid deleted-account cleanup context');
  if(q('SELECT 1 FROM users WHERE id=?',[$target])->fetchColumn())throw new RuntimeException('Account still exists; no changes made');
+}
+// Read-only estimate, never disclose content or file paths.
+function p_deleted_account_preview($target){
+ p_deleted_account_guard($target);$counts=[];
+ foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
+ $counts['owned_media']=(int)q('SELECT COUNT(*) FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id WHERE p.user_id=?',[$target])->fetchColumn();
+ $counts['account_reports']=(int)q('SELECT COUNT(*) FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target])->fetchColumn();
+ $counts['descendant_comments']=0;for($depth=1;$depth<=3;$depth++)$counts['descendant_comments']+=(int)q('SELECT COUNT(*) FROM mv_post_comments c0'.p_comment_ancestor_joins($depth)." WHERE c$depth.user_id=?",[$target])->fetchColumn();
+ return ['user_id'=>$target,'direct_rows'=>$counts,'estimate'=>true,'descendant_counts_may_overlap'=>true,'moderation_logs_retained'=>true,'legacy_data_not_in_scope'=>true];
+}
+function p_deleted_account_cleanup($target){
+ global $db;
+ p_deleted_account_guard($target);
  $files=[];$db->beginTransaction();
  try{
   if(q('SELECT 1 FROM users WHERE id=? FOR UPDATE',[$target])->fetchColumn())throw new RuntimeException('Account exists');
@@ -1308,8 +1320,19 @@ function p_deleted_account_cleanup($target){
   $files=array_merge($files,q('SELECT file,thumb,fullfile FROM mv_post_stage WHERE user_id=?',[$target])->fetchAll());
   // Record affected surviving post IDs before deleting interactions and comments.
   $affected=q('SELECT DISTINCT post_id FROM (SELECT post_id FROM mv_post_reacts WHERE user_id=? UNION SELECT post_id FROM mv_post_saves WHERE user_id=? UNION SELECT post_id FROM mv_post_views WHERE user_id=? UNION SELECT post_id FROM mv_post_shares WHERE user_id=? UNION SELECT post_id FROM mv_post_votes WHERE user_id=? UNION SELECT post_id FROM mv_post_comments WHERE user_id=?) x',array_fill(0,6,$target))->fetchAll(PDO::FETCH_COLUMN);
-  // Parent deletion also removes its reply subtree, consistent with normal comment deletion.
-  for($depth=3;$depth>=0;$depth--)q('DELETE c0 FROM mv_post_comments c0'.p_comment_ancestor_joins($depth)." WHERE c$depth.user_id=?",[$target]);
+  // Scope moderation and exact-event removal to owned posts and selected subtrees.
+  // Audit history remains retained; unrelated orphan cases are not touched.
+  foreach(['mv_post_reports','mv_post_review'] as $table){
+   q('DELETE r FROM '.$table.' r JOIN mv_posts p ON p.id=r.target_id AND r.target_type=0 WHERE p.user_id=?',[$target]);
+   q('DELETE r FROM '.$table.' r JOIN mv_post_comments c ON c.id=r.target_id AND r.target_type=1 JOIN mv_posts p ON p.id=c.post_id WHERE p.user_id=?',[$target]);
+  }
+  $liked=q('SELECT comment_id FROM mv_post_comment_likes WHERE user_id=?',[$target])->fetchAll(PDO::FETCH_COLUMN);
+  for($depth=3;$depth>=0;$depth--){
+   $joins=p_comment_ancestor_joins($depth);$where=" WHERE c$depth.user_id=?";
+   foreach(['mv_post_reports','mv_post_review'] as $table)q('DELETE r FROM '.$table.' r JOIN mv_post_comments c0 ON c0.id=r.target_id AND r.target_type=1'.$joins.$where,[$target]);
+   q("DELETE n FROM notifs n JOIN mv_post_comments c0 ON n.type IN('pcomment','preply','pcmention') JOIN mv_posts p ON p.id=c0.post_id AND n.data=CONCAT(p.pk,'/',c0.id)".$joins.$where,[$target]);
+   q('DELETE c0 FROM mv_post_comments c0'.$joins.$where,[$target]);
+  }
   q('DELETE FROM mv_post_comment_likes WHERE user_id=?',[$target]);
   foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_epochs','mv_post_media_tags','mv_post_tag_policy'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
   foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);
@@ -1318,15 +1341,13 @@ function p_deleted_account_cleanup($target){
   q('DELETE FROM notifs WHERE type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\') AND (user_id=? OR actor=?)',[$target,$target]);
   q('DELETE n FROM notifs n JOIN mv_posts p ON p.pk='.p_notif_post_key_sql().' WHERE p.user_id=? AND n.type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\')',[$target]);
   q('DELETE FROM mv_posts WHERE user_id=?',[$target]);
-  q('DELETE r FROM mv_post_reports r LEFT JOIN mv_posts p ON r.target_type=0 AND p.id=r.target_id LEFT JOIN mv_post_comments c ON r.target_type=1 AND c.id=r.target_id WHERE (r.target_type=0 AND p.id IS NULL) OR (r.target_type=1 AND c.id IS NULL)');
-  q('DELETE r FROM mv_post_review r LEFT JOIN mv_posts p ON r.target_type=0 AND p.id=r.target_id LEFT JOIN mv_post_comments c ON r.target_type=1 AND c.id=r.target_id WHERE (r.target_type=0 AND p.id IS NULL) OR (r.target_type=1 AND c.id IS NULL)');
   foreach($affected as $id){
     q('UPDATE mv_posts p SET like_c=(SELECT COUNT(*) FROM mv_post_reacts r WHERE r.post_id=p.id),save_c=(SELECT COUNT(*) FROM mv_post_saves s WHERE s.post_id=p.id),view_c=(SELECT COUNT(*) FROM mv_post_views v WHERE v.post_id=p.id),share_c=(SELECT COUNT(*) FROM mv_post_shares s WHERE s.post_id=p.id) WHERE p.id=?',[$id]);
     p_recount_comments($id);
     q('UPDATE mv_post_options o SET votes=(SELECT COUNT(*) FROM mv_post_votes v WHERE v.post_id=o.post_id AND v.pos=o.pos) WHERE o.post_id=?',[$id]);
   }
-  // Reconcile remaining comment-like counters (operator-only maintenance scan).
-  q('UPDATE mv_post_comments c SET like_c=(SELECT COUNT(*) FROM mv_post_comment_likes l WHERE l.comment_id=c.id)');
+  // Recount only comments liked by this identity, in bounded SQL batches.
+  foreach(array_chunk($liked,200) as $ids){$ph=implode(',',array_fill(0,count($ids),'?'));q('UPDATE mv_post_comments c SET like_c=(SELECT COUNT(*) FROM mv_post_comment_likes l WHERE l.comment_id=c.id) WHERE c.id IN ('.$ph.')',$ids);}
   p_queue_files($files);$db->commit();
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
  p_gc_files(100);

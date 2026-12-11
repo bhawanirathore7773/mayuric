@@ -411,7 +411,18 @@ action(3,'p_poll_vote',['pk'=>$poll,'pos'=>0],[],409);
 $survivor=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Surviving account fixture']))['pk'];
 action(5,'p_react',['pk'=>$survivor,'emoji'=>1]);action(5,'p_cmt_add',['pk'=>$survivor,'body'=>'Delete fixture','parent'=>0,'client_key'=>bin2hex(random_bytes(16))]);
 try{p_deleted_account_cleanup(5);throw new LogicException('Active account cleanup unexpectedly allowed');}catch(RuntimeException $e){check(str_contains($e->getMessage(),'Account still exists'),'active account cleanup refuses without mutation');}
-q('DELETE FROM users WHERE id=5');p_deleted_account_cleanup(5);p_deleted_account_cleanup(5);
+$survivorId=q('SELECT id FROM mv_posts WHERE pk=?',[$survivor])->fetchColumn();
+$deletedRoot=action(2,'p_cmt_list',null,['pk'=>$survivor])['items'][0]['id'];
+action(3,'p_cmt_add',array_replace($comment,['pk'=>$survivor,'parent'=>$deletedRoot,'body'=>'Surviving author descendant','client_key'=>bin2hex(random_bytes(16))]));
+$deletedChild=action(2,'p_cmt_list',null,['pk'=>$survivor,'parent'=>$deletedRoot])['items'][0]['id'];
+action(2,'p_report',['pk'=>$survivor,'comment'=>$deletedChild,'reason'=>'spam']);
+$orphanCase=bin2hex(random_bytes(16));q('INSERT INTO mv_post_review(target_type,target_id,case_key,state,updated) VALUES(0,999999999,?,0,UNIX_TIMESTAMP())',[$orphanCase]);
+q('INSERT INTO mv_post_reports VALUES(3,0,999999999,\'spam\',UNIX_TIMESTAMP())');
+q('DELETE FROM users WHERE id=5');$preview=p_deleted_account_preview(5);check($preview['direct_rows']['mv_posts']>=1&&$preview['direct_rows']['descendant_comments']>=1&&q('SELECT 1 FROM mv_post_comments WHERE id=?',[$deletedChild])->fetchColumn(),'deleted-user preview is read-only and includes descendants');
+p_deleted_account_cleanup(5);p_deleted_account_cleanup(5);
+check(!q('SELECT 1 FROM mv_post_comments WHERE id IN (?,?)',[$deletedRoot,$deletedChild])->fetchColumn(),'removed identity subtree hard deleted');
+check(!q('SELECT 1 FROM mv_post_review WHERE target_type=1 AND target_id=?',[$deletedChild])->fetchColumn()&&!q('SELECT 1 FROM notifs WHERE data=? AND type=\'preply\'',[$survivor.'/'.$deletedChild])->fetchColumn(),'only subtree moderation and exact events removed');
+check(q('SELECT 1 FROM mv_post_review WHERE case_key=?',[$orphanCase])->fetchColumn()&&q('SELECT 1 FROM mv_post_reports WHERE target_type=0 AND target_id=999999999')->fetchColumn(),'unrelated orphan moderation data preserved');q('DELETE FROM mv_post_review WHERE case_key=?',[$orphanCase]);q('DELETE FROM mv_post_reports WHERE target_type=0 AND target_id=999999999');
 check(!q('SELECT 1 FROM mv_posts WHERE user_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_reports WHERE target_type=2 AND target_id=5')->fetchColumn()&&!q('SELECT 1 FROM mv_post_review WHERE target_type=2 AND target_id=5')->fetchColumn(),'deleted account cascade removes own posts and account reports idempotently');
 $counts=action(2,'p_insights',null,['pk'=>$survivor]);check((int)$counts['like_c']===0&&(int)$counts['cmt_c']===0&&action(2,'p_get',null,['pk'=>$survivor])['caption']==='Surviving account fixture','deleted account cascade preserves other owner and reconciles counters');
 // Deterministic keyset boundary: two posts share one publication second.
