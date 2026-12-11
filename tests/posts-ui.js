@@ -42,7 +42,7 @@ const now=100000000,draft={key:'a'.repeat(32),pk:'AaBbCcDd123',state:'draft',byt
 const queueContext=vm.createContext({console,assert,CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts.detail}}});
 vm.runInContext(`
 let me={id:1},accountGeneration=1,cfg={enabled:true},n=0,notices=[],writes=[],failure=null;
-const storage=new Map(),localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},navigator={onLine:false},window={addEventListener(){},dispatchEvent(){}},Q=()=>null;
+const storage=new Map(),localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},navigator={onLine:false,locks:{request:async(name,fn)=>fn()}},window={addEventListener(){},dispatchEvent(){}},Q=()=>null,A=()=>[];
 const key=()=>String(++n).padStart(32,'0'),valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),toast=s=>notices.push(s);
 async function write(a,d){writes.push([a,d]);if(failure)throw failure;return {ok:1}}
 `+section('let queueBusy=false;','\nfunction card(')+`
@@ -62,7 +62,7 @@ async function write(a,d){writes.push([a,d]);if(failure)throw failure;return {ok
  console.log('PASS reconnect preserves rate-limited actions then drains stable queue entries');
  navigator.onLine=false;const edit={pk,comment:12,body:'Edited',expected_body:'Original',expected_edited_at:0};assert(!enqueue('p_cmt_edit',{pk,comment:12,body:'Blind overwrite'}));assert((await writeOrQueue('p_cmt_edit',edit)).queued);assert(enqueue('p_cmt_del',{pk,comment:13}));assert(enqueue('p_col_item',{pk,collection:'CcBbAaDd123',on:true}));assert(enqueue('p_col_item',{pk,collection:'CcBbAaDd123',on:false}));assert.equal(readQueue(1).length,3);assert.equal(readQueue(1)[2].data.on,false);navigator.onLine=true;await syncQueue();assert.equal(readQueue(1).length,0);console.log('PASS conditional comment edit, deletion and collection desired-state queue');
  navigator.onLine=false;assert(await enqueueLocked('p_cmt_pin',{pk,comment:12,on:true}));assert(await enqueueLocked('p_cmt_pin',{pk,comment:12,on:false}));assert(await enqueueLocked('p_cmt_like',{pk,comment:13,on:true}));assert.equal(readQueue(1).length,2);assert.equal(readQueue(1)[0].data.on,false);navigator.onLine=true;failure=Object.assign(Error('Comment unavailable'),{status:404});await syncQueue();assert.equal(readQueue(1).length,2);assert(readQueue(1).every(x=>x.failed));failure=null;const oldCount=writes.length;await syncQueue();assert.equal(writes.length,oldCount);await mutateQueue(1,()=>saveQueue(1,readQueue(1).map(x=>({...x,failed:false}))));await syncQueue();assert.equal(readQueue(1).length,0);console.log('PASS comment pin and like desired-state queue retains rejected actions for explicit retry');
- const locks=[];navigator.locks={request:async(name,fn)=>{locks.push(name);return fn()}};navigator.onLine=false;assert(await enqueueLocked('p_save',{pk,on:true}));navigator.onLine=true;await syncQueue();assert.deepEqual(locks,['mayuric-post-mutate:1','mayuric-post-replay:1','mayuric-post-mutate:1']);assert.equal(readQueue(1).length,0);console.log('PASS account-scoped cross-tab replay and mutation lock contracts');
+ const locks=[];navigator.locks={request:async(name,fn)=>{locks.push(name);return fn()}};navigator.onLine=false;assert(await enqueueLocked('p_save',{pk,on:true}));navigator.onLine=true;await syncQueue();assert.deepEqual(locks,['mayuric-post-order:1','mayuric-post-order:1']);assert.equal(readQueue(1).length,0);console.log('PASS account-scoped cross-tab replay and mutation lock contracts');const beforeWrites=writes.length;assert((await writeOrQueue('p_react',{pk,emoji:1})).queued===false);assert.equal(writes.length,beforeWrites+1);assert.equal(JSON.parse(storage.get('mpaction-event:1')).pk,pk);assert.deepEqual([...queueChangedKeys(JSON.stringify([{data:{pk}}]),'[]')],[pk]);assert.deepEqual([...queueChangedKeys('[bad','[]')],[]);console.log('PASS direct action emits identifier-only invalidation event');
 })()
 `,queueContext).catch(e=>{console.error(e);process.exitCode=1});
 vm.runInContext(`
@@ -72,6 +72,10 @@ const hidden=node('div');mediaPlaceholder(hidden,{sensitive:1},{lqip:tiny});asse
 const unsafe=node('div');mediaPlaceholder(unsafe,{sensitive:0},{lqip:'data:image/svg+xml,<svg>'});assert(!unsafe.style.backgroundImage);
 console.log('PASS placeholder renderer accepts only bounded PNG and suppresses sensitive previews');
 `,sandbox);
+const interactionContext=vm.createContext({assert,console});
+vm.runInContext(section('function interactionState(','\nfunction card(')+`
+const pk='AaBbCcDd123',base={reaction:0,like_c:5,saved:false,vote:null,poll:[{pos:0,votes:2},{pos:1,votes:3}]},q=[{action:'p_react',data:{pk,emoji:1}},{action:'p_save',data:{pk,on:true}},{action:'p_poll_vote',data:{pk,pos:1}}];const first=queuedInteractionState(base,pk,q),second=queuedInteractionState(base,pk,q);assert.deepEqual(first,second);assert.equal(first.like_c,6);assert.equal(first.poll[1].votes,4);assert.equal(base.poll[1].votes,3);assert.equal(queuedInteractionState(base,pk,[{...q[0],failed:true}]).like_c,5);assert.equal(queuedInteractionState(base,pk,[]).saved,false);console.log('PASS repeatable optimistic overlays and discarded/failed rollback');
+`,interactionContext);
 const noticeContext=vm.createContext({console,assert});
 vm.runInContext(`const valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),E=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');` +`const av=()=>'<img class="av" alt="">',ago2=()=> 'just now',ic=()=>'<svg></svg>',feedGlyphs={comment:''};`+section('function groupNotifs(','\nwindow.MVPosts=')+`
 const pk='AaBbCcDd123',rows=[{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:1,mpOthers:1}];
