@@ -19,7 +19,7 @@ const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8') AND v='1'")->fetchColumn()===6;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9') AND v='1'")->fetchColumn()===7;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -44,7 +44,10 @@ function mig(){ // additive legacy migration; commit markers only after success
  q('CREATE TABLE IF NOT EXISTS gcalls(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id INT UNSIGNED NOT NULL,started_by INT UNSIGNED NOT NULL,video TINYINT NOT NULL DEFAULT 0,t0 INT UNSIGNED NOT NULL,active TINYINT NOT NULL DEFAULT 1,KEY(group_id,active)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gcall_p(call_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,joined INT UNSIGNED NOT NULL,left_t INT UNSIGNED NOT NULL DEFAULT 0,hb INT UNSIGNED NOT NULL,PRIMARY KEY(call_id,user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS gsig(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,call_id INT UNSIGNED NOT NULL,from_u INT UNSIGNED NOT NULL,to_u INT UNSIGNED NOT NULL,kind VARCHAR(6) NOT NULL,data MEDIUMTEXT NOT NULL,KEY(call_id,to_u,id)) ENGINE=InnoDB');
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1') ON DUPLICATE KEY UPDATE v='1'");
+ mv_legacy_add_column('ALTER TABLE stories ADD COLUMN audience TINYINT UNSIGNED NOT NULL DEFAULT 0');
+ q('CREATE TABLE IF NOT EXISTS story_close_friends(user_id INT UNSIGNED NOT NULL,peer_id INT UNSIGNED NOT NULL,PRIMARY KEY(user_id,peer_id),KEY(peer_id)) ENGINE=InnoDB');
+ q('CREATE TABLE IF NOT EXISTS story_close_recipients(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,PRIMARY KEY(story_id,user_id),KEY(user_id)) ENGINE=InnoDB');
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -238,7 +241,7 @@ case 'profile':
  $u['priv']=(int)$u['priv'];$pr=presence($tid);$u['online']=$pr['online'];$u['ago']=$pr['ago'];
  $u['can_view']=(int)($tid===$uid||!$u['priv']||$u['rel']===2);
  $u['gate']=$tid===$uid?'ok':msg_gate($tid);
- $u['story']=(int)(bool)q('SELECT 1 FROM stories s WHERE s.user_id=? AND s.exp>UNIX_TIMESTAMP() AND (s.user_id=? OR EXISTS(SELECT 1 FROM follows WHERE follower_id=? AND followee_id=s.user_id AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=?)) LIMIT 1',[$tid,$uid,$uid,$uid])->fetch();
+ $u['story']=(int)(bool)q('SELECT 1 FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' LIMIT 1',[$tid])->fetch();
  out($u);
 case 'search':
  rl('q:'.$uid,40,10);
@@ -338,11 +341,15 @@ case 'gif_config':
 case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
  $lib=array_values(array_filter($lib,fn($x)=>is_array($x)&&isset($x['id'],$x['title'])&&preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$x['id'])&&is_file(__DIR__.'/music/'.substr($x['id'],2))));
- out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
+ out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE audience<>1 AND music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
 case 's_media':
  if($post)err('GET required',405);rl('storymedia:'.$uid,360,60);mv_story_stream($_GET['f']??null,$uid);
+case 's_cf_list':
+ if($post)err('GET required',405);out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
+case 's_cf_set':
+ if(!$post)err('POST required',405);rl('storycf:'.$uid,60,60);$un=$in['username']??null;if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');$peer=q('SELECT id FROM users WHERE username=?',[$un])->fetchColumn();if(!$peer||(int)$peer===$uid||is_blocked($uid,(int)$peer))err('Account unavailable',404);mv_db_transaction(function()use($uid,$peer,$in){q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);if(!empty($in['on'])){if((int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=?',[$uid])->fetchColumn()>=100&&!q('SELECT 1 FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer])->fetchColumn())err('Close Friends limit reached');q('INSERT IGNORE INTO story_close_friends VALUES(?,?)',[$uid,$peer]);}else{q('DELETE FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer]);q('DELETE sr FROM story_close_recipients sr JOIN stories s ON s.id=sr.story_id WHERE s.user_id=? AND sr.user_id=?',[$uid,$peer]);}});out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
 case 's_post':
- if(!$post)err('POST required',405);rl('sp:'.$uid,20,3600);
+ if(!$post)err('POST required',405);rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);
  $kind=in_array($_POST['kind']??'',['img','vid','txt'],true)?$_POST['kind']:'txt';
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
  $dir=__DIR__.'/uploads/stories';
@@ -367,12 +374,11 @@ case 's_post':
   $mime=mv_upload_check($a,6000000);if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
   $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!move_uploaded_file($a['tmp_name'],$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
- q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,$kind,$file,$text,$bg,$music,$mt]);
- $sid=(int)$db->lastInsertId();$stored=true;$go=[];
+ $sid=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db){q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1&&!$friends)err('Add at least one Close Friend');q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);$sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);return $sid;});$stored=true;$go=[];
  if(isset($_POST['layout'])){try{$lay=story_layout_clean(json_decode((string)$_POST['layout'],true));lz(STORY_LAYOUT,fn()=>q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,json_encode($lay)]));}catch(Throwable $e){}}
  foreach(array_slice(array_unique(array_map(fn($x)=>strtolower((string)$x),(array)json_decode((string)($_POST['ment']??'[]'),true))),0,5) as $un){
   $m=q('SELECT id FROM users WHERE username=?',[$un])->fetch();
-  if(!$m||(int)$m['id']===$uid||is_blocked($uid,(int)$m['id']))continue;
+  if(!$m||(int)$m['id']===$uid||is_blocked($uid,(int)$m['id']))continue;if($aud!==0&&!q('SELECT 1 FROM stories s WHERE s.id=? AND '.mv_story_visible((int)$m['id']),[$sid])->fetchColumn())continue;
   q('INSERT IGNORE INTO story_mentions VALUES(?,?)',[$sid,(int)$m['id']]);notify((int)$m['id'],'smention',$uid,(string)$sid);
   if(!q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[(int)$m['id']])->fetch())$go[]=(int)$m['id'];
  }
@@ -382,9 +388,9 @@ case 's_tray':
   foreach(q('SELECT id,file,music FROM stories WHERE exp<UNIX_TIMESTAMP()-600 LIMIT 50')->fetchAll() as $o){
    if($o['file'])mv_story_unlink($o['file']);
    if(strpos((string)$o['music'],'u:')===0)mv_story_unlink(substr($o['music'],2));
-   q('DELETE FROM stories WHERE id=?',[$o['id']]);try{q('DELETE FROM story_layout WHERE story_id=?',[$o['id']]);}catch(Throwable $e){}q('DELETE FROM story_mentions WHERE story_id=?',[$o['id']]);}
+   q('DELETE FROM stories WHERE id=?',[$o['id']]);try{q('DELETE FROM story_layout WHERE story_id=?',[$o['id']]);}catch(Throwable $e){}q('DELETE FROM story_mentions WHERE story_id=?',[$o['id']]);q('DELETE FROM story_close_recipients WHERE story_id=?',[$o['id']]);}
   q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
- $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE s.exp>UNIX_TIMESTAMP() AND (s.user_id=:b OR s.user_id IN(SELECT followee_id FROM follows WHERE follower_id=:c AND status=1) OR s.id IN(SELECT story_id FROM story_mentions WHERE user_id=:d)) AND s.user_id NOT IN(SELECT blocked FROM blocks WHERE blocker=:e) AND s.user_id NOT IN(SELECT blocker FROM blocks WHERE blocked=:f) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid,'e'=>$uid,'f'=>$uid])->fetchAll();
+ $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE '.mv_story_visible($uid).' AND (s.user_id=:b OR s.audience=1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=:c AND f.followee_id=s.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=:d)) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid])->fetchAll();
  $aff=[];
  foreach(q('SELECT IF(sender_id=?,receiver_id,sender_id) p,COUNT(*) c FROM messages WHERE (sender_id=? OR receiver_id=?) AND created_at>NOW()-INTERVAL 30 DAY GROUP BY p',[$uid,$uid,$uid])->fetchAll() as $r)$aff[(int)$r['p']]=(int)$r['c'];
  foreach(q('SELECT owner p,COUNT(*) c FROM story_views WHERE user_id=? GROUP BY owner',[$uid])->fetchAll() as $r)$aff[(int)$r['p']]=($aff[(int)$r['p']]??0)+2*(int)$r['c'];
@@ -404,7 +410,7 @@ case 's_user':
  $u=q('SELECT id,username,name,avatar FROM users WHERE username=?',[strtolower($_GET['u']??'')])->fetch();
  if(!$u||is_blocked($uid,(int)$u['id']))err('User not found',404);
  $tid=(int)$u['id'];
- $rows=q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.music,s.mt,s.created,s.exp,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' ORDER BY s.created',[$uid,$uid,$tid])->fetchAll();
+ $rows=q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.music,s.mt,s.created,s.exp,s.audience,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' ORDER BY s.created',[$uid,$uid,$tid])->fetchAll();
  foreach($rows as &$r){
   $r['id']=(int)$r['id'];$r['seen']=(int)$r['seen'];$r['liked']=(int)$r['liked'];
   try{$lay=lz(STORY_LAYOUT,fn()=>q('SELECT layout FROM story_layout WHERE story_id=?',[$r['id']])->fetchColumn());if($lay)$r['layout']=story_layout_clean(json_decode($lay,true));}catch(Throwable $e){}
@@ -430,7 +436,7 @@ case 's_viewers':
  out(q('SELECT x.id,x.username,x.name,x.avatar,v.t,v.liked FROM story_views v JOIN users x ON x.id=v.user_id WHERE v.story_id=? ORDER BY v.liked DESC,v.t DESC LIMIT 200',[$sid])->fetchAll());
 case 's_del':
  if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT file,music FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch();
- if($s){if($s['file'])mv_story_unlink($s['file']);if(strpos((string)$s['music'],'u:')===0)mv_story_unlink(substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(Throwable $e){}}
+ if($s){if($s['file'])mv_story_unlink($s['file']);if(strpos((string)$s['music'],'u:')===0)mv_story_unlink(substr($s['music'],2));q('DELETE FROM stories WHERE id=?',[$sid]);q('DELETE FROM story_close_recipients WHERE story_id=?',[$sid]);q('DELETE FROM story_mentions WHERE story_id=?',[$sid]);try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(Throwable $e){}}
  out(['ok'=>1]);
 case 'g_elig':
  rl('ge:'.$uid,60,60);

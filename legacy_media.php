@@ -1,9 +1,10 @@
 <?php
 if(!defined('MAYURIC_MEDIA')){http_response_code(404);exit;}
+function mv_story_cf_list($uid){return q('SELECT a.id,a.username,a.name,a.avatar FROM story_close_friends cf JOIN users a ON a.id=cf.peer_id WHERE cf.user_id=? AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=cf.user_id AND b.blocked=cf.peer_id) OR (b.blocker=cf.peer_id AND b.blocked=cf.user_id)) ORDER BY a.username LIMIT 100',[$uid])->fetchAll();}
 function mv_story_visible($uid){
  $u=(int)$uid;
  return "s.exp>UNIX_TIMESTAMP() AND EXISTS(SELECT 1 FROM users a WHERE a.id=s.user_id)
- AND (s.user_id=$u OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=s.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=$u))
+ AND (s.user_id=$u OR (s.audience=1 AND EXISTS(SELECT 1 FROM story_close_recipients sr JOIN story_close_friends cf ON cf.user_id=s.user_id AND cf.peer_id=sr.user_id WHERE sr.story_id=s.id AND sr.user_id=$u)) OR (s.audience IN (0,2) AND (EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=s.user_id AND f.status=1) OR (s.audience=0 AND EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=$u)) OR (s.audience=2 AND EXISTS(SELECT 1 FROM users au WHERE au.id=s.user_id AND au.priv=0)))))
  AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=s.user_id) OR (b.blocker=s.user_id AND b.blocked=$u))";
 }
 function mv_story_name($name){
