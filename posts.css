@@ -240,3 +240,22 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Cap visual indentation on narrow screens even with three reply levels. */
 .mp-inline-replies .mp-inline-replies{margin-left:14px}.mp-inline-replies .mp-replies-toggle{margin-left:12px}
+
+/* Compact visual viewport (keyboard, landscape and small standalone windows). */
+.mp-comment-sheet .mp-comment-failures{flex:0 1 auto;max-height:22%;overflow:auto;overscroll-behavior:contain;min-height:0}
+.mp-comment-sheet.mp-sheet-short[open],.mp-share-sheet.mp-sheet-short[open]{height:var(--vh,100dvh);top:var(--top,0px);border-radius:0}
+.mp-comment-sheet.mp-sheet-short>.mp-head,.mp-share-sheet.mp-sheet-short>.mp-head{padding-bottom:0}
+.mp-comment-sheet.mp-sheet-short>.mp-head h2,.mp-share-sheet.mp-sheet-short>.mp-head h2{padding-bottom:2px;font-size:15px}
+.mp-comment-sheet.mp-sheet-short .mp-sheet-handle,.mp-share-sheet.mp-sheet-short .mp-sheet-handle{height:20px;min-height:20px!important}
+.mp-comment-sheet.mp-sheet-short .mp-comment-composer{max-height:55%;padding-bottom:max(4px,env(safe-area-inset-bottom));overflow-y:auto}
+.mp-comment-sheet.mp-sheet-short .mp-comment-composer:focus-within>.mp-actions:first-of-type{display:none}
+.mp-comment-sheet.mp-sheet-short .mp-comment-input-row{position:sticky;bottom:0;background:var(--bg2);z-index:1}
+.mp-comment-sheet.mp-sheet-short .mp-voice-record{max-height:72px;overflow:auto}
+.mp-comment-sheet.mp-sheet-short .mp-comment-failures{max-height:18%}
+.mp-comment-sheet.mp-sheet-narrow .mp-inline-replies{margin-left:24px}
+.mp-comment-sheet.mp-sheet-narrow .mp-inline-replies .mp-inline-replies{margin-left:8px}
+.mp-comment-sheet.mp-sheet-narrow .mp-thread-row .mp-thread-text{margin-left:28px}
+.mp-comment-sheet.mp-sheet-narrow .mp-thread-row>.mp-actions{margin-left:24px}
+.mp-comment-sheet textarea,.mp-share-sheet input,.mp-comment-sheet .mp-thread-row textarea{font-size:16px}
+.mp-comment-sheet .mp-comment-input-pill:focus-within{outline:2px solid var(--ac);outline-offset:1px}
+@media(pointer:coarse){.mp-comment-sheet .mp-thread-row>.mp-actions .mp-btn{min-height:44px}.mp-comment-sheet .mp-thread-row .mp-thread-like{min-height:44px;min-width:44px;max-width:44px}.mp-comment-sheet .mp-thread-row{grid-template-columns:minmax(0,1fr) 44px}.mp-comment-sheet .mp-comment-input-pill .mp-primary,.mp-comment-sheet .mp-comment-gif-button{min-height:44px}}

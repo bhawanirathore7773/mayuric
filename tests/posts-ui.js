@@ -23,6 +23,10 @@ let visibilityReads=0;const index=feedSlotIndex();for(let i=0;i<10000;i++){const
 const v={dataset:{lazyPoster:'private-poster'}};ensureVideoPoster(v);assert.equal(v.poster,'private-poster');assert(!v.dataset.lazyPoster);
 console.log('PASS video poster is activated only by visibility handler');
 `,perf);
+const mobileContext=vm.createContext({assert,console});
+vm.runInContext(section('function sheetViewportState(','\nlet sheetSequence=0;')+`
+assert.deepEqual(sheetViewportState(390,844),{short:true,narrow:false});assert.deepEqual(sheetViewportState(844,375),{short:false,narrow:true});assert.deepEqual(sheetViewportState(0,NaN),{short:false,narrow:false});assert(sheetDragDecision(160,400,600,false));assert(sheetDragDecision(55,100,600,false));assert(!sheetDragDecision(55,400,600,false));assert(!sheetDragDecision(300,100,600,true));console.log('PASS compact viewport classification and cancelled drag cannot dismiss');
+`,mobileContext);
 const restoreContext=vm.createContext({assert,console});
 vm.runInContext(section('function homeSnapshotRecords(','\nfunction mount(')+`
 const records=Array.from({length:500},(_,i)=>({p:{pk:'P'+String(i).padStart(10,'0')},slot:{hidden:false,getBoundingClientRect:()=>({height:400+i/10})}}));const snap=homeSnapshotRecords(records);assert.equal(snap.keys.length,500);assert.equal(snap.heights[snap.keys[499]],450);const anchor=snap.keys[300],available=new Set(snap.keys);assert.equal(restoredHomeAnchor(snap.keys,anchor,available),anchor);available.delete(anchor);assert.equal(restoredHomeAnchor(snap.keys,anchor,available),snap.keys[301]);for(const k of snap.keys.slice(300))available.delete(k);assert.equal(restoredHomeAnchor(snap.keys,anchor,available),snap.keys[299]);assert.equal(homeSnapshotRecords([...records,...records]).keys.length,0);console.log('PASS bounded 500-post restoration keys, geometry, and revoked-anchor fallback');
