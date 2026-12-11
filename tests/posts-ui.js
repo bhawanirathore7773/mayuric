@@ -22,6 +22,10 @@ console.log('PASS bounded window search geometry work on 10000 synthetic slots')
 const v={dataset:{lazyPoster:'private-poster'}};ensureVideoPoster(v);assert.equal(v.poster,'private-poster');assert(!v.dataset.lazyPoster);
 console.log('PASS video poster is activated only by visibility handler');
 `,perf);
+const restoreContext=vm.createContext({assert,console});
+vm.runInContext(section('function homeSnapshotRecords(','\nfunction mount(')+`
+const records=Array.from({length:500},(_,i)=>({p:{pk:'P'+String(i).padStart(10,'0')},slot:{hidden:false,getBoundingClientRect:()=>({height:400+i/10})}}));const snap=homeSnapshotRecords(records);assert.equal(snap.keys.length,500);assert.equal(snap.heights[snap.keys[499]],450);const anchor=snap.keys[300],available=new Set(snap.keys);assert.equal(restoredHomeAnchor(snap.keys,anchor,available),anchor);available.delete(anchor);assert.equal(restoredHomeAnchor(snap.keys,anchor,available),snap.keys[301]);for(const k of snap.keys.slice(300))available.delete(k);assert.equal(restoredHomeAnchor(snap.keys,anchor,available),snap.keys[299]);assert.equal(homeSnapshotRecords([...records,...records]).keys.length,0);console.log('PASS bounded 500-post restoration keys, geometry, and revoked-anchor fallback');
+`,restoreContext);
 const mentionContext=vm.createContext({assert,console,d:{createTextNode:text=>({textContent:text})},node:(tag,cls,text)=>({textContent:text})});
 vm.runInContext(section('function mentionAt(','\nfunction author(')+String.raw`
 assert.equal(mentionAt('Hi @carol.test',14).name,'carol.test');assert.equal(mentionAt('mail@carol.test',15),null);assert.equal(mentionAt('@abcdefghijklmnopqrstu',22),null);
