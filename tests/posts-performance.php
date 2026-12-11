@@ -15,12 +15,12 @@ check((int)q("SELECT COUNT(DISTINCT CONCAT(table_name,':',index_name)) FROM info
 $viewer=10001;$a=10002;$b=10003;$private=10004;$blocked=10005;
 foreach([$viewer,$a,$b,$private,$blocked] as $id)q('INSERT INTO users(id,username,name,avatar,priv) VALUES(?,?,?,?,?)',[$id,'bench'.$id,'Benchmark','',$id===$private?1:0]);
 q('INSERT INTO follows VALUES(?,?,1),(?,?,1),(?,?,1)',[$viewer,$a,$viewer,$b,$viewer,$blocked]);q('INSERT INTO blocks VALUES(?,?)',[$blocked,$viewer]);
-$now=time()-60;$n=3000;
+$now=time()-60;$n=(int)(getenv('MV_BENCH_POSTS')?:3000);if(!in_array($n,[3000,100000],true))throw new RuntimeException('Use 3000 or 100000 benchmark posts');
 $db->beginTransaction();
 try{
- for($i=0;$i<$n;$i+=100){
+ for($i=0;$i<$n;$i+=500){
   $vals=[];$args=[];
-  for($j=$i;$j<min($n,$i+100);$j++){
+  for($j=$i;$j<min($n,$i+500);$j++){
    $owner=[$a,$b,$private,$blocked][$j%4];$t=$now-intdiv($j,8);$vals[]='(?,?,?,?,?,?,?,?)';
    array_push($args,sprintf('B%010d',$j),$owner,bin2hex(random_bytes(16)),'Benchmark post '.$j,$t,$t,$j%11===0?1:0,$j%17===0?1:0);
   }
@@ -39,13 +39,13 @@ try{
  $db->commit();
 }catch(Throwable $e){$db->rollBack();throw $e;}
 function metric($action,$params,$viewer,$rounds=25){
- global $queries,$lastPlan;
+ global $queries,$lastPlan,$n;
  $_GET=$params;$warm=p_feed_page($action,$viewer);$times=[];$counts=[];$bytes=0;
  for($i=0;$i<$rounds;$i++){
   $queries=0;$t=hrtime(true);$r=p_feed_page($action,$viewer);$times[]=(hrtime(true)-$t)/1e6;$counts[]=$queries;
   $bytes=max($bytes,strlen(json_encode($r,JSON_THROW_ON_ERROR)));if(count($r['items'])!==count($warm['items']))throw new RuntimeException('Unstable fixture page');
  }
- sort($times);$metrics=['action'=>$action,'posts'=>3000,'rounds'=>$rounds,'p50_ms'=>round($times[(int)ceil($rounds*.5)-1],3),'p95_ms'=>round($times[(int)ceil($rounds*.95)-1],3),'max_queries'=>max($counts),'max_json_bytes'=>$bytes,'peak_php_bytes'=>memory_get_peak_usage(true)];
+ sort($times);$metrics=['action'=>$action,'posts'=>$n,'rounds'=>$rounds,'p50_ms'=>round($times[(int)ceil($rounds*.5)-1],3),'p95_ms'=>round($times[(int)ceil($rounds*.95)-1],3),'max_queries'=>max($counts),'max_json_bytes'=>$bytes,'peak_php_bytes'=>memory_get_peak_usage(true)];
  echo 'BENCH '.json_encode($metrics,JSON_THROW_ON_ERROR).PHP_EOL;
  if($lastPlan){[$sql,$args]=$lastPlan;$plan=q('EXPLAIN '.$sql,$args)->fetchAll();foreach($plan as $row)if(($row['table']??'')==='p')echo 'PLAN '.json_encode(['action'=>$action,'key'=>$row['key'],'rows'=>$row['rows'],'extra'=>$row['Extra']],JSON_THROW_ON_ERROR).PHP_EOL;}
  check(max($counts)<=10,'bounded feed query count '.$action);check($bytes<100000,'bounded fixture JSON '.$action);
@@ -56,6 +56,11 @@ check(count($first['items'])===12&&$first['cursor']!==null,'feed first page capp
 check(!array_filter($first['items'],fn($r)=>!in_array($r['username'],['bench10002','bench10003'],true)),'optimized following excludes blocked/private nonfollowers');
 $second=metric('p_feed',['cursor'=>$first['cursor']],$viewer);
 check(!array_intersect(array_column($first['items'],'pk'),array_column($second['items'],'pk')),'keyset pagination no overlap on tied timestamps');
+$walk=$first;$keys=[];$walkStart=hrtime(true);$maxQueries=0;while(count($keys)<500&&$walk['items']){
+ foreach($walk['items'] as $item){if(isset($keys[$item['pk']]))throw new RuntimeException('Repeated keyset row');$keys[$item['pk']]=true;}
+ if(!$walk['cursor'])break;$_GET=['cursor'=>$walk['cursor']];$queries=0;$walk=p_feed_page('p_feed',$viewer);$maxQueries=max($maxQueries,$queries);
+}
+check(count($keys)>=500&&$maxQueries<=10,'500-post sequential walk with bounded queries');echo 'BENCH '.json_encode(['action'=>'following_walk','seed_posts'=>$n,'rows'=>count($keys),'elapsed_ms'=>round((hrtime(true)-$walkStart)/1e6,3),'max_queries'=>$maxQueries],JSON_THROW_ON_ERROR).PHP_EOL;
 check(p_cursor($now.':Missing0001')===[$now,PHP_INT_MAX],'removed cursor preserves timestamp boundary for client deduplication');
 $explore=metric('p_explore',[],$viewer);
 check(!array_filter($explore['items'],fn($r)=>in_array($r['username'],['bench10004','bench10005'],true)||(int)$r['audience']!==0),'optimized explore retains public privacy');

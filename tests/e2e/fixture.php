@@ -15,6 +15,12 @@ if(in_array($argv[1]??'',['enable','disable'],true)){
  if($stmt->rowCount()!==1)throw new RuntimeException('Expected feature flag transition');
  exit;
 }
+if(in_array($argv[1]??'',['seed-scroll','clear-scroll'],true)){
+ $prefix=$argv[2]??'';if(!preg_match('/^[a-f0-9]{6}$/D',$prefix))throw new RuntimeException('Invalid scrolling fixture prefix');
+ $owner=$db->query("SELECT id FROM users WHERE username='e2e_owner'")->fetchColumn();if(!$owner)throw new RuntimeException('Missing fixture account');
+ if($argv[1]==='clear-scroll'){$s=$db->prepare("DELETE FROM mv_posts WHERE user_id=? AND pk LIKE ? AND caption LIKE 'Scroll fixture %'");$s->execute([$owner,'S'.$prefix.'%']);exit;}
+ $db->beginTransaction();try{$s=$db->prepare("INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,?,?,?)");$now=time()-2;for($i=0;$i<504;$i++){$pk='S'.$prefix.sprintf('%04d',$i);$t=$now-intdiv($i,12);$s->execute([$pk,$owner,bin2hex(random_bytes(16)),'Scroll fixture '.$prefix.' '.$i,$t,$t]);}$db->commit();}catch(Throwable $e){$db->rollBack();throw $e;}exit;
+}
 if(($argv[1]??'')==='seed-reactions'){
  $pk=$argv[2]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new RuntimeException('Invalid fixture post');
  $stmt=$db->prepare("SELECT p.id,p.user_id FROM mv_posts p JOIN users u ON u.id=p.user_id WHERE p.pk=? AND u.username='e2e_follower' AND p.caption LIKE 'Offline poll %' AND p.audience=0");$stmt->execute([$pk]);$post=$stmt->fetch();if(!$post)throw new RuntimeException('Fixture post missing');

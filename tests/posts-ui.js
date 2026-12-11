@@ -8,7 +8,7 @@ vm.runInContext("\nclass El {\n constructor(tag,cls,text){this.tag=tag;this.clas
 assert(css.includes('grid-template-areas:"media detail"')&&css.includes('@media(prefers-reduced-motion:reduce)'));
 console.log('PASS responsive split-view and reduced-motion style contracts');
 const perf=vm.createContext({assert,console,navigator:{connection:{effectiveType:'4g',downlink:0.9,rtt:150}}});
-vm.runInContext(section('function constrainedNetwork()','\nfunction record(')+section('function visibleWindow(','\nfunction mount(')+section('function ensureVideoPoster(','\nfunction observe(')+`
+vm.runInContext(section('function constrainedNetwork()','\nfunction record(')+section('function feedSlotIndex(','\nfunction mount(')+section('function ensureVideoPoster(','\nfunction observe(')+`
 assert(constrainedNetwork());
 navigator.connection={effectiveType:'4g',downlink:8,rtt:60};assert(!constrainedNetwork());
 navigator.connection={saveData:true};assert(constrainedNetwork());
@@ -19,6 +19,7 @@ const range=visibleWindow(slots,2250000-1000,2250000+1800);
 assert(range[0]<5000&&range[1]>5000&&range[1]-range[0]<=40&&reads<50);
 console.log('BENCH feed-window slots=10000 geometry_reads='+reads+' old_scan_lower_bound=10000');
 console.log('PASS bounded window search geometry work on 10000 synthetic slots');
+let visibilityReads=0;const index=feedSlotIndex();for(let i=0;i<10000;i++){const slot={get hidden(){visibilityReads++;return i===42}};index.add({p:{pk:'P'+String(i).padStart(10,'0')},slot})}assert.equal(index.visible().length,9999);const initial=visibilityReads;for(let i=0;i<500;i++)assert.equal(index.visible().length,9999);assert.equal(visibilityReads,initial);index.invalidate();assert.equal(index.visible().length,9999);assert.equal(visibilityReads,initial+10000);assert.equal(index.byKey.get('P0000000042').slot.hidden,true);console.log('PASS 500 scroll frames perform zero repeated full visibility scans');
 const v={dataset:{lazyPoster:'private-poster'}};ensureVideoPoster(v);assert.equal(v.poster,'private-poster');assert(!v.dataset.lazyPoster);
 console.log('PASS video poster is activated only by visibility handler');
 `,perf);

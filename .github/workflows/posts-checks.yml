@@ -4,6 +4,12 @@ on:
     branches: [feature/posts-module-v1, main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      large_benchmark:
+        description: 'Seed 100,000 disposable database posts for performance checks'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -12,7 +18,7 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     services:
       mysql:
         image: mysql:8.0
@@ -52,6 +58,7 @@ jobs:
           MV_TEST_DSN: mysql:host=127.0.0.1;port=3306;dbname=mayuric_ci;charset=utf8mb4
           MV_TEST_DB_USER: root
           MV_TEST_DB_PASS: ci_disposable_only
+          MV_BENCH_POSTS: ${{ inputs.large_benchmark && '100000' || '3000' }}
         run: |
           php tests/posts-db-smoke.php
           php tests/posts-performance.php
