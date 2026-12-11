@@ -62,9 +62,9 @@ test('real login, CSRF, session revocation and cross-account access',async({brow
   await req(ctx,'p_edit',{data:{...data,pk:created.pk,audience:0}});
   await req(outsider,'p_media',{params:url});const preview=(await (await req(outsider,'p_preview',{params:{keys:created.pk}})).json()).items[0];expect(preview.username).toBe('e2e_owner');expect(Number(preview.thumb_pos)).toBe(0);expect(preview.caption).toBe('Private HTTP fixture');expect((await (await req(outsider,'p_places',{params:{q:'fixture Jaipur'}})).json()).items).toContain('Mayuric fixture Jaipur');await req(ctx,'p_edit',{data:{pk:created.pk,sensitive:true}});const sensitive=(await (await req(outsider,'p_preview',{params:{keys:created.pk}})).json()).items[0];expect(sensitive.pk).toBe(created.pk);expect(sensitive.thumb_pos).toBeNull();expect(sensitive.caption).toBeNull();await req(ctx,'p_edit',{data:{...data,pk:created.pk,audience:3,sensitive:false}});
   await req(outsider,'p_media',{params:url,status:404});
-  const old=await ctx.cookies();await req(ctx,'logout',{data:{}});
+  const queueName='mpqueue:'+me.me.id;const queued={action:'p_save',data:{pk:created.pk,on:true},stamp:attempt()};await page.evaluate(({name,item})=>localStorage.setItem(name,JSON.stringify([item])),{name:queueName,item:queued});const old=await ctx.cookies();await req(ctx,'logout',{data:{}});
   const stale=await browser.newContext({baseURL:base});try{await stale.addCookies(old);await req(stale,'p_config',{status:401})}finally{await stale.close()}
-  await page.reload();await expect(page.getByRole('button',{name:'Log in',exact:true})).toBeVisible();
+  await page.evaluate(()=>api('inbox').catch(()=>{})).catch(()=>{});await expect(page.getByRole('button',{name:'Log in',exact:true})).toBeVisible();expect(await page.evaluate(name=>JSON.parse(localStorage.getItem(name)||'[]'),queueName)).toEqual([queued]);await uiLogin(page,false);await expect.poll(()=>page.evaluate(name=>JSON.parse(localStorage.getItem(name)||'[]').length,queueName)).toBe(0);expect(!!(await (await req(ctx,'p_get',{params:{pk:created.pk}})).json()).saved).toBe(true);
  }finally{await outsider.close()}
 });
 test('real responsive viewer, sensitive reveal, keyboard and accessibility',async({page})=>{
