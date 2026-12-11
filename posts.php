@@ -602,6 +602,15 @@ function p_notify($to,$type,$pk,$comment=null) {
     if(in_array($type,['pcomment','preply','pcmention'],true)){if(!preg_match('/^[1-9][0-9]{0,18}$/D',(string)$comment))throw new LogicException('Missing comment event identity');$pk.='/'.$comment;}
     notify($to,$type,$uid,$pk);return true;
 }
+// Notify the immediate parent author as well as the post owner, but only
+// if the exact new comment and every ancestor are visible to that recipient.
+function p_reply_notifications($post,$pk,$cid,$parent,$owner,$actor){
+ $recipients=[(int)$owner];if($parent){$peer=q('SELECT user_id FROM mv_post_comments WHERE id=? AND post_id=?',[$parent,$post])->fetchColumn();if($peer)$recipients[]=(int)$peer;}
+ $targets=[];foreach(array_unique($recipients) as $recipient){
+  if($recipient===(int)$actor)continue;
+  if(q('SELECT 1 FROM mv_post_comments c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id WHERE c.id=? AND p.id=? AND '.p_vis($recipient).' AND '.p_comment_visible('c',$recipient),[$cid,$post])->fetchColumn()&&p_notify($recipient,$parent?'preply':'pcomment',$pk,$cid))$targets[]=$recipient;
+ }return $targets;
+}
 function p_event_push($to,$data) { global $uid;finish($data);if($to!=$uid){try{push_to($to);}catch(Throwable $e){error_log('Mayuric post push: '.$e->getMessage());}}exit; }
 function p_cursor($v) { if(!is_string($v)||!preg_match('/^(\d{1,10}):([A-Za-z0-9]{11})$/D',$v,$m))return [PHP_INT_MAX,PHP_INT_MAX];$id=q('SELECT id FROM mv_posts WHERE pk=?',[$m[2]])->fetchColumn();// A removed boundary must not skip other rows sharing its timestamp.
 return [(int)$m[1],$id?(int)$id:PHP_INT_MAX]; }
@@ -1033,7 +1042,7 @@ function p_voice_add($uid){
  if($old){if((int)$old['post_id']!==(int)$id||(int)$old['parent_id']!==$parent||$old['digest']!==$hash)err('Comment attempt already used',409);$db->commit();out(['ok'=>1]);}
  if(((int)q('SELECT COALESCE(SUM(OCTET_LENGTH(v.audio)),0) FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.user_id=?',[$uid])->fetchColumn())+strlen($data)>20000000)err('Voice comment storage limit reached',429);
  q('INSERT INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),0)',[$id,$uid,$parent?:null,$key,'Voice comment']);
- $cid=$db->lastInsertId();q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$cid,$hash,$types[$mime],$data]);q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk,$cid);$db->commit();if($notify)p_event_push($to,['ok'=>1]);out(['ok'=>1]);
+ $cid=$db->lastInsertId();q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$cid,$hash,$types[$mime],$data]);q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$targets=p_reply_notifications($id,$pk,$cid,$parent,$to,$uid);$db->commit();p_push_many($targets,['ok'=>1]);
 }
 
 function p_wellbeing($uid){
@@ -1269,7 +1278,7 @@ function posts_action($a,$in,$post) {
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
    $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
-   if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk,$cid);}$targets=p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid);}break;
+   if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$targets=p_reply_notifications($id,$pk,$cid,$parent,$to,$uid);}$targets=array_merge($targets,p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid));}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
    $cid=p_comment_id($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body,parent_id,edited_at,(created>=UNIX_TIMESTAMP()-900) editable_now FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if($a==='p_cmt_del'&&$c&&$c['deleted_at']&&($uid==$c['user_id']||$uid==$to)&&!is_blocked($uid,$c['user_id']))break;

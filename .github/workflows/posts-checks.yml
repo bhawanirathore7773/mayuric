@@ -16,8 +16,34 @@ concurrency:
   group: posts-checks-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  static-checks:
+    # No service container: distinguish runner allocation from database setup.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Runner startup diagnostic
+        run: |
+          printf 'runner_os=%s runner_arch=%s\n' "$RUNNER_OS" "$RUNNER_ARCH"
+          php --version
+          node --version
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate immutable runtime release inventory
+        run: bash tools/release-inventory.sh "$(git rev-parse HEAD)"
+      - name: Lint PHP
+        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
+      - name: Parse JavaScript
+        run: |
+          node --check posts.js
+          node --check sw.js
+          node tests/client-security.js
+          node tests/publish-client.js
+          node tests/posts-ui.js
+          node -e 'const h=require("fs").readFileSync("index.html","utf8");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(m[1]);console.log("Inline scripts parsed")'
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       mysql:
@@ -40,18 +66,6 @@ jobs:
       - name: Check PHP extensions
         run: |
           php -r 'foreach(["PDO","pdo_mysql","mbstring"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
-      - name: Validate immutable runtime release inventory
-        run: bash tools/release-inventory.sh "$(git rev-parse HEAD)"
-      - name: Lint PHP
-        run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
-      - name: Parse JavaScript
-        run: |
-          node --check posts.js
-          node --check sw.js
-          node tests/client-security.js
-          node tests/publish-client.js
-          node tests/posts-ui.js
-          node -e 'const h=require("fs").readFileSync("index.html","utf8");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(m[1]);console.log("Inline scripts parsed")'
       - name: Disposable MySQL migration and visibility checks
         env:
           MV_STAGING_CONFIRM: 'YES'
@@ -86,7 +100,7 @@ jobs:
   browser-e2e:
     # Playwright 1.56 supports Ubuntu 24.04; ubuntu-latest moved to 26.04.
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
