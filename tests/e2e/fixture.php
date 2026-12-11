@@ -3,6 +3,10 @@
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if(getenv('MV_E2E_CONFIRM')!=='DISPOSABLE_CI'||getenv('CI')!=='true')throw new RuntimeException('CI only');
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
+if(($argv[1]??'')==='rollback-session'){
+ // Dedicated disposable identity; do not reset or weaken production rate limits.
+ $un='roll_'.bin2hex(random_bytes(6));$token=bin2hex(random_bytes(32));$db->beginTransaction();try{$s=$db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)');$s->execute([$un,'Rollback fixture',password_hash(bin2hex(random_bytes(24)),PASSWORD_DEFAULT)]);$uid=(int)$db->lastInsertId();$s=$db->prepare('INSERT INTO tokens(h,user_id,exp) VALUES(?,?,UNIX_TIMESTAMP()+3600)');$s->execute([hash('sha256',$token),$uid]);$db->commit();echo $un.' '.$token.PHP_EOL;}catch(Throwable $e){$db->rollBack();throw $e;}exit;
+}
 if(in_array($argv[1]??'',['enable','disable'],true)){
  $value=$argv[1]==='enable'?'1':'0';
  $stmt=$db->prepare("UPDATE settings SET v=? WHERE k='mv_posts_enabled'");$stmt->execute([$value]);

@@ -23,8 +23,12 @@ request(){
 }
 field(){ php -r '$r=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);$v=$r[$argv[2]]??null;if(is_bool($v))echo $v?"true":"false";elseif(is_scalar($v))echo $v;else exit(1);' "$work/response" "$1"; }
 key="$(php -r 'echo bin2hex(random_bytes(16));')"
-username="roll_$(php -r 'echo bin2hex(random_bytes(6));')"
-request 200 signup -H 'Content-Type: application/json' -d "{\"username\":\"$username\",\"name\":\"Rollback fixture\",\"password\":\"Disposable!123\"}"
+read -r username token < <(php tests/e2e/fixture.php rollback-session)
+[[ "$username" =~ ^roll_[a-f0-9]{12}$ && "$token" =~ ^[a-f0-9]{64}$ ]]
+printf '# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tgs_rt\t%s\n' "$token" > "$cookie"
+chmod 600 "$cookie"
+unset token
+request 200 me
 php -r '$im=imagecreatetruecolor(64,64);imagepng($im,$argv[1]);' "$work/photo.png"
 request 200 p_up -F "media=@$work/photo.png;type=image/png"
 token="$(field token)"
