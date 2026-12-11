@@ -55,10 +55,10 @@ const unsafe=node('div');mediaPlaceholder(unsafe,{sensitive:0},{lqip:'data:image
 console.log('PASS placeholder renderer accepts only bounded PNG and suppresses sensitive previews');
 `,sandbox);
 const noticeContext=vm.createContext({console,assert});
-vm.runInContext(`const valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),E=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');`+section('function groupNotifs(','\nwindow.MVPosts=')+`
+vm.runInContext(`const valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),E=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');` +`const av=()=>'<img class="av" alt="">',ago2=()=> 'just now',ic=()=>'<svg></svg>',feedGlyphs={comment:''};`+section('function groupNotifs(','\nwindow.MVPosts=')+`
 const pk='AaBbCcDd123',rows=[{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:null,mpOthers:83},{type:'plike',data:pk,r:1,mpOthers:1}];
 assert.equal(groupNotifs(rows).length,2);assert.equal(groupNotifs(rows)[0].mpOthers,83);
 assert(notif({type:'pcomment',data:pk,comment_id:'42',name:'<img>'}).includes('#/p/'+pk+'/42'));
 assert(!notif({type:'pcomment',data:pk,comment_id:'42" onclick="bad',name:'A'}).includes('onclick'));
-console.log('PASS aggregation retains server actor count and comment deep links reject injection');
+const withThumb=notif({type:'plike',data:pk,post_thumb_pos:0,name:'Alice'});assert(withThumb.includes('mp-notif-thumb')&&withThumb.includes('pos=0')&&withThumb.includes('class="av"'));assert(!notif({type:'plike',data:pk,post_thumb_pos:null,name:'Alice'}).includes('a=p_media'));console.log('PASS aggregation, protected thumbnail markup and comment deep links reject injection');
 `,noticeContext);
