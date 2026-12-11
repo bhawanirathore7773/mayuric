@@ -42,6 +42,7 @@ function collect_action($task,$expected=200,$raw=false){[$proc,$pipes,$action]=$
 }
 function action($uid,$action,$body=null,$query=[],$expected=200){return collect_action(start_action($uid,$action,$body,$query),$expected);}
 
+check(p_search_term("  नमस्ते\t world  ")==='नमस्ते world','search normalizes whitespace and preserves Unicode');denies(fn()=>p_search_term(['bad']),400,'search rejects arrays');denies(fn()=>p_search_term(str_repeat('a',81)),400,'search rejects oversized term');
 check(p_notif_type_bit('pcomment')===p_notif_type_bit('preply')&&p_notif_type_bit('pcmention')===4,'notification category mapping');
 check(p_spam_text("  Hello\tWORLD  ")==='hello world'&&p_spam_text("नमस्ते   दोस्त")==="नमस्ते दोस्त",'spam normalization is case and whitespace aware');
 $rateKey='ci:'.bin2hex(random_bytes(12));$rateJobs=[];
@@ -477,4 +478,14 @@ q('DELETE FROM mv_posts WHERE pk IN (?,?)',[$k1,$k2]);
  action(91,'p_create',array_replace($spamCreate,['client_key'=>bin2hex(random_bytes(16))]));
  check(true,'anti-spam flag rollback and legitimate distinct poll allowed');
  q('DELETE FROM mv_posts WHERE user_id IN(91,92)');q('DELETE FROM mv_post_publish_attempts WHERE user_id IN(91,92)');q('DELETE FROM notifs WHERE user_id IN(91,92) OR actor IN(91,92)');q('DELETE FROM users WHERE id IN(91,92)');
+
+ // Search privacy fixtures inserted in disposable DB only.
+ q("INSERT INTO users(id,username,name,avatar) VALUES(93,'searchfixture','Search fixture',''),(94,'searchviewer','Search viewer','')");
+ $searchKeys=[];foreach([0,1,2,3] as $aud){$pk='Q'.sprintf('%010d',$aud);$searchKeys[]=$pk;q('INSERT INTO mv_posts(pk,user_id,client_key,caption,audience,created,publish_at) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$pk,93,bin2hex(random_bytes(16)),'Unique खोज 100%_needle #searchfixture',$aud]);p_tags($db->lastInsertId(),'#searchfixture');}
+ $query=['q'=>'100%_needle'];$found=action(94,'p_search_posts',null,$query)['items'];check(array_column($found,'pk')===[$searchKeys[0]],'caption literal wildcard search excludes restricted audiences');
+ $trends=action(94,'p_search_trending')['items'];$tag=array_values(array_filter($trends,fn($t)=>$t['tag']==='searchfixture'));check(count($tag)===1&&(int)$tag[0]['posts']===1,'trending counts only public eligible posts');
+ q('UPDATE mv_posts SET sensitive=1 WHERE pk=?',[$searchKeys[0]]);check(!action(94,'p_search_posts',null,$query)['items'],'sensitive search excluded');q('UPDATE mv_posts SET sensitive=0 WHERE pk=?',[$searchKeys[0]]);
+ q('INSERT INTO mv_post_mutes VALUES(94,93)');check(!action(94,'p_search_posts',null,$query)['items']&&!in_array('searchfixture',action(94,'p_suggest',null,['q'=>'searchfixture'])['tags'],true),'muted author search and tags excluded');q('DELETE FROM mv_post_mutes WHERE user_id=94');
+ q('INSERT INTO blocks VALUES(93,94)');check(!action(94,'p_search_posts',null,$query)['items'],'blocked author search excluded');q('DELETE FROM blocks WHERE blocker=93 AND blocked=94');
+ q('DELETE FROM mv_posts WHERE user_id=93');q('DELETE FROM users WHERE id IN(93,94)');
 echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";

@@ -431,3 +431,9 @@ test('notification snapshot acknowledgement preserves arrivals and category choi
  await req(ctx,'notif_read',{data:{through:'1junk'},status:400});await update(29);expect((await (await req(ctx,'notifs')).json()).filter(n=>n.type==='pcomment'&&n.data===created.pk)).toHaveLength(0);await update(31);await page.goto('/#/alerts');await expect(page.locator('.mp-post-notif')).toBeVisible();
  }finally{await req(ctx,'p_prefs',{data:{hidden_words:prefs.hidden_words,quiet:!!Number(prefs.quiet),notif_mask:Number(prefs.notif_mask??31)}});await actor.close()}
 });
+
+test('search tabs find public caption and hashtag, retain and clear recent searches',async({browser,page})=>{
+ await uiLogin(page);const ctx=page.context(),actor=await account(browser,'e2e_follower');try{const term='Search'+attempt().slice(0,12),created=await (await req(actor,'p_create',{data:post(term+' #'+term.toLowerCase())})).json();await page.goto('/#/search');const input=page.locator('#si');await input.fill(term);await page.getByRole('button',{name:'Posts',exact:true}).click();await expect(page.locator('.mp-search-grid a[href="#/p/'+created.pk+'"]')).toBeVisible();await page.getByRole('button',{name:'Tags',exact:true}).click();await expect(page.locator('.mp-search-tags').getByRole('link',{name:'#'+term.toLowerCase()})).toBeVisible();await input.fill('');await expect(page.locator('.mp-search-recent').getByRole('button',{name:term,exact:true})).toBeVisible();await page.getByRole('button',{name:'Clear history',exact:true}).click();await expect(page.locator('.mp-search-recent').getByRole('button',{name:term,exact:true})).toHaveCount(0);
+ await req(actor,'p_edit',{data:{pk:created.pk,audience:3}});await input.fill(term);await page.getByRole('button',{name:'Posts',exact:true}).click();await expect(page.locator('.mp-search-grid')).toContainText('Nothing here yet');await expect(page.locator('.mp-search-grid a[href="#/p/'+created.pk+'"]')).toHaveCount(0);
+ }finally{await actor.close()}
+});

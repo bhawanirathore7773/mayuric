@@ -248,7 +248,7 @@ case 'profile':
  out($u);
 case 'search':
  rl('q:'.$uid,40,10);
- $s=trim($_GET['q']??'');if($s==='')out([]);
+ $s=p_search_term($_GET['q']??'');if($s==='')out([]);
  $e=addcslashes($s,'%_\\');
  out(q('SELECT '.U.',priv,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=users.id),0) rel FROM users WHERE id<>? AND (username LIKE ? OR name LIKE ?) AND id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY (username LIKE ?) DESC,username LIMIT 20',[$uid,$uid,"%$e%","%$e%",$uid,$uid,"$e%"])->fetchAll());
 case 'follow':

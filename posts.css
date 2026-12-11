@@ -259,3 +259,5 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 .mp-comment-sheet textarea,.mp-share-sheet input,.mp-comment-sheet .mp-thread-row textarea{font-size:16px}
 .mp-comment-sheet .mp-comment-input-pill:focus-within{outline:2px solid var(--ac);outline-offset:1px}
 @media(pointer:coarse){.mp-comment-sheet .mp-thread-row>.mp-actions .mp-btn{min-height:44px}.mp-comment-sheet .mp-thread-row .mp-thread-like{min-height:44px;min-width:44px;max-width:44px}.mp-comment-sheet .mp-thread-row{grid-template-columns:minmax(0,1fr) 44px}.mp-comment-sheet .mp-comment-input-pill .mp-primary,.mp-comment-sheet .mp-comment-gif-button{min-height:44px}}
+
+.mp-search-tabs{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 10px;gap:8px}.mp-search-recent,.mp-search-trends,.mp-search-tags{padding:10px 12px}.mp-search-recent>strong,.mp-search-trends>strong{display:block;margin-bottom:8px}.mp-search-recent .mp-btn,.mp-search-trends .mp-btn,.mp-search-tags .mp-btn{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mp-search-grid>.mp-muted{display:block;padding:8px 12px}.mp-search-discovery [hidden]{display:none!important}
