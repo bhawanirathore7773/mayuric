@@ -305,6 +305,8 @@ case 'notifs':
  if(p_enabled()){
    // Existing notification identity is actor/post/type; resolve the newest
    // still-visible matching comment, never a hidden/deleted/private target.
+   $postKeys=[];foreach($rows as $n)if(in_array($n['type'],['plike','pcomment','preply','pmention','pcmention','pquote','pcollab'],true))$postKeys[$n['data']]=true;
+   if($postKeys){$keys=array_keys($postKeys);$ph=implode(',',array_fill(0,count($keys),'?'));$thumbs=[];foreach(q('SELECT p.pk,MIN(m.pos) pos FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id WHERE p.pk IN ('.$ph.') AND p.sensitive=0 AND '.p_vis($uid).' GROUP BY p.pk',$keys)->fetchAll() as $item)$thumbs[$item['pk']]=(int)$item['pos'];foreach($rows as &$n)if(isset($thumbs[$n['data']])&&in_array($n['type'],['plike','pcomment','preply','pmention','pcmention','pquote','pcollab'],true))$n['post_thumb_pos']=$thumbs[$n['data']];unset($n);}
    $commentRows=[];foreach($rows as $n)if(in_array($n['type'],['pcomment','preply','pcmention'],true))$commentRows[]=$n['id'];
    if($commentRows){
      $ph=implode(',',array_fill(0,count($commentRows),'?'));$links=[];
