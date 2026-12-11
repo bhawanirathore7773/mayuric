@@ -153,3 +153,6 @@ Camera stop now has a three-second finalization watchdog and stops input playbac
 
 ### Reel templates and effects
 Three editable templates apply clip trim lengths, color looks and cut/fade presets to existing clips. Six allowlisted looks and cut/fade-through-black effects are applied during private MP4 render; CSS preview is approximate (not color-calibrated). Fade preserves duration, not overlapping crossfade. Regression verifies monochrome output bytes, rejects unknown filter values and checks local draft persistence. No arbitrary FFmpeg expressions accepted.
+
+### Permission-controlled response remix
+Reels can link an independently recorded response video to a public, non-sensitive, single-video original whose author explicitly enables quoting/remixing. Existing quote relations and revocation rules are reused; the source is never copied or composited, and the server rechecks eligibility at publish. Original link disappears when disabled or no longer authorized. Private, blocked, archived and deleted originals remain inaccessible. This is response remix, not split-screen visual remix. Cloud and local drafts preserve only the reference key. Regression covers publishing and author revocation.
