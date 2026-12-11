@@ -31,16 +31,38 @@ function mv_story_path($name){
  return __DIR__.'/uploads/stories/'.$name;
 }
 // Serialize expiry cleanup with archive saves via the story row. Revoke DB
-// access before unlinking bytes. A missing row never authorizes a file.
+// access and enqueue cleanup atomically before unlinking bytes. A missing row never authorizes a file.
 function mv_story_delete_locked($sid,$owner){
  $row=mv_db_transaction(function()use($sid,$owner){
   $s=q('SELECT id,user_id,file,music,exp FROM stories WHERE id=? FOR UPDATE',[$sid])->fetch();if(!$s||($owner!==null&&(int)$s['user_id']!==(int)$owner))return null;
   if($owner===null&&(!q('SELECT 1 FROM stories WHERE id=? AND exp<UNIX_TIMESTAMP()-600',[$sid])->fetchColumn()||q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP() FOR UPDATE',[$sid,$s['user_id']])->fetchColumn()))return null;
   q('DELETE FROM mv_story_archive WHERE story_id=?',[$sid]);q('DELETE FROM story_close_recipients WHERE story_id=?',[$sid]);q('DELETE FROM story_mentions WHERE story_id=?',[$sid]);q('DELETE FROM story_views WHERE story_id=?',[$sid]);
   try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
+  foreach([$s['file'],strpos((string)$s['music'],'u:')===0?substr($s['music'],2):null] as $name){if(mv_story_name($name))q('INSERT INTO mv_story_gc(name,next_try) VALUES(?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE next_try=LEAST(next_try,VALUES(next_try))',[$name]);}
   q('DELETE FROM stories WHERE id=?',[$sid]);return $s;
  });
- if($row){if($row['file'])mv_story_unlink($row['file']);if(strpos((string)$row['music'],'u:')===0)mv_story_unlink(substr($row['music'],2));}
+}
+// Queue and story deletion commit together. Only server-generated media names are eligible.
+function mv_story_gc_unlink($name){
+ if(!mv_story_name($name))return false;$path=mv_story_path($name);$dir=dirname($path);
+ clearstatcache(true,$path);if(!is_dir($dir)||!is_readable($dir)||!is_executable($dir)||is_link($path))return false;
+ if(!file_exists($path))return true;if(!is_file($path))return false;
+ if(@unlink($path))return true;clearstatcache(true,$path);return !is_link($path)&&!file_exists($path);
+}
+function mv_story_gc_one($name,$remove=null){
+ if(!mv_story_name($name))return false;
+ return mv_db_transaction(function()use($name,$remove){
+  if(!q('SELECT 1 FROM mv_story_gc WHERE name=? AND next_try<=UNIX_TIMESTAMP() FOR UPDATE',[$name])->fetchColumn())return false;
+  // Existing legacy rows may share a filename. Never delete a referenced file;
+  // deleting the final reference will enqueue it again.
+  if(q('SELECT 1 FROM stories WHERE file=? OR music=? LIMIT 1',[$name,'u:'.$name])->fetchColumn()){q('DELETE FROM mv_story_gc WHERE name=?',[$name]);return true;}
+  if(($remove??'mv_story_gc_unlink')($name)){q('DELETE FROM mv_story_gc WHERE name=?',[$name]);return true;}
+  q('UPDATE mv_story_gc SET next_try=UNIX_TIMESTAMP()+900 WHERE name=?',[$name]);return false;
+ });
+}
+function mv_story_gc($limit=10){
+ $limit=max(1,min(20,(int)$limit));
+ foreach(q('SELECT name FROM mv_story_gc WHERE next_try<=UNIX_TIMESTAMP() ORDER BY next_try,name LIMIT '.$limit)->fetchAll() as $r)mv_story_gc_one($r['name']);
 }
 function mv_story_unlink($name){if(mv_story_name($name)){ $path=mv_story_path($name);if(!is_link($path)&&is_file($path))@unlink($path);}}
 function mv_media_reference_guard($body){

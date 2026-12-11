@@ -19,7 +19,7 @@ const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10') AND v='1'")->fetchColumn()===8;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11') AND v='1'")->fetchColumn()===9;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -48,7 +48,8 @@ function mig(){ // additive legacy migration; commit markers only after success
  q('CREATE TABLE IF NOT EXISTS story_close_friends(user_id INT UNSIGNED NOT NULL,peer_id INT UNSIGNED NOT NULL,PRIMARY KEY(user_id,peer_id),KEY(peer_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS story_close_recipients(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,PRIMARY KEY(story_id,user_id),KEY(user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_story_archive(story_id BIGINT UNSIGNED PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,retain_until BIGINT UNSIGNED NOT NULL,KEY owner_retention(user_id,retain_until),KEY archive_expiry(retain_until)) ENGINE=InnoDB');
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1') ON DUPLICATE KEY UPDATE v='1'");
+ q('CREATE TABLE IF NOT EXISTS mv_story_gc(name VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,next_try BIGINT UNSIGNED NOT NULL,KEY gc_due(next_try,name)) ENGINE=InnoDB');
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -413,6 +414,7 @@ case 's_post':
 case 's_tray':
  if(mt_rand(1,12)===1){
   foreach(q('SELECT s.id FROM stories s WHERE s.exp<UNIX_TIMESTAMP()-600 AND NOT EXISTS(SELECT 1 FROM mv_story_archive r WHERE r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP()) LIMIT 50')->fetchAll() as $o)mv_story_delete_locked((int)$o['id'],null);
+  mv_story_gc(10);
   q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
  $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE '.mv_story_visible($uid).' AND (s.user_id=:b OR s.audience=1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=:c AND f.followee_id=s.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=:d)) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid])->fetchAll();
  $aff=[];
