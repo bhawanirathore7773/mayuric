@@ -338,11 +338,29 @@ function p_push_many($targets,$data){
  if(!$targets)out($data);
  finish($data);set_time_limit(20);foreach(array_slice(array_unique($targets),0,5) as $to){try{push_to($to);}catch(Throwable $e){error_log('Mayuric mention push: '.$e->getMessage());}}exit;
 }
+// Target-profile permission is independent of the individual post's author.
+function p_profile_gate($uid){
+ $u=(int)$uid;return "EXISTS(SELECT 1 FROM users profile_owner WHERE profile_owner.username=? AND NOT EXISTS(SELECT 1 FROM blocks pb WHERE (pb.blocker=$u AND pb.blocked=profile_owner.id) OR (pb.blocked=$u AND pb.blocker=profile_owner.id)) AND (profile_owner.id=$u OR profile_owner.priv=0 OR EXISTS(SELECT 1 FROM follows pf WHERE pf.follower_id=$u AND pf.followee_id=profile_owner.id AND pf.status=1)))";
+}
+function p_creator_summary($uid){
+ rl('creator_summary:'.$uid,20,60);
+ // Current cumulative counters on the owner's recent eligible posts; not activity recorded during the period.
+ $days=p_enum($_GET['days']??30,90);if(!in_array($days,[7,30,90],true))err('Invalid summary period');
+ $where='p.user_id=? AND p.publish_at>UNIX_TIMESTAMP()-? AND '.p_vis($uid);$args=[$uid,$days*86400];
+ $totals=q('SELECT COUNT(*) posts,COALESCE(SUM(p.like_c),0) likes,COALESCE(SUM(p.cmt_c),0) comments,COALESCE(SUM(p.save_c),0) saves,COALESCE(SUM(p.share_c),0) shares,COALESCE(SUM(p.view_c),0) views FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where,$args)->fetch();
+ $items=q('SELECT p.pk,IF(p.sensitive=1,\'Sensitive post\',LEFT(p.caption,120)) caption,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c,p.view_c FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' ORDER BY (CAST(p.like_c AS UNSIGNED)+p.cmt_c+p.save_c+p.share_c) DESC,p.publish_at DESC,p.id DESC LIMIT 10',$args)->fetchAll();
+ out(['days'=>$days,'metric'=>'current_counters_on_recent_posts','totals'=>array_map('intval',$totals),'items'=>$items]);
+}
+function p_grid_rows($uid){
+ return q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.user_id=? AND p.pinned_at IS NULL AND '.p_vis($uid).' ORDER BY COALESCE((SELECT 5000000000+g.rank_no FROM mv_post_grid_order g WHERE g.post_id=p.id),p.publish_at) DESC,p.id DESC LIMIT 100',[$uid])->fetchAll();
+}
+function p_grid_version($rows){return hash('sha256',json_encode(array_column($rows,'pk'),JSON_THROW_ON_ERROR));}
 function p_grid_order($uid,$in){
  global $db;$keys=$in['keys']??null;if(!is_array($keys)||count($keys)>100)err('Reorder up to 100 posts');
  foreach($keys as $k)if(!is_string($k)||!preg_match('/^[A-Za-z0-9]{11}$/D',$k))err('Invalid post');
  if(count(array_unique($keys))!==count($keys))err('Duplicate post');
  $db->beginTransaction();mv_lock_accounts($uid);$rows=[];
+ if(array_key_exists('version',$in)){$version=$in['version'];if(!is_string($version)||!preg_match('/^[a-f0-9]{64}$/D',$version)||!hash_equals(p_grid_version(p_grid_rows($uid)),$version))err('Grid changed. Reload before saving.',409);}
  if($keys){$ph=implode(',',array_fill(0,count($keys),'?'));$rows=q('SELECT p.id,p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND p.user_id=? AND p.pinned_at IS NULL AND '.p_vis($uid).' FOR UPDATE',array_merge($keys,[$uid]))->fetchAll();if(count($rows)!==count($keys))err('Only your available unpinned posts can be reordered',404);}
  q('DELETE g FROM mv_post_grid_order g JOIN mv_posts p ON p.id=g.post_id WHERE p.user_id=?',[$uid]);$ids=array_column($rows,'id','pk');$rank=count($keys);
  foreach($keys as $k)q('INSERT INTO mv_post_grid_order VALUES(?,?)',[$ids[$k],$rank--]);
@@ -871,8 +889,8 @@ function p_feed_page($a,$uid) {
     if($discover){$where.=' AND a.priv=0 AND p.audience=0 AND p.sensitive=0';if($a==='p_tag'){$tag=p_text($_GET['tag']??'',60);$where.=' AND EXISTS(SELECT 1 FROM mv_post_tags h WHERE h.post_id=p.id AND h.tag=?)';$params[]=mb_strtolower($tag);}}
     if($a==='p_search_posts'){$term=p_search_term($_GET['q']??'');if(mb_strlen($term)<2)return ['items'=>[],'cursor'=>null,'now'=>time()];$where.=' AND a.act=1 AND p.publish_at>UNIX_TIMESTAMP()-2592000 AND LOCATE(?,p.caption)>0';$params[]=$term;}
     $where.=p_home_following($a,$u);
-    if($a==='p_user'){$name=p_text($_GET['u']??'',20);$where.=' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))';$params[]=$name;$params[]=$name;}
-    if($a==='p_tagged'){$name=p_text($_GET['u']??'',20);$where.=" AND p.sensitive=0 AND EXISTS(SELECT 1 FROM mv_post_media m JOIN mv_post_media_tags mt ON mt.media_id=m.id JOIN users t ON t.id=mt.user_id LEFT JOIN mv_post_media_tag_details td ON td.media_id=mt.media_id AND td.user_id=mt.user_id WHERE m.post_id=p.id AND t.username=? AND t.act=1 AND (t.priv=0 OR t.id=$u) AND COALESCE(td.status,1)=1 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=$u) OR (b.blocker=p.user_id AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=p.user_id)))";$params[]=$name;}
+    if($a==='p_user'){$name=p_text($_GET['u']??'',20);$mode=$_GET['kind']??'all';if(!in_array($mode,['all','reels','quotes'],true))err('Invalid profile tab');$where.=' AND '.p_profile_gate($u).' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))';$params[]=$name;$params[]=$name;$params[]=$name;if($mode==='reels'){$where.=p_reel_filter();if(!p_reels_enabled())$where.=' AND 1=0';}if($mode==='quotes')$where.=' AND EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id)';}
+    if($a==='p_tagged'){$name=p_text($_GET['u']??'',20);$where.=' AND '.p_profile_gate($u);$params[]=$name;$where.=" AND p.sensitive=0 AND EXISTS(SELECT 1 FROM mv_post_media m JOIN mv_post_media_tags mt ON mt.media_id=m.id JOIN users t ON t.id=mt.user_id LEFT JOIN mv_post_media_tag_details td ON td.media_id=mt.media_id AND td.user_id=mt.user_id WHERE m.post_id=p.id AND t.username=? AND t.act=1 AND (t.priv=0 OR t.id=$u) AND COALESCE(td.status,1)=1 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=$u) OR (b.blocker=p.user_id AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=p.user_id)))";$params[]=$name;}
     if($a==='p_saved'){$where.=" AND EXISTS(SELECT 1 FROM mv_post_saves s WHERE s.user_id=$u AND s.post_id=p.id)";if(isset($_GET['collection'])&&$_GET['collection']!==''){$c=p_collection($_GET['collection'],$uid);$where.=' AND EXISTS(SELECT 1 FROM mv_post_collection_items ci WHERE ci.user_id=? AND ci.collection_id=? AND ci.post_id=p.id)';$params[]=$uid;$params[]=$c['id'];}}
     if($a==='p_manage'){$mode=$_GET['mode']??'archive';if(!in_array($mode,['archive','deleted','scheduled'],true))err('Invalid view');$where="p.user_id=$u AND ".($mode==='deleted'?'p.deleted_at IS NOT NULL AND p.deleted_at>=UNIX_TIMESTAMP()-2592000':($mode==='scheduled'?'p.deleted_at IS NULL AND p.publish_at>UNIX_TIMESTAMP() AND p.archived=0':'p.deleted_at IS NULL AND (p.archived=1 OR p.expires<=UNIX_TIMESTAMP())'));}
     $where.=p_feed_exclusions($a,$u);
@@ -1121,7 +1139,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -1161,7 +1179,7 @@ function posts_action($a,$in,$post) {
      p_review_enqueue(2,$target);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=2 AND target_id=? AND state=1',[$target]);
    });out(['ok'=>1]);
  }
- if($a==='p_grid_get'){$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.user_id=? AND p.pinned_at IS NULL AND '.p_vis($uid).' ORDER BY COALESCE((SELECT 5000000000+g.rank_no FROM mv_post_grid_order g WHERE g.post_id=p.id),p.publish_at) DESC,p.id DESC LIMIT 100',[$uid])->fetchAll();out(['items'=>p_cards($rows,$uid)]);}
+ if($a==='p_grid_get'){$rows=p_grid_rows($uid);out(['items'=>p_cards($rows,$uid),'version'=>p_grid_version($rows)]);}
  if($a==='p_wellbeing_get')out(p_wellbeing($uid)+['voice_comments'=>(bool)q('SELECT enabled FROM mv_post_voice_policy WHERE user_id=?',[$uid])->fetchColumn()]);
  if($a==='p_prompt')out(['prompt'=>p_wellbeing($uid)['prompts']?p_daily_prompt():null]);
  if($a==='p_memories')p_memories($uid);
@@ -1176,6 +1194,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_voice_add')p_voice_add($uid);
  if($a==='p_review_decide')p_review_actions($a,$in,$uid);
  if($a==='p_grid_order')p_grid_order($uid,$in);
+ if($a==='p_creator_summary')p_creator_summary($uid);
  if($a==='p_voice_policy'){q('INSERT INTO mv_post_voice_policy VALUES(?,?) ON DUPLICATE KEY UPDATE enabled=VALUES(enabled)',[$uid,!empty($in['enabled'])?1:0]);out(['ok'=>1]);}
  if($a==='p_wellbeing_set'){$minutes=p_enum($in['reminder']??0,120);if(!in_array($minutes,[0,15,30,45,60,90,120],true))err('Invalid reminder');q('INSERT INTO mv_post_wellbeing VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE memories=VALUES(memories),prompts=VALUES(prompts),hide_counts=VALUES(hide_counts),reminder=VALUES(reminder)',[$uid,!empty($in['memories'])?1:0,!empty($in['prompts'])?1:0,!empty($in['hide_counts'])?1:0,$minutes]);out(p_wellbeing($uid));}
  if(in_array($a,['p_chunk_start','p_chunk_put','p_chunk_finish','p_chunk_cancel'],true))p_upload_actions($a,$in,$uid);
@@ -1194,7 +1213,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_search_trending'){rl('searchtrend:'.$uid,12,60);out(['items'=>p_search_trending($uid)]);}
  if($a==='p_search_posts')rl('searchposts:'.$uid,30,60);
  if(in_array($a,['p_feed','p_feed_new','p_user','p_saved','p_manage','p_explore','p_tag','p_close_feed','p_tagged','p_search_posts'],true))p_feed($a,$uid);
- if($a==='p_profile_count'){$name=p_text($_GET['u']??'',20);$u=(int)$uid;rl('postprofilecount:'.$uid,60,60);$count=q('SELECT COUNT(*) FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))',[$name,$name])->fetchColumn();out(['count'=>(int)$count]);}
+ if($a==='p_profile_count'){$name=p_text($_GET['u']??'',20);$u=(int)$uid;rl('postprofilecount:'.$uid,60,60);$count=q('SELECT COUNT(*) FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' AND '.p_profile_gate($u).' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))',[$name,$name,$name])->fetchColumn();out(['count'=>(int)$count]);}
  if($a==='p_get'){$r=p_available($_GET['pk']??'',$uid);$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($uid),[$r['id']])->fetchAll();if(!$rows)err("This post isn't available",404);out(p_cards($rows,$uid)[0]);}
  if($a==='p_suggest'){
    $s=p_text($_GET['q']??'',60);if($s==='')out(['people'=>[],'tags'=>[]]);$like=str_replace(['!','%','_'],['!!','!%','!_'],$s).'%';

@@ -488,4 +488,14 @@ q('DELETE FROM mv_posts WHERE pk IN (?,?)',[$k1,$k2]);
  q('INSERT INTO mv_post_mutes VALUES(94,93)');check(!action(94,'p_search_posts',null,$query)['items']&&!in_array('searchfixture',action(94,'p_suggest',null,['q'=>'searchfixture'])['tags'],true),'muted author search and tags excluded');q('DELETE FROM mv_post_mutes WHERE user_id=94');
  q('INSERT INTO blocks VALUES(93,94)');check(!action(94,'p_search_posts',null,$query)['items'],'blocked author search excluded');q('DELETE FROM blocks WHERE blocker=93 AND blocked=94');
  q('DELETE FROM mv_posts WHERE user_id=93');q('DELETE FROM users WHERE id IN(93,94)');
+
+ // Dedicated profile fixtures; no production accounts.
+ q("INSERT INTO users(id,username,name,avatar,priv) VALUES(95,'profilefixture','Profile fixture','',0),(96,'profileviewer','Profile viewer','',0)");
+ $profileKeys=[];for($i=0;$i<3;$i++){$pk='F'.sprintf('%010d',$i);$profileKeys[]=$pk;q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at,like_c) VALUES(?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP(),?)',[$pk,95,bin2hex(random_bytes(16)),'Profile fixture '.$i,$i]);}
+ $grid=action(95,'p_grid_get');$reversed=array_reverse(array_column($grid['items'],'pk'));action(95,'p_grid_order',['keys'=>$reversed,'version'=>$grid['version']]);check(array_column(action(95,'p_grid_get')['items'],'pk')===$reversed,'versioned grid reorder persisted');action(95,'p_grid_order',['keys'=>[],'version'=>$grid['version']],[],409);
+ $summary=action(95,'p_creator_summary',null,['days'=>30]);check($summary['totals']['posts']===3&&$summary['totals']['likes']===3&&count($summary['items'])===3,'owner summary aggregates current eligible post counters');check(action(96,'p_creator_summary',null,['days'=>30,'u'=>'profilefixture'])['totals']['posts']===0,'creator summary ignores foreign owner parameter');
+ action(95,'p_creator_summary',null,['days'=>8],400);q('UPDATE users SET priv=1 WHERE id=95');check(!action(96,'p_user',null,['u'=>'profilefixture'])['items']&&action(96,'p_profile_count',null,['u'=>'profilefixture'])['count']===0,'private target profile grid and count denied');
+ q('INSERT INTO follows(follower_id,followee_id,status) VALUES(96,95,1)');check(count(action(96,'p_user',null,['u'=>'profilefixture'])['items'])===3,'approved follower can see eligible profile posts');check(!action(96,'p_user',null,['u'=>'profilefixture','kind'=>'quotes'])['items'],'quotes tab does not return ordinary posts');
+ q('INSERT INTO blocks VALUES(95,96)');check(!action(96,'p_user',null,['u'=>'profilefixture'])['items'],'blocked profile denied even with accepted follow');
+ q('DELETE FROM blocks WHERE blocker=95 AND blocked=96');q('DELETE FROM follows WHERE follower_id=96 AND followee_id=95');q('DELETE FROM mv_posts WHERE user_id=95');q('DELETE FROM users WHERE id IN(95,96)');
 echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";

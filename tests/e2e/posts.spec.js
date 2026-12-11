@@ -437,3 +437,8 @@ test('search tabs find public caption and hashtag, retain and clear recent searc
  await req(actor,'p_edit',{data:{pk:created.pk,audience:3}});await input.fill(term);await page.getByRole('button',{name:'Posts',exact:true}).click();await expect(page.locator('.mp-search-grid')).toContainText('Nothing here yet');await expect(page.locator('.mp-search-grid a[href="#/p/'+created.pk+'"]')).toHaveCount(0);
  }finally{await actor.close()}
 });
+
+test('owner profile exposes creator dashboard and quote tab',async({page})=>{
+ await uiLogin(page);const ctx=page.context(),created=await (await req(ctx,'p_create',{data:post('Dashboard fixture '+attempt())})).json();
+ await page.goto('/#/me');await expect(page.getByRole('button',{name:'Quotes',exact:true})).toBeVisible();await page.getByRole('button',{name:'Creator dashboard',exact:true}).click();const sheet=page.getByRole('dialog',{name:'Creator dashboard'});await expect(sheet).toContainText('Current totals for your available posts');await expect(sheet.locator('.mp-creator-row[href="#/p/'+created.pk+'"]')).toBeVisible();await sheet.getByRole('button',{name:'Dismiss sheet'}).click();await expect(sheet).toHaveCount(0);await page.getByRole('button',{name:'Quotes',exact:true}).click();await expect(page.locator('.mp-profile-grid-body')).not.toContainText('Dashboard fixture');
+});
