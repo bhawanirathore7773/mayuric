@@ -96,7 +96,7 @@ function mediaView(p){
   prev.setAttribute('aria-label','Previous media');next.setAttribute('aria-label','Next media');count.setAttribute('aria-live','polite');
   const buttons=p.media.map((_,i)=>{const b=btn('',()=>go(i),'mp-slide-dot');b.setAttribute('aria-label','Go to media '+(i+1));dots.append(b);return b});
   controls.append(prev,dots,count,next);w.append(controls);
-  const update=()=>{const next=w._mpMediaIndex();if(hasNotes&&Number(notes.dataset.pos)!==next){notes.dataset.pos=String(next);paintNotes(next)}index=next;const label=(index+1)+' / '+p.media.length;if(count.textContent!==label)count.textContent=label;prev.disabled=index===0;next.disabled=index===p.media.length-1;buttons.forEach((b,k)=>b.setAttribute('aria-current',String(k===index)))};
+  const update=()=>{const currentIndex=w._mpMediaIndex();if(hasNotes&&Number(notes.dataset.pos)!==currentIndex){notes.dataset.pos=String(currentIndex);paintNotes(currentIndex)}index=currentIndex;const label=(index+1)+' / '+p.media.length;if(count.textContent!==label)count.textContent=label;prev.disabled=index===0;next.disabled=index===p.media.length-1;buttons.forEach((b,k)=>b.setAttribute('aria-current',String(k===index)))};
   update();r.addEventListener('scroll',update,{passive:true});r.onkeydown=e=>{if(e.target!==r)return;if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();go(e.key==='Home'?0:e.key==='End'?p.media.length-1:w._mpMediaIndex()+(e.key==='ArrowRight'?1:-1))}};
  }
  if(sensitive){w.classList.add('mp-sensitive');r.inert=true;r.setAttribute('aria-hidden','true');r.tabIndex=-1;if(controls)controls.hidden=true;
