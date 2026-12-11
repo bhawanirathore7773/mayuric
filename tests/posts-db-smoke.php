@@ -276,12 +276,12 @@ $other=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_b
 action(2,'p_cmt_add',array_replace($comment,['pk'=>$other]),[],409);
 check(count(action(2,'p_cmt_list',null,['pk'=>$other])['items'])===0,'cross-post comment attempt conflict without mutation');
 action(1,'p_del',['pk'=>$other]);action(1,'p_purge',['pk'=>$other]);
-check((bool)q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention delivery');
+check((bool)q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND '.p_notif_post_key_sql().'=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention delivery');
 $cid=$list['items'][0]['id'];$row=q('SELECT user_id,created,UNIX_TIMESTAMP() now_db FROM mv_post_comments WHERE id=?',[$cid])->fetch();check((int)$row['user_id']===2&&abs((int)$row['now_db']-(int)$row['created'])<900,'fresh comment owner and DB clock');action(3,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Denied'],[],403);
 check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()===$comment['body'],'non-owner comment edit denied without mutation');
 $edit=['pk'=>$real,'comment'=>$cid,'body'=>'Edited without mention','expected_body'=>$comment['body'],'expected_edited_at'=>0];action(2,'p_cmt_edit',$edit);$editTime=q('SELECT edited_at FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn();action(2,'p_cmt_edit',$edit);check(q('SELECT edited_at FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()===$editTime,'conditional edit replay does not change timestamp');action(2,'p_cmt_edit',array_replace($edit,['body'=>'Stale overwrite']),[],409);action(3,'p_cmt_edit',$edit,[],403);
 check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()==='Edited without mention','owner comment edit persisted');
-check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention edit revoke');
+check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND '.p_notif_post_key_sql().'=?'.p_notif_where(3),[$real])->fetchColumn(),'real comment mention edit revoke');
 q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-901 WHERE id=?',[$cid]);action(2,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Too late'],[],403);check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()==='Edited without mention','expired comment edit denied without mutation');
 action(2,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam'],[],400);
 action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'harassment']);action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam']);
@@ -311,7 +311,7 @@ action(2,'p_cmt_list',null,['pk'=>$real,'focus'=>$replyId],404);
 action(2,'p_cmt_list',null,['pk'=>$real,'parent'=>$cid],404);action(2,'p_cmt_like',['pk'=>$real,'comment'=>$cid,'on'=>true],[],404);
 action(2,'p_cmt_add',array_replace($reply,['client_key'=>bin2hex(random_bytes(16))]),[],404);
 action(3,'p_report',['pk'=>$real,'comment'=>$replyId,'reason'=>'spam'],[],404);
-check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND n.data=?'.p_notif_where(3),[$real])->fetchColumn(),'quarantined thread mention notification suppressed');
+check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND '.p_notif_post_key_sql().'=?'.p_notif_where(3),[$real])->fetchColumn(),'quarantined thread mention notification suppressed');
 action(3,'p_review_decide',$decision,[],409);
 check((int)q('SELECT COUNT(*) FROM mv_post_review_log WHERE case_key=?',[$case['case_key']])->fetchColumn()===1,'stale duplicate decision adds no audit event');
 $case=array_values(array_filter(action(3,'p_review_list',null,['state'=>2])['items'],fn($x)=>$x['case_key']===$decision['case_key']))[0];
@@ -332,6 +332,16 @@ $pinRows=action(2,'p_cmt_list',null,['pk'=>$pinPost,'sort'=>'new'])['items'];$pi
 action(3,'p_cmt_pin',['pk'=>$pinPost,'comment'=>$pinA,'on'=>true],[],403);action(2,'p_cmt_pin',['pk'=>$pinPost,'comment'=>$pinA,'on'=>true]);action(2,'p_cmt_pin',['pk'=>$pinPost,'comment'=>$pinA,'on'=>true]);check((string)action(3,'p_cmt_list',null,['pk'=>$pinPost,'sort'=>'top'])['items'][0]['id']===(string)$pinA,'owner pin is idempotent and ranks first');
 action(2,'p_cmt_pin',['pk'=>$pinPost,'comment'=>$pinB,'on'=>true]);$pins=action(3,'p_cmt_list',null,['pk'=>$pinPost,'sort'=>'top'])['items'];check((string)$pins[0]['id']===(string)$pinB&&(int)$pins[0]['pinned']===1&&(int)$pins[1]['pinned']===0,'one visible top-level pin per post');
 action(2,'p_cmt_add',array_replace($comment,['pk'=>$pinPost,'body'=>'Nested reply','parent'=>$pinA,'client_key'=>bin2hex(random_bytes(16))]));$pinReply=action(2,'p_cmt_list',null,['pk'=>$pinPost,'parent'=>$pinA])['items'][0]['id'];action(2,'p_cmt_pin',['pk'=>$pinPost,'comment'=>$pinReply,'on'=>true],[],409);action(2,'p_cmt_pin',['pk'=>$pinPost,'comment'=>$pinB,'on'=>false]);check(!(int)action(2,'p_cmt_list',null,['pk'=>$pinPost,'sort'=>'top'])['items'][0]['pinned'],'owner can unpin');action(2,'p_del',['pk'=>$pinPost]);action(2,'p_purge',['pk'=>$pinPost]);
+// Two comments from the same actor must not share a notification identity.
+$eventPost=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Exact event fixture']))['pk'];
+foreach(['Event one @carol','Event two @carol'] as $body)action(2,'p_cmt_add',array_replace($comment,['pk'=>$eventPost,'body'=>$body,'client_key'=>bin2hex(random_bytes(16))]));
+$events=action(1,'p_cmt_list',null,['pk'=>$eventPost,'sort'=>'new'])['items'];$eventA=$events[1]['id'];$eventB=$events[0]['id'];
+$eventKeys=q("SELECT n.data FROM notifs n WHERE n.user_id=1 AND n.type='pcomment' AND ".p_notif_post_key_sql().'=?'.p_notif_where(1).' ORDER BY n.id',[$eventPost])->fetchAll(PDO::FETCH_COLUMN);
+check($eventKeys===[$eventPost.'/'.$eventA,$eventPost.'/'.$eventB],'same actor distinct exact comment event identities');
+action(2,'p_cmt_del',['pk'=>$eventPost,'comment'=>$eventB]);
+check(q("SELECT n.data FROM notifs n WHERE n.user_id=1 AND n.type='pcomment' AND ".p_notif_post_key_sql().'=?'.p_notif_where(1),[$eventPost])->fetchAll(PDO::FETCH_COLUMN)===[$eventPost.'/'.$eventA],'deleted exact event does not redirect to another visible comment');
+check(q("SELECT n.data FROM notifs n WHERE n.user_id=3 AND n.type='pcmention' AND ".p_notif_post_key_sql().'=?'.p_notif_where(3),[$eventPost])->fetchAll(PDO::FETCH_COLUMN)===[$eventPost.'/'.$eventA],'deleted exact mention event revoked independently');
+action(1,'p_del',['pk'=>$eventPost]);action(1,'p_purge',['pk'=>$eventPost]);
 // Quote path shares the durable publishing fence with the ordinary composer.
 $source=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Quote source','allow_remix'=>true]))['pk'];
 $quoteKey=bin2hex(random_bytes(16));$quote=['source'=>$source,'client_key'=>$quoteKey,'caption'=>'A quote','audience'=>0];

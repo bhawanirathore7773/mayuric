@@ -12,7 +12,7 @@ console.log('PASS reaction renderer allows only known emoji');
 const routeLine=html.split('\n').find(l=>l.startsWith('function safePushRoute('));assert(routeLine);
 vm.runInContext(routeLine,context);
 for(const h of ['https://evil.invalid','javascript:alert(1)','#/dm/<script>','#/p/short',null])assert.equal(context.safePushRoute(h),'#/home');
-assert.equal(context.safePushRoute('#/dm/alice'),'#/dm/alice');assert.equal(context.safePushRoute('#/p/AbCdEf12345'),'#/p/AbCdEf12345');
+assert.equal(context.safePushRoute('#/dm/alice'),'#/dm/alice');assert.equal(context.safePushRoute('#/p/AbCdEf12345'),'#/p/AbCdEf12345');assert.equal(context.safePushRoute('#/p/AbCdEf12345/42'),'#/p/AbCdEf12345/42');for(const h of ['#/p/AbCdEf12345/0','#/p/AbCdEf12345/1/2','#/p/AbCdEf12345/42?x=1','#/p/AbCdEf12345/012'])assert.equal(context.safePushRoute(h),'#/home');
 console.log('PASS browser notification route allowlist');
 const handlers={},scope='https://example.test/app/',shown=[];let closed=0,fetchReply={ok:false,status:401},focused=0,opened=null,message=null;
 const registration={scope,showNotification:async(t,o)=>shown.push({t,o}),getNotifications:async()=>[{close:()=>closed++}]};
@@ -25,7 +25,7 @@ async function dispatch(name,props={}){let work;handlers[name]({...props,waitUnt
  fetchReply={ok:true,json:async()=>({n:1,name:'Mayuric',body:'New activity',h:'https://evil.invalid'})};
  await dispatch('push');assert.equal(shown.length,1);assert.equal(shown[0].o.data.h,'#/home');
  await dispatch('notificationclick',{notification:{close(){},data:{h:'#/dm/alice'}}});
- assert.equal(focused,1);assert.equal(message.go,'#/dm/alice');assert.equal(opened,null);
+ assert.equal(focused,1);assert.equal(message.go,'#/dm/alice');assert.equal(opened,null);await dispatch('notificationclick',{notification:{close(){},data:{h:'#/p/AbCdEf12345/42'}}});assert.equal(message.go,'#/p/AbCdEf12345/42');
  await dispatch('message',{source:{url:'https://evil.invalid/'},data:{type:'clear-private-notifications'}});assert.equal(closed,0);
  await dispatch('message',{source:{url:scope},data:{type:'clear-private-notifications'}});assert.equal(closed,1);
  console.log('PASS worker suppresses unauthenticated pushes, scopes clients and clears notifications');

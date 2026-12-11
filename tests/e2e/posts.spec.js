@@ -209,6 +209,7 @@ test('offline poll and comment recovery, account reports and comment notificatio
    expect(groups).toHaveLength(1);expect(Number(groups[0].mpOthers)).toBe(82);
    const n=alerts.find(n=>n.type==='pcomment'&&n.data===created.pk);
    expect(n.comment_id).toBe(String(id));
+   const secondBody='Second exact event '+attempt();await req(ctx,'p_cmt_add',{data:{pk:created.pk,parent:0,body:secondBody,client_key:attempt()}});const secondId=(await (await req(owner,'p_cmt_list',{params:{pk:created.pk}})).json()).items.find(x=>x.body===secondBody).id;const both=(await (await req(owner,'notifs')).json()).filter(x=>x.type==='pcomment'&&x.data===created.pk);expect(both.map(x=>x.comment_id).sort()).toEqual([String(id),String(secondId)].sort());await req(ctx,'p_cmt_del',{data:{pk:created.pk,comment:secondId}});const remaining=(await (await req(owner,'notifs')).json()).filter(x=>x.type==='pcomment'&&x.data===created.pk);expect(remaining.map(x=>x.comment_id)).toEqual([String(id)]);
    const ownerPage=await owner.newPage();await restrictExternal(owner);
    await ownerPage.goto('/#/p/'+created.pk+'/'+id);
    await expect(ownerPage.getByRole('dialog',{name:'Comments'})).toContainText(body);

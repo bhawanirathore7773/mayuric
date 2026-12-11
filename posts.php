@@ -251,7 +251,7 @@ function p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid){
  foreach(array_diff($old,$users) as $target)q('DELETE FROM mv_post_comment_mentions WHERE comment_id=? AND user_id=?',[$cid,$target]);
  $push=[];foreach($users as $target){
    if(!q('INSERT IGNORE INTO mv_post_comment_mentions VALUES(?,?)',[$cid,$target])->rowCount())continue;
-   if(q('SELECT 1 FROM mv_post_comments cm JOIN mv_posts p ON p.id=cm.post_id JOIN users a ON a.id=p.user_id WHERE cm.id=? AND p.id=? AND '.p_vis($target).' AND '.p_comment_visible('cm',$target),[$cid,$id])->fetchColumn()&&p_notify($target,'pcmention',$pk))$push[]=$target;
+   if(q('SELECT 1 FROM mv_post_comments cm JOIN mv_posts p ON p.id=cm.post_id JOIN users a ON a.id=p.user_id WHERE cm.id=? AND p.id=? AND '.p_vis($target).' AND '.p_comment_visible('cm',$target),[$cid,$id])->fetchColumn()&&p_notify($target,'pcmention',$pk,$cid))$push[]=$target;
  }
  return $push;
 }
@@ -549,15 +549,23 @@ function p_tags($id,$caption) {
     q('DELETE FROM mv_post_tags WHERE post_id=?',[$id]);
     foreach($tags as $t){if(class_exists('Normalizer'))$t=Normalizer::normalize($t,Normalizer::FORM_KC);q('INSERT IGNORE INTO mv_post_tags VALUES(?,?)',[$id,mb_strtolower($t)]);}
 }
+// Exact event keys fit the installed legacy VARCHAR(40) without schema changes.
+function p_notif_post_key_sql(){
+ return "(CASE WHEN n.type IN('pcomment','preply','pcmention') THEN SUBSTRING_INDEX(n.data,'/',1) ELSE n.data END)";
+}
+function p_notif_comment_match($alias){
+ return "(n.data=p.pk OR n.data=CONCAT(p.pk,'/',$alias.id))";
+}
 function p_notif_where($uid) {
  $types="n.type IN('plike','pcomment','preply','pmention','pcmention','pquote','pcollab')";if(!p_enabled())return ' AND NOT ('.$types.')';$u=(int)$uid;
  // Re-check recipient and actor access. Actor may have unfollowed or been removed from Close Friends.
- return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=n.data AND '.p_vis($u).' AND (n.type<>\'plike\' OR EXISTS(SELECT 1 FROM mv_post_reacts nr WHERE nr.post_id=p.id AND nr.user_id=n.actor)) AND (n.type NOT IN(\'pcomment\',\'preply\') OR EXISTS(SELECT 1 FROM mv_post_comments nc WHERE nc.post_id=p.id AND nc.user_id=n.actor AND ((n.type=\'pcomment\' AND nc.parent_id IS NULL) OR (n.type=\'preply\' AND nc.parent_id IS NOT NULL)) AND '.p_comment_visible('nc',$u).')) AND (n.type<>\'pcmention\' OR EXISTS(SELECT 1 FROM mv_post_comment_mentions mm JOIN mv_post_comments cm ON cm.id=mm.comment_id WHERE cm.post_id=p.id AND cm.user_id=n.actor AND mm.user_id='.$u.' AND '.p_comment_visible('cm',$u).')) AND (n.type<>\'pmention\' OR EXISTS(SELECT 1 FROM mv_post_mentions pm WHERE pm.post_id=p.id AND pm.user_id='.$u.' AND n.actor=p.user_id)) AND (n.type<>\'pcollab\' OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND c.user_id='.$u.' AND c.status=0 AND '.p_collab_eligible().')) AND (n.type<>\'pquote\' OR EXISTS(SELECT 1 FROM mv_post_quotes z JOIN mv_posts src ON src.id=z.source_id JOIN users sa ON sa.id=src.user_id JOIN mv_post_remix_prefs mp ON mp.post_id=src.id AND mp.enabled=1 WHERE z.post_id=p.id AND src.user_id='.$u.' AND sa.priv=0 AND src.audience=0 AND src.sensitive=0 AND src.deleted_at IS NULL AND src.archived=0 AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type=0 AND sr.target_id=src.id AND sr.state=2) AND src.publish_at<=UNIX_TIMESTAMP() AND (src.expires IS NULL OR src.expires>UNIX_TIMESTAMP()))) AND NOT EXISTS(SELECT 1 FROM blocks ab WHERE (ab.blocker=n.actor AND ab.blocked=p.user_id) OR (ab.blocked=n.actor AND ab.blocker=p.user_id)) AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
+ return ' AND (NOT ('.$types.') OR (EXISTS(SELECT 1 FROM users actor WHERE actor.id=n.actor) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=n.actor AND b.blocked='.$u.') OR (b.blocked=n.actor AND b.blocker='.$u.')) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes m WHERE m.user_id='.$u.' AND m.peer_id=n.actor) AND NOT EXISTS(SELECT 1 FROM mv_post_prefs pref WHERE pref.user_id='.$u.' AND pref.quiet=1) AND EXISTS(SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk='.p_notif_post_key_sql().' AND '.p_vis($u).' AND (n.type<>\'plike\' OR EXISTS(SELECT 1 FROM mv_post_reacts nr WHERE nr.post_id=p.id AND nr.user_id=n.actor)) AND (n.type NOT IN(\'pcomment\',\'preply\') OR EXISTS(SELECT 1 FROM mv_post_comments nc WHERE nc.post_id=p.id AND nc.user_id=n.actor AND '.p_notif_comment_match('nc').' AND ((n.type=\'pcomment\' AND nc.parent_id IS NULL) OR (n.type=\'preply\' AND nc.parent_id IS NOT NULL)) AND '.p_comment_visible('nc',$u).')) AND (n.type<>\'pcmention\' OR EXISTS(SELECT 1 FROM mv_post_comment_mentions mm JOIN mv_post_comments cm ON cm.id=mm.comment_id WHERE cm.post_id=p.id AND cm.user_id=n.actor AND mm.user_id='.$u.' AND '.p_notif_comment_match('cm').' AND '.p_comment_visible('cm',$u).')) AND (n.type<>\'pmention\' OR EXISTS(SELECT 1 FROM mv_post_mentions pm WHERE pm.post_id=p.id AND pm.user_id='.$u.' AND n.actor=p.user_id)) AND (n.type<>\'pcollab\' OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND c.user_id='.$u.' AND c.status=0 AND '.p_collab_eligible().')) AND (n.type<>\'pquote\' OR EXISTS(SELECT 1 FROM mv_post_quotes z JOIN mv_posts src ON src.id=z.source_id JOIN users sa ON sa.id=src.user_id JOIN mv_post_remix_prefs mp ON mp.post_id=src.id AND mp.enabled=1 WHERE z.post_id=p.id AND src.user_id='.$u.' AND sa.priv=0 AND src.audience=0 AND src.sensitive=0 AND src.deleted_at IS NULL AND src.archived=0 AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type=0 AND sr.target_id=src.id AND sr.state=2) AND src.publish_at<=UNIX_TIMESTAMP() AND (src.expires IS NULL OR src.expires>UNIX_TIMESTAMP()))) AND NOT EXISTS(SELECT 1 FROM blocks ab WHERE (ab.blocker=n.actor AND ab.blocked=p.user_id) OR (ab.blocked=n.actor AND ab.blocker=p.user_id)) AND (n.actor=p.user_id OR (p.audience IN(0,1,2) AND ((a.priv=0 AND p.audience=0) OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=n.actor AND f.followee_id=p.user_id AND f.status=1)) AND (p.audience<>2 OR EXISTS(SELECT 1 FROM mv_post_cf c WHERE c.user_id=p.user_id AND c.peer_id=n.actor)))))))';
 }
-function p_notify($to,$type,$pk) {
+function p_notify($to,$type,$pk,$comment=null) {
     global $uid;if($to==$uid||is_blocked($uid,$to))return false;
     if(q('SELECT 1 FROM mv_post_mutes WHERE user_id=? AND peer_id=?',[$to,$uid])->fetchColumn())return false;
     if(q('SELECT quiet FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn())return false;
+    if(in_array($type,['pcomment','preply','pcmention'],true)){if(!preg_match('/^[1-9][0-9]{0,18}$/D',(string)$comment))throw new LogicException('Missing comment event identity');$pk.='/'.$comment;}
     notify($to,$type,$uid,$pk);return true;
 }
 function p_event_push($to,$data) { global $uid;finish($data);if($to!=$uid){try{push_to($to);}catch(Throwable $e){error_log('Mayuric post push: '.$e->getMessage());}}exit; }
@@ -990,7 +998,7 @@ function p_voice_add($uid){
  if($old){if((int)$old['post_id']!==(int)$id||(int)$old['parent_id']!==$parent||$old['digest']!==$hash)err('Comment attempt already used',409);$db->commit();out(['ok'=>1]);}
  if(((int)q('SELECT COALESCE(SUM(OCTET_LENGTH(v.audio)),0) FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.user_id=?',[$uid])->fetchColumn())+strlen($data)>20000000)err('Voice comment storage limit reached',429);
  q('INSERT INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),0)',[$id,$uid,$parent?:null,$key,'Voice comment']);
- $cid=$db->lastInsertId();q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$cid,$hash,$types[$mime],$data]);q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk);$db->commit();if($notify)p_event_push($to,['ok'=>1]);out(['ok'=>1]);
+ $cid=$db->lastInsertId();q('INSERT INTO mv_post_voice VALUES(?,?,?,?)',[$cid,$hash,$types[$mime],$data]);q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk,$cid);$db->commit();if($notify)p_event_push($to,['ok'=>1]);out(['ok'=>1]);
 }
 
 function p_wellbeing($uid){
@@ -1226,7 +1234,7 @@ function posts_action($a,$in,$post) {
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
    $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
-   if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk);}$targets=p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid);}break;
+   if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$notify=p_notify($to,$parent?'preply':'pcomment',$pk,$cid);}$targets=p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid);}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
    $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body,parent_id,edited_at,(created>=UNIX_TIMESTAMP()-900) editable_now FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if($a==='p_cmt_del'&&$c&&$c['deleted_at']&&($uid==$c['user_id']||$uid==$to)&&!is_blocked($uid,$c['user_id']))break;
@@ -1266,7 +1274,7 @@ function p_deleted_account_cleanup($target){
   q('DELETE FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target]);
   q('DELETE FROM mv_post_review WHERE target_type=2 AND target_id=?',[$target]);
   q('DELETE FROM notifs WHERE type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\') AND (user_id=? OR actor=?)',[$target,$target]);
-  q('DELETE n FROM notifs n JOIN mv_posts p ON p.pk=n.data WHERE p.user_id=? AND n.type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\')',[$target]);
+  q('DELETE n FROM notifs n JOIN mv_posts p ON p.pk='.p_notif_post_key_sql().' WHERE p.user_id=? AND n.type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\')',[$target]);
   q('DELETE FROM mv_posts WHERE user_id=?',[$target]);
   q('DELETE r FROM mv_post_reports r LEFT JOIN mv_posts p ON r.target_type=0 AND p.id=r.target_id LEFT JOIN mv_post_comments c ON r.target_type=1 AND c.id=r.target_id WHERE (r.target_type=0 AND p.id IS NULL) OR (r.target_type=1 AND c.id IS NULL)');
   q('DELETE r FROM mv_post_review r LEFT JOIN mv_posts p ON r.target_type=0 AND p.id=r.target_id LEFT JOIN mv_post_comments c ON r.target_type=1 AND c.id=r.target_id WHERE (r.target_type=0 AND p.id IS NULL) OR (r.target_type=1 AND c.id IS NULL)');
