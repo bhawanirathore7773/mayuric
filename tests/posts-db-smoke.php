@@ -116,6 +116,26 @@ q('INSERT INTO stories(user_id,file,music,exp) VALUES(1,NULL,?,UNIX_TIMESTAMP()+
 check(mv_story_gc_one($audioFile,fn($name)=>throw new LogicException('referenced bytes must not be removed')),'shared legacy reference protects bytes');
 mv_story_delete_locked($shared,1);
 check(mv_story_gc_one($audioFile,fn($name)=>true)&&!(int)q('SELECT COUNT(*) FROM mv_story_gc')->fetchColumn(),'last reference deletion requeues cleanup');
+check(!mv_story_archive_auto(1)&&!mv_story_archive_auto(2),'automatic archive off by default and account isolated');
+denies(fn()=>mv_story_archive_set_auto(1,true),503,'disabled feature cannot opt in');
+denies(fn()=>mv_story_archive_set_auto(1,'true'),400,'archive preference rejects non-boolean');
+q("UPDATE settings SET v='1' WHERE k='mv_story_archive'");
+check(mv_story_archive_set_auto(1,true)&&mv_story_archive_auto(1)&&!mv_story_archive_auto(2),'explicit opt-in applies only to owner');
+$autoPublish=function($uid){return mv_db_transaction(function()use($uid,$db){mv_lock_accounts($uid);q('INSERT INTO stories(user_id,exp) VALUES(?,UNIX_TIMESTAMP()+86400)',[$uid]);$sid=(int)$db->lastInsertId();return [$sid,mv_story_archive_on_publish_locked($uid,$sid)];});};
+[$autoId,$autoStatus]=$autoPublish(1);[$otherId,$otherStatus]=$autoPublish(2);
+check($autoStatus==='saved'&&$otherStatus==='off','new publish saves only opted-in account');
+$retain=q('SELECT retain_until FROM mv_story_archive WHERE story_id=?',[$autoId])->fetchColumn();
+check(mv_db_transaction(function()use($autoId){mv_lock_accounts(1);return mv_story_archive_add_locked(1,$autoId);})==='saved'&&$retain===q('SELECT retain_until FROM mv_story_archive WHERE story_id=?',[$autoId])->fetchColumn(),'manual retry does not extend retention');
+check(mv_db_transaction(function()use($autoId){mv_lock_accounts(2);return mv_story_archive_add_locked(2,$autoId);})==='expired','archive insertion rejects non-owner');
+$archiveFixtureIds=[$autoId,$otherId];for($n=0;$n<99;$n++){[$newId,$status]=$autoPublish(1);check($status==='saved','auto archive capacity '.$n);$archiveFixtureIds[]=$newId;}
+[$fullId,$fullStatus]=$autoPublish(1);$archiveFixtureIds[]=$fullId;
+check($fullStatus==='full'&&(bool)q('SELECT 1 FROM stories WHERE id=?',[$fullId])->fetchColumn()&&100===(int)q('SELECT COUNT(*) FROM mv_story_archive WHERE user_id=1')->fetchColumn(),'full archive does not block publish or evict saved stories');
+check(!mv_story_archive_set_auto(1,false)&&!mv_story_archive_auto(1),'opt-out persisted');
+[$offId,$offStatus]=$autoPublish(1);$archiveFixtureIds[]=$offId;
+check($offStatus==='off'&&100===(int)q('SELECT COUNT(*) FROM mv_story_archive WHERE user_id=1')->fetchColumn(),'opt-out preserves previous archives');
+mv_story_archive_set_auto(1,true);q("UPDATE settings SET v='0' WHERE k='mv_story_archive'");
+[$disabledId,$disabledStatus]=$autoPublish(1);$archiveFixtureIds[]=$disabledId;check($disabledStatus==='off','global switch stops auto saves');
+mv_story_archive_set_auto(1,false);foreach($archiveFixtureIds as $fixtureId){q('DELETE FROM mv_story_archive WHERE story_id=?',[$fixtureId]);q('DELETE FROM stories WHERE id=?',[$fixtureId]);}
 check(!mv_story_name('../config.php')&&!mv_story_name([$storyFile])&&!mv_story_name(str_repeat('a',32).'.php'),'story filename traversal and unexpected types rejected');
 $chatFile=str_repeat('c',20).'.jpg';$voiceFile=str_repeat('d',32).'.webm';$pattern='[[img:'.$chatFile.':%';$exact='[[img:'.$chatFile.']]';
 q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(1,2,?),(1,2,?)',[$exact,'[[voice:'.$voiceFile.':3]]']);

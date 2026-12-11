@@ -353,22 +353,23 @@ case 'tracks':
  $lib=array_values(array_filter($lib,fn($x)=>is_array($x)&&isset($x['id'],$x['title'])&&preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$x['id'])&&is_file(__DIR__.'/music/'.substr($x['id'],2))));
  out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE audience<>1 AND music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
 case 's_archive_config':
- if($post)err('GET required',405);out(['enabled'=>mv_story_archive_enabled()]);
+ if($post)err('GET required',405);out(['enabled'=>mv_story_archive_enabled(),'auto'=>mv_story_archive_auto($uid)]);
+case 's_archive_pref':
+ if(!$post)err('POST required',405);rl('storyarchivepref:'.$uid,20,60);out(['auto'=>mv_story_archive_set_auto($uid,$in['on']??null)]);
 case 's_archive_media':
- if($post)err('GET required',405);rl('storymedia:'.$uid,360,60);mv_story_archive_stream($_GET['f']??null,$uid);
+ if($post)err('GET required',405);if(isset($_GET['account'])&&$_GET['account']!==(string)$uid)err('Not found',404);rl('storymedia:'.$uid,360,60);mv_story_archive_stream($_GET['f']??null,$uid);
 case 's_archive_list':
  if($post)err('GET required',405);if(!mv_story_archive_enabled())err('Archive unavailable',503);rl('storyarchive:'.$uid,30,60);
- out(['items'=>q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.created,s.exp,r.retain_until FROM mv_story_archive r JOIN stories s ON s.id=r.story_id AND s.user_id=r.user_id WHERE r.user_id=? AND r.retain_until>UNIX_TIMESTAMP() ORDER BY s.created DESC,s.id DESC LIMIT 100',[$uid])->fetchAll())]);
+ out(['auto'=>mv_story_archive_auto($uid),'items'=>q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.created,s.exp,r.retain_until FROM mv_story_archive r JOIN stories s ON s.id=r.story_id AND s.user_id=r.user_id WHERE r.user_id=? AND r.retain_until>UNIX_TIMESTAMP() ORDER BY s.created DESC,s.id DESC LIMIT 100',[$uid])->fetchAll())]);
 case 's_archive_set':
  if(!$post)err('POST required',405);if(!mv_story_archive_enabled())err('Archive unavailable',503);rl('storyarchiveset:'.$uid,30,60);
  $sid=p_comment_id($in['id']??0);if(!is_bool($in['on']??null))err('Invalid archive choice');$on=$in['on'];
  mv_db_transaction(function()use($uid,$sid,$on){
   mv_lock_accounts($uid);$s=q('SELECT id,exp FROM stories WHERE id=? AND user_id=? FOR UPDATE',[$sid,$uid])->fetch();if(!$s)err('Story unavailable',404);
   if(!$on){q('DELETE FROM mv_story_archive WHERE story_id=? AND user_id=?',[$sid,$uid]);return;}
-  if(q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP()',[$sid,$uid])->fetchColumn())return;
-  if(!q('SELECT 1 FROM stories WHERE id=? AND exp>UNIX_TIMESTAMP()',[$sid])->fetchColumn())err('Save before the story expires',409);
-  if((int)q('SELECT COUNT(*) FROM mv_story_archive WHERE user_id=? AND retain_until>UNIX_TIMESTAMP()',[$uid])->fetchColumn()>=100)err('Archive limit reached',409);
-  q('INSERT INTO mv_story_archive(story_id,user_id,retain_until) VALUES(?,?,UNIX_TIMESTAMP()+7776000) ON DUPLICATE KEY UPDATE retain_until=VALUES(retain_until)',[$sid,$uid]);
+  $result=mv_story_archive_add_locked($uid,$sid);
+  if($result==='expired')err('Save before the story expires',409);
+  if($result==='full')err('Archive limit reached',409);
  });out(['ok'=>1]);
 case 's_media':
  if($post)err('GET required',405);rl('storymedia:'.$uid,360,60);mv_story_stream($_GET['f']??null,$uid);
@@ -402,7 +403,7 @@ case 's_post':
   $mime=mv_upload_check($a,6000000);if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
   $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!move_uploaded_file($a['tmp_name'],$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
- $sid=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db){q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);$friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1&&!$friends)err('Add at least one Close Friend');q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);$sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);return $sid;});$stored=true;$go=[];
+ [$sid,$archiveStatus]=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db){mv_lock_accounts($uid);$friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1&&!$friends)err('Add at least one Close Friend');q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);$sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);return [$sid,mv_story_archive_on_publish_locked($uid,$sid)];});$stored=true;$go=[];
  if(isset($_POST['layout'])){try{$lay=story_layout_clean(json_decode((string)$_POST['layout'],true));lz(STORY_LAYOUT,fn()=>q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,json_encode($lay)]));}catch(Throwable $e){}}
  foreach(array_slice(array_unique(array_map(fn($x)=>strtolower((string)$x),(array)json_decode((string)($_POST['ment']??'[]'),true))),0,5) as $un){
   $m=q('SELECT id FROM users WHERE username=?',[$un])->fetch();
@@ -410,7 +411,7 @@ case 's_post':
   q('INSERT IGNORE INTO story_mentions VALUES(?,?)',[$sid,(int)$m['id']]);notify((int)$m['id'],'smention',$uid,(string)$sid);
   if(!q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[(int)$m['id']])->fetch())$go[]=(int)$m['id'];
  }
- finish(['id'=>$sid]);set_time_limit(25);foreach($go as $w){try{push_to($w);}catch(Throwable $e){}}exit;
+ finish(['id'=>$sid,'archive'=>$archiveStatus]);set_time_limit(25);foreach($go as $w){try{push_to($w);}catch(Throwable $e){}}exit;
 case 's_tray':
  if(mt_rand(1,12)===1){
   foreach(q('SELECT s.id FROM stories s WHERE s.exp<UNIX_TIMESTAMP()-600 AND NOT EXISTS(SELECT 1 FROM mv_story_archive r WHERE r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP()) LIMIT 50')->fetchAll() as $o)mv_story_delete_locked((int)$o['id'],null);

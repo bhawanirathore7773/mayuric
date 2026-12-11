@@ -15,6 +15,33 @@ function mv_story_media_allowed($name,$uid){
  return (bool)q('SELECT 1 FROM stories s WHERE (s.file=? OR s.music=?) AND '.mv_story_visible($uid).' LIMIT 1',[$name,'u:'.$name])->fetchColumn();
 }
 function mv_story_archive_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_story_archive'")->fetchColumn()==='1';}
+// The legacy account ID is INT UNSIGNED; the per-user key fits settings.k.
+function mv_story_archive_auto_key($uid){return 'msa:'.(int)$uid;}
+function mv_story_archive_auto($uid){return (string)q('SELECT v FROM settings WHERE k=?',[mv_story_archive_auto_key($uid)])->fetchColumn()==='1';}
+function mv_story_archive_set_auto($uid,$on){
+ if(!is_bool($on))err('Invalid archive preference',400);
+ return mv_db_transaction(function()use($uid,$on){
+  mv_lock_accounts($uid);
+  if($on&&!mv_story_archive_enabled())err('Archive unavailable',503);
+  $key=mv_story_archive_auto_key($uid);
+  if($on)q("INSERT INTO settings(k,v) VALUES(?,'1') ON DUPLICATE KEY UPDATE v='1'",[$key]);
+  else q('DELETE FROM settings WHERE k=?',[$key]);
+  return $on;
+ });
+}
+// Caller holds the owner's account lock and owns or has just inserted the story row.
+// Never refresh an existing receipt's retention on repeated saves.
+function mv_story_archive_add_locked($uid,$sid){
+ if(q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP()',[$sid,$uid])->fetchColumn())return 'saved';
+ if(!q('SELECT 1 FROM stories WHERE id=? AND user_id=? AND exp>UNIX_TIMESTAMP()',[$sid,$uid])->fetchColumn())return 'expired';
+ if((int)q('SELECT COUNT(*) FROM mv_story_archive WHERE user_id=? AND retain_until>UNIX_TIMESTAMP()',[$uid])->fetchColumn()>=100)return 'full';
+ q('INSERT INTO mv_story_archive(story_id,user_id,retain_until) VALUES(?,?,UNIX_TIMESTAMP()+7776000) ON DUPLICATE KEY UPDATE retain_until=VALUES(retain_until)',[$sid,$uid]);
+ return 'saved';
+}
+function mv_story_archive_on_publish_locked($uid,$sid){
+ if(!mv_story_archive_enabled()||!mv_story_archive_auto($uid))return 'off';
+ return mv_story_archive_add_locked($uid,$sid);
+}
 function mv_story_archive_media_allowed($name,$uid){
  if(!mv_story_name($name)||!mv_story_archive_enabled())return false;
  return (bool)q('SELECT 1 FROM stories s JOIN mv_story_archive r ON r.story_id=s.id AND r.user_id=s.user_id JOIN users u ON u.id=s.user_id WHERE s.user_id=? AND r.retain_until>UNIX_TIMESTAMP() AND (s.file=? OR s.music=?) LIMIT 1',[$uid,$name,'u:'.$name])->fetchColumn();
