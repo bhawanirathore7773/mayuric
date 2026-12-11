@@ -7,6 +7,7 @@ if(($argv[1]??'')==='rollback-session'){
  // Dedicated disposable identity; do not reset or weaken production rate limits.
  $un='roll_'.bin2hex(random_bytes(6));$token=bin2hex(random_bytes(32));$db->beginTransaction();try{$s=$db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)');$s->execute([$un,'Rollback fixture',password_hash(bin2hex(random_bytes(24)),PASSWORD_DEFAULT)]);$uid=(int)$db->lastInsertId();$s=$db->prepare('INSERT INTO tokens(h,user_id,exp) VALUES(?,?,UNIX_TIMESTAMP()+3600)');$s->execute([hash('sha256',$token),$uid]);$db->commit();echo $un.' '.$token.PHP_EOL;}catch(Throwable $e){$db->rollBack();throw $e;}exit;
 }
+if(in_array($argv[1]??'',['reels-enable','reels-disable'],true)){$s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_reels_enabled',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$argv[1]==='reels-enable'?'1':'0']);exit;}
 if(in_array($argv[1]??'',['enable','disable'],true)){
  $value=$argv[1]==='enable'?'1':'0';
  $stmt=$db->prepare("UPDATE settings SET v=? WHERE k='mv_posts_enabled'");$stmt->execute([$value]);

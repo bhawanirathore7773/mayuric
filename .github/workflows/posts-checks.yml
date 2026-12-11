@@ -123,6 +123,8 @@ jobs:
         run: |
           npm install --ignore-scripts --no-audit --no-fund
           npx --no-install playwright install --with-deps ${{ matrix.engine }}
+      - name: Install synthetic video fixture generator
+        run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Start isolated application
         run: |
           set -eu

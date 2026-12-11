@@ -131,3 +131,6 @@ Added bounded, backwards-compatible rotation metadata for text, mention group, s
 
 ### Independent Story mentions and isolated rollback identity
 New stories store up to five independent mention transforms, sanitized on the server and returned only for actual stored mention recipients. Legacy grouped stories retain their old layout. The clip range announces its selected time interval. The disposable Chromium rollback script creates a dedicated short-lived fixture token through the CLI-only CI fixture, then exercises real cookie authentication and existing disable/restore checks; no runtime auth/rate-limit change. Physical touch and licensed audio acceptance remain external gates.
+
+## Reels player interaction pass
+Added accessible timeline seeking, explicit play/pause, preservation of manual pause across modal/visibility transitions, active-reel playback guards, and corrected pagination continuation after ranked pages. Enabled-state browser regression creates a real two-second synthetic MP4 and poster, verifies public eligibility and private denial, and checks playback controls. The flag remains off by default. FFmpeg is test-only; no production dependency. Full multi-clip capture/edit/export, mixed music, remix, captions, retention ranking and device acceptance are still outstanding.
