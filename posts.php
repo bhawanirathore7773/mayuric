@@ -230,18 +230,43 @@ function p_review_actions($a,$in,$uid){
  }
  err('Not available',404);
 }
-function p_comment_mod_gate($alias){
- return "NOT EXISTS(SELECT 1 FROM mv_post_review cr WHERE cr.target_type=1 AND cr.target_id=$alias.id AND cr.state=2) AND ($alias.parent_id IS NULL OR NOT EXISTS(SELECT 1 FROM mv_post_review pr WHERE pr.target_type=1 AND pr.target_id=$alias.parent_id AND pr.state=2))";
+// Root depth 0, up to three reply levels. Every ancestor must remain
+// in the same post, exist, precede the child, and pass its own visibility gate.
+function p_nested_comments(){return (string)q("SELECT v FROM settings WHERE k='mv_nested_comments'")->fetchColumn()==='1';}
+function p_comment_chain($alias,$viewer,$remaining=3,$moderation=true,$ownHidden=false){
+ $u=$viewer===null?null:(int)$viewer;
+ $visible="$alias.deleted_at IS NULL AND (".$alias.".hidden=0".($ownHidden&&$u!==null?" OR $alias.user_id=$u":"").") AND EXISTS(SELECT 1 FROM users cmu WHERE cmu.id=$alias.user_id)";
+ if($moderation)$visible.=" AND NOT EXISTS(SELECT 1 FROM mv_post_review cr WHERE cr.target_type=1 AND cr.target_id=$alias.id AND cr.state=2)";
+ if($u!==null)$visible.=" AND NOT EXISTS(SELECT 1 FROM blocks cb WHERE (cb.blocker=$u AND cb.blocked=$alias.user_id) OR (cb.blocked=$u AND cb.blocker=$alias.user_id))";
+ if($remaining===0)return "($visible AND $alias.parent_id IS NULL)";
+ $parent='ca'.$remaining;
+ return "($visible AND ($alias.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments $parent WHERE $parent.id=$alias.parent_id AND $parent.post_id=$alias.post_id AND $parent.id<$alias.id AND ".p_comment_chain($parent,$viewer,$remaining-1,true,false).")))";
+}
+function p_comment_visible($alias,$viewer,$moderation=true,$ownHidden=false){
+ return p_comment_chain($alias,$viewer,3,$moderation,$ownHidden);
 }
 function p_recount_comments($id){
- q('UPDATE mv_posts p SET cmt_c=(SELECT COUNT(*) FROM mv_post_comments c WHERE c.post_id=p.id AND c.deleted_at IS NULL AND c.hidden=0 AND '.p_comment_mod_gate('c').' AND EXISTS(SELECT 1 FROM users cu WHERE cu.id=c.user_id) AND (c.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments cp JOIN users pu ON pu.id=cp.user_id WHERE cp.id=c.parent_id AND cp.post_id=c.post_id AND cp.deleted_at IS NULL AND cp.hidden=0))) WHERE p.id=?',[$id]);
+ q('UPDATE mv_posts p SET cmt_c=(SELECT COUNT(*) FROM mv_post_comments c WHERE c.post_id=p.id AND '.p_comment_visible('c',null).') WHERE p.id=?',[$id]);
 }
-// Internal aliases and authenticated numeric IDs only, never user-provided SQL.
-function p_comment_visible($alias,$viewer,$moderation=true){
- $u=(int)$viewer;
- return ($moderation?p_comment_mod_gate($alias).' AND ':'')."$alias.deleted_at IS NULL AND $alias.hidden=0 AND EXISTS(SELECT 1 FROM users cmu WHERE cmu.id=$alias.user_id)
- AND NOT EXISTS(SELECT 1 FROM blocks cmb WHERE (cmb.blocker=$u AND cmb.blocked=$alias.user_id) OR (cmb.blocked=$u AND cmb.blocker=$alias.user_id))
- AND ($alias.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments parent_comment JOIN users cpu ON cpu.id=parent_comment.user_id WHERE parent_comment.id=$alias.parent_id AND parent_comment.post_id=$alias.post_id AND parent_comment.deleted_at IS NULL AND parent_comment.hidden=0 AND NOT EXISTS(SELECT 1 FROM blocks cbp WHERE (cbp.blocker=$u AND cbp.blocked=parent_comment.user_id) OR (cbp.blocked=$u AND cbp.blocker=parent_comment.user_id))))";
+// Call after authorization of the requested comment in the same post.
+function p_comment_depth($id,$post){
+ $depth=0;while($id){$r=q('SELECT id,parent_id FROM mv_post_comments WHERE id=? AND post_id=?',[$id,$post])->fetch();if(!$r)err('Comment unavailable',404);if($r['parent_id']===null)return $depth;if(++$depth>3||(int)$r['parent_id']>=(int)$r['id'])err('Comment unavailable',404);$id=$r['parent_id'];}err('Comment unavailable',404);
+}
+function p_reply_parent($parent,$post,$uid){
+ if(!$parent)return;
+ if(!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$parent,$post])->fetchColumn())err('Comment unavailable',404);
+ $depth=p_comment_depth($parent,$post);
+ if($depth>=(p_nested_comments()?3:1))err('Reply depth limit reached',409);
+}
+// Fixed-size joins permit subtree removal without unbounded recursive queries.
+function p_comment_ancestor_joins($depth){
+ $sql='';for($i=1;$i<=$depth;$i++){$child='c'.($i-1);$parent='c'.$i;$sql.=" JOIN mv_post_comments $parent ON $parent.id=$child.parent_id AND $parent.post_id=$child.post_id";}return $sql;
+}
+function p_delete_comment_tree($post,$root){
+ for($depth=3;$depth>=0;$depth--){$joins=p_comment_ancestor_joins($depth);$where=" WHERE c0.post_id=? AND c$depth.id=?";
+  q('DELETE v FROM mv_post_voice v JOIN mv_post_comments c0 ON c0.id=v.comment_id'.$joins.$where,[$post,$root]);
+  q('UPDATE mv_post_comments c0'.$joins.' SET c0.deleted_at=UNIX_TIMESTAMP(),c0.pinned=0'.$where.' AND c0.deleted_at IS NULL',[$post,$root]);
+ }
 }
 function p_mention_names($body){
  preg_match_all('/(?<![\p{L}\p{M}\p{N}_.@])@([A-Za-z0-9_.]{1,20})(?![A-Za-z0-9_.])/u',$body,$m);
@@ -983,7 +1008,7 @@ function p_voice_media($uid){
  if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!$cid||$cid<1)err('Comment unavailable',404);
  $u=(int)$uid;
  // One snapshot for bytes, post audience, author policy and reply visibility.
- $v=q('SELECT v.mime,v.audio FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id JOIN users ca ON ca.id=c.user_id JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_voice_policy vp ON vp.user_id=p.user_id AND vp.enabled=1 LEFT JOIN mv_post_prefs pref ON pref.user_id=p.user_id WHERE c.id=? AND p.pk=? AND COALESCE(TRIM(pref.hidden_words),\'\')=\'\' AND '.p_vis($u).' AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND '.p_comment_mod_gate('c').' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?)) AND (c.parent_id IS NULL OR EXISTS(SELECT 1 FROM mv_post_comments pc JOIN users pu ON pu.id=pc.user_id WHERE pc.id=c.parent_id AND pc.post_id=c.post_id AND pc.deleted_at IS NULL AND (pc.hidden=0 OR pc.user_id=?) AND '.p_comment_mod_gate('pc').' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=pc.user_id) OR (b.blocker=pc.user_id AND b.blocked=?))))',[$cid,$pk,$u,$u,$u,$u,$u,$u])->fetch();
+ $v=q('SELECT v.mime,v.audio FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id JOIN users ca ON ca.id=c.user_id JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_voice_policy vp ON vp.user_id=p.user_id AND vp.enabled=1 LEFT JOIN mv_post_prefs pref ON pref.user_id=p.user_id WHERE c.id=? AND p.pk=? AND COALESCE(TRIM(pref.hidden_words),\'\')=\'\' AND '.p_vis($u).' AND '.p_comment_visible('c',$u),[$cid,$pk])->fetch();
  if(!$v)err('Comment unavailable',404);$data=$v['audio'];$len=strlen($data);$start=0;$end=$len-1;$range=$_SERVER['HTTP_RANGE']??'';
  if($range!==''){if(!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&$x[2]==='')){header("Content-Range: bytes */$len");http_response_code(416);exit;}if($x[1]==='')$start=max(0,$len-(int)$x[2]);else{$start=(int)$x[1];if($x[2]!=='')$end=min($end,(int)$x[2]);}if($start>$end||$start>=$len){header("Content-Range: bytes */$len");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$len");}
  header('Content-Type: '.$v['mime']);header('Content-Disposition: inline');header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));echo substr($data,$start,$end-$start+1);exit;
@@ -995,7 +1020,7 @@ function p_voice_add($uid){
  if(!isset($types[$mime]))err('Unsupported recording format');$data=file_get_contents($f['tmp_name']);if($data===false)throw new RuntimeException('Recording read failed');$hash=hash('sha256',$data);
  $db->beginTransaction();mv_lock_accounts($uid);$r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];
  if(!p_voice_allowed($to)||($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to)))))err('Voice comments are not enabled',403);
- if($parent&&!q('SELECT 1 FROM mv_post_comments c JOIN users a ON a.id=c.user_id WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND '.p_comment_visible('c',$uid),[$parent,$id])->fetchColumn())err('Comment unavailable',404);
+ p_reply_parent($parent,$id,$uid);
  $old=q('SELECT c.id,c.post_id,c.parent_id,v.digest FROM mv_post_comments c LEFT JOIN mv_post_voice v ON v.comment_id=c.id WHERE c.user_id=? AND c.client_key=?',[$uid,$key])->fetch();
  if($old){if((int)$old['post_id']!==(int)$id||(int)$old['parent_id']!==$parent||$old['digest']!==$hash)err('Comment attempt already used',409);$db->commit();out(['ok'=>1]);}
  if(((int)q('SELECT COALESCE(SUM(OCTET_LENGTH(v.audio)),0) FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.user_id=?',[$uid])->fetchColumn())+strlen($data)>20000000)err('Voice comment storage limit reached',429);
@@ -1041,7 +1066,7 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if(in_array($a,['p_reel_watch_start','p_reel_watch','p_reel_reset','p_reel_insights'],true))p_reel_watch_actions($a,$in,$uid);
  if($a==='p_reel_render')p_reel_render($uid);
@@ -1194,12 +1219,12 @@ function posts_action($a,$in,$post) {
      $target=q('SELECT c.id,c.parent_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$r['id']])->fetch();
      if(!$target)err('Comment unavailable',404);$_GET['parent']=$target['parent_id']??0;
    }
-   $parent=(int)($_GET['parent']??0);if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND c.parent_id IS NULL AND '.p_comment_visible('c',$uid),[$parent,$r['id']])->fetchColumn())err('Comment unavailable',404);$top=($_GET['sort']??'')==='top';$before=$_GET['before']??'';$u=(int)$uid;$args=[$uid,$r['user_id'],$uid,$r['user_id'],$r['id'],$parent,$uid,$uid,$uid];$order='c.id DESC';$cursor='';
+   $parent=filter_var($_GET['parent']??0,FILTER_VALIDATE_INT);if($parent===false||$parent<0)err('Comment unavailable',404);if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$parent,$r['id']])->fetchColumn())err('Comment unavailable',404);$depth=$parent?p_comment_depth($parent,$r['id'])+1:0;$top=($_GET['sort']??'')==='top';$before=$_GET['before']??'';$u=(int)$uid;$args=[$uid,$r['user_id'],$uid,$r['user_id'],$r['id'],$parent];$order='c.id DESC';$cursor='';
    if($top){$order='c.pinned DESC,c.like_c DESC,c.id DESC';if(is_string($before)&&preg_match('/^([01]):(\d{1,10}):(\d{1,20})$/D',$before,$cm)){$pin=(int)$cm[1];$likes=(int)$cm[2];$ci=$cm[3];$cursor=' AND (c.pinned<? OR (c.pinned=? AND c.like_c<?) OR (c.pinned=? AND c.like_c=? AND c.id<?))';$args=array_merge($args,[$pin,$pin,$likes,$pin,$likes,$ci]);}}
    elseif($before!==''){$cursor=' AND c.id<?';$args[]=max(1,(int)$before);}
-   if($focus!==null){$cursor=' AND c.id=?';$args=array_slice($args,0,9);$args[]=$cid;}
-   $rows=q('SELECT c.id,c.parent_id,c.body,c.created,c.edited_at,c.pinned,c.hidden,c.like_c,cu.username,cu.name,cu.avatar,(c.user_id=?) mine,(c.user_id=?) creator,EXISTS(SELECT 1 FROM mv_post_comment_likes l WHERE l.comment_id=c.id AND l.user_id=?) liked,EXISTS(SELECT 1 FROM mv_post_comment_likes cl WHERE cl.comment_id=c.id AND cl.user_id=?) creator_liked,(SELECT COUNT(*) FROM mv_post_comments rc WHERE rc.post_id=c.post_id AND rc.parent_id=c.id AND '.p_comment_visible('rc',$u).') reply_count,EXISTS(SELECT 1 FROM mv_post_comments rc JOIN mv_posts rp ON rp.id=rc.post_id WHERE rc.post_id=c.post_id AND rc.parent_id=c.id AND rc.user_id=rp.user_id AND '.p_comment_visible('rc',$u).') creator_replied,EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id) voice FROM mv_post_comments c JOIN users cu ON cu.id=c.user_id JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' AND c.post_id=? AND COALESCE(c.parent_id,0)=? AND c.deleted_at IS NULL AND (c.hidden=0 OR c.user_id=?) AND '.p_comment_mod_gate('c').' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=c.user_id) OR (b.blocker=c.user_id AND b.blocked=?)) '. $cursor.' ORDER BY '.$order.' LIMIT 21',$args)->fetchAll();
-   if($focus!==null&&!$rows)err('Comment unavailable',404);$more=count($rows)>20;if($more)array_pop($rows);$last=end($rows);$voice=p_voice_allowed($r['user_id']);foreach($rows as &$x){$x['voice']=(bool)$x['voice'];$x['voice_available']=$x['voice']&&$voice;}unset($x);out(['parent'=>$parent,'focused'=>$focus!==null,'voice_allowed'=>$voice&&($uid==$r['user_id']||($r['comments_mode']!=2&&($r['comments_mode']!=1||p_follow($uid,$r['user_id'])))),'items'=>$rows,'before'=>$more?($top?$last['pinned'].':'.$last['like_c'].':'.$last['id']:(string)$last['id']):null]);
+   if($focus!==null){$cursor=' AND c.id=?';$args=array_slice($args,0,6);$args[]=$cid;}
+   $rows=q('SELECT c.id,c.parent_id,c.body,c.created,c.edited_at,c.pinned,c.hidden,c.like_c,cu.username,cu.name,cu.avatar,(c.user_id=?) mine,(c.user_id=?) creator,EXISTS(SELECT 1 FROM mv_post_comment_likes l WHERE l.comment_id=c.id AND l.user_id=?) liked,EXISTS(SELECT 1 FROM mv_post_comment_likes cl WHERE cl.comment_id=c.id AND cl.user_id=?) creator_liked,(SELECT COUNT(*) FROM mv_post_comments rc WHERE rc.post_id=c.post_id AND rc.parent_id=c.id AND '.p_comment_visible('rc',$u).') reply_count,EXISTS(SELECT 1 FROM mv_post_comments rc JOIN mv_posts rp ON rp.id=rc.post_id WHERE rc.post_id=c.post_id AND rc.parent_id=c.id AND rc.user_id=rp.user_id AND '.p_comment_visible('rc',$u).') creator_replied,EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id) voice FROM mv_post_comments c JOIN users cu ON cu.id=c.user_id JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' AND c.post_id=? AND COALESCE(c.parent_id,0)=? AND '.p_comment_visible('c',$u,true,true).' '. $cursor.' ORDER BY '.$order.' LIMIT 21',$args)->fetchAll();
+   if($focus!==null&&!$rows)err('Comment unavailable',404);$more=count($rows)>20;if($more)array_pop($rows);$last=end($rows);$voice=p_voice_allowed($r['user_id']);foreach($rows as &$x){$x['depth']=$depth;$x['voice']=(bool)$x['voice'];$x['voice_available']=$x['voice']&&$voice;}unset($x);out(['parent'=>$parent,'focused'=>$focus!==null,'voice_allowed'=>$voice&&($uid==$r['user_id']||($r['comments_mode']!=2&&($r['comments_mode']!=1||p_follow($uid,$r['user_id'])))),'items'=>$rows,'before'=>$more?($top?$last['pinned'].':'.$last['like_c'].':'.$last['id']:(string)$last['id']):null]);
  }
  if($a==='p_view'){
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
@@ -1231,8 +1256,8 @@ function posts_action($a,$in,$post) {
    if(q('INSERT IGNORE INTO mv_post_votes VALUES(?,?,?)',[$id,$uid,$pos])->rowCount())q('UPDATE mv_post_options SET votes=votes+1 WHERE post_id=? AND pos=?',[$id,$pos]);$result=['vote'=>(int)q('SELECT pos FROM mv_post_votes WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn()];break;
  case 'p_cmt_add':
    if($uid!=$to&&($r['comments_mode']==2||($r['comments_mode']==1&&!p_follow($uid,$to))))err('Comments are restricted',403);
-   $body=p_text($in['body']??'',1000);if($body==='')err('Write a comment');p_gif($body);$key=p_key($in['client_key']??'');$parent=(int)($in['parent']??0);
-   if($parent&&!q('SELECT 1 FROM mv_post_comments c WHERE id=? AND post_id=? AND parent_id IS NULL AND '.p_comment_visible('c',$uid),[$parent,$id])->fetchColumn())err('Comment unavailable',404);
+   $body=p_text($in['body']??'',1000);if($body==='')err('Write a comment');p_gif($body);$key=p_key($in['client_key']??'');$parent=filter_var($in['parent']??0,FILTER_VALIDATE_INT);if($parent===false||$parent<0)err('Invalid reply');
+   p_reply_parent($parent,$id,$uid);
    $words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();$hidden=0;foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($body,trim($word))!==false)$hidden=1;
    $prior=q('SELECT post_id,parent_id,body FROM mv_post_comments WHERE user_id=? AND client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior&&((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body))err('Comment attempt already used',409);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
@@ -1240,10 +1265,9 @@ function posts_action($a,$in,$post) {
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
    $cid=(int)($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body,parent_id,edited_at,(created>=UNIX_TIMESTAMP()-900) editable_now FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if($a==='p_cmt_del'&&$c&&$c['deleted_at']&&($uid==$c['user_id']||$uid==$to)&&!is_blocked($uid,$c['user_id']))break;
-    if(!$c||$c['deleted_at']||($a!=='p_cmt_del'&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND '.p_comment_mod_gate('c'),[$cid])->fetchColumn())||($c['hidden']&&$uid!=$c['user_id']&&$uid!=$to)||is_blocked($uid,$c['user_id']))err('Comment unavailable',404);
-   if($c['parent_id']&&$a!=='p_cmt_del'&&!q('SELECT 1 FROM mv_post_comments cp WHERE cp.id=? AND cp.post_id=? AND '.p_comment_visible('cp',$uid),[$c['parent_id'],$id])->fetchColumn())err('Comment unavailable',404);
+    if(!$c||$c['deleted_at']||($a!=='p_cmt_del'&&!q('SELECT 1 FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid,true,$a==='p_cmt_edit'),[$cid,$id])->fetchColumn())||($c['hidden']&&$uid!=$c['user_id']&&$uid!=$to)||is_blocked($uid,$c['user_id']))err('Comment unavailable',404);
    if($a==='p_cmt_edit'){if(q('SELECT 1 FROM mv_post_voice WHERE comment_id=?',[$cid])->fetchColumn())err('Voice comments cannot be edited',403);if((int)$uid!==(int)$c['user_id'])err('Not allowed',403);$b=p_text($in['body']??'',1000);if($b==='')err('Write a comment');p_gif($b);if(array_key_exists('expected_body',$in)||array_key_exists('expected_edited_at',$in)){if(!is_string($in['expected_body']??null)||!is_int($in['expected_edited_at']??null)||$in['expected_edited_at']<0)err('Invalid edit precondition');if($c['body']===$b)break;if(!(int)$c['editable_now'])err('Edit window ended',403);if($c['body']!==$in['expected_body']||(int)$c['edited_at']!==$in['expected_edited_at'])err('Comment changed. Refresh before editing.',409);}elseif(!(int)$c['editable_now'])err('Edit window ended',403);$hidden=0;$words=q('SELECT hidden_words FROM mv_post_prefs WHERE user_id=?',[$to])->fetchColumn();foreach(explode(',',(string)$words) as $word)if(trim($word)!==''&&mb_stripos($b,trim($word))!==false)$hidden=1;q('UPDATE mv_post_comments SET body=?,hidden=?,pinned=IF(?=1,0,pinned),edited_at=UNIX_TIMESTAMP() WHERE id=?',[$b,$hidden,$hidden,$cid]);p_recount_comments($id);$targets=p_comment_mentions($id,$pk,$cid,$b,$hidden,$uid);}
-   if($a==='p_cmt_del'){if($uid!=$c['user_id']&&$uid!=$to)err('Not allowed',403);q('DELETE v FROM mv_post_voice v JOIN mv_post_comments c ON c.id=v.comment_id WHERE c.post_id=? AND (c.id=? OR c.parent_id=?)',[$id,$cid,$cid]);q('UPDATE mv_post_comments SET deleted_at=UNIX_TIMESTAMP() WHERE post_id=? AND (id=? OR parent_id=?) AND deleted_at IS NULL',[$id,$cid,$cid]);p_recount_comments($id);}
+   if($a==='p_cmt_del'){if($uid!=$c['user_id']&&$uid!=$to)err('Not allowed',403);p_delete_comment_tree($id,$cid);p_recount_comments($id);}
    if($a==='p_cmt_like'){if($c['hidden'])err('Comment unavailable',404);$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);if(!empty($in['on'])&&($c['parent_id']||$c['hidden']))err('Only visible top-level comments can be pinned',409);if(!empty($in['on']))q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':
@@ -1268,8 +1292,7 @@ function p_deleted_account_cleanup($target){
   // Record affected surviving post IDs before deleting interactions and comments.
   $affected=q('SELECT DISTINCT post_id FROM (SELECT post_id FROM mv_post_reacts WHERE user_id=? UNION SELECT post_id FROM mv_post_saves WHERE user_id=? UNION SELECT post_id FROM mv_post_views WHERE user_id=? UNION SELECT post_id FROM mv_post_shares WHERE user_id=? UNION SELECT post_id FROM mv_post_votes WHERE user_id=? UNION SELECT post_id FROM mv_post_comments WHERE user_id=?) x',array_fill(0,6,$target))->fetchAll(PDO::FETCH_COLUMN);
   // Parent deletion also removes its reply subtree, consistent with normal comment deletion.
-  q('DELETE child FROM mv_post_comments child JOIN mv_post_comments parent ON child.parent_id=parent.id AND child.post_id=parent.post_id WHERE parent.user_id=?',[$target]);
-  q('DELETE FROM mv_post_comments WHERE user_id=?',[$target]);
+  for($depth=3;$depth>=0;$depth--)q('DELETE c0 FROM mv_post_comments c0'.p_comment_ancestor_joins($depth)." WHERE c$depth.user_id=?",[$target]);
   q('DELETE FROM mv_post_comment_likes WHERE user_id=?',[$target]);
   foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_epochs','mv_post_media_tags','mv_post_tag_policy'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
   foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);

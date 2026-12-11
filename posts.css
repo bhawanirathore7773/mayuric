@@ -237,3 +237,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 .mp-tag-stage{position:relative;width:max-content;max-width:100%;margin:auto}.mp-tag-stage img{display:block;max-width:100%;max-height:48vh;width:auto;height:auto}.mp-tag-position{position:absolute;transform:translate(-50%,-50%);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-radius:10px;background:#151515e6;color:#fff;padding:5px 8px;font-size:12px}.mp-tag-stage .mp-tag-position{pointer-events:none}.mp-slide{position:relative}.mp-photo-pins{position:absolute;inset:0;pointer-events:none}.mp-photo-pins[hidden]{display:none}.mp-photo-pins a{pointer-events:auto}.mp-photo-tag-toggle{position:absolute;bottom:8px;left:8px;background:#111c;color:#fff;border-radius:16px;padding:5px 10px;z-index:1}.mp-tag-editor{display:grid;gap:8px}
 
 .mp-unseen{font-size:12px;color:var(--ac);padding:6px 12px;border-bottom:1px solid var(--bd);font-weight:600}.mp-home-toolbar{gap:4px}.mp-home-toolbar .mp-btn{font-size:12px;min-height:36px}
+
+/* Cap visual indentation on narrow screens even with three reply levels. */
+.mp-inline-replies .mp-inline-replies{margin-left:14px}.mp-inline-replies .mp-replies-toggle{margin-left:12px}

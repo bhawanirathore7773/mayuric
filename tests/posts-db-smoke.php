@@ -354,6 +354,21 @@ action(2,'p_cmt_list',null,['pk'=>$hiddenPost,'parent'=>$hiddenRoot],404);action
 action(2,'p_cmt_add',array_replace($comment,['pk'=>$hiddenPost,'body'=>'Cannot reply to hidden root','parent'=>$hiddenRoot,'client_key'=>bin2hex(random_bytes(16))]),[],404);
 action(2,'p_cmt_like',['pk'=>$hiddenPost,'comment'=>$hiddenRoot,'on'=>true],[],404);
 action(1,'p_prefs',['hidden_words'=>'','quiet'=>false]);action(2,'p_cmt_edit',['pk'=>$hiddenPost,'comment'=>$hiddenRoot,'body'=>'Restored root']);check((int)action(1,'p_insights',null,['pk'=>$hiddenPost])['cmt_c']===2,'visible root restores descendant count');action(1,'p_del',['pk'=>$hiddenPost]);action(1,'p_purge',['pk'=>$hiddenPost]);
+// Bounded nested threads: default-off write gate; full ancestor authorization always applies.
+$treePost=action(1,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Deep thread fixture']))['pk'];
+$makeTree=function($user,$parent,$body,$status=200)use($treePost,$comment){return action($user,'p_cmt_add',array_replace($comment,['pk'=>$treePost,'parent'=>$parent,'body'=>$body,'client_key'=>bin2hex(random_bytes(16))]),[],$status);};
+$treeChild=function($parent)use($treePost){return action(1,'p_cmt_list',null,['pk'=>$treePost,'parent'=>$parent])['items'][0];};
+check(action(1,'p_config',null)['nested_comments']===false,'nested creation default off');
+$makeTree(2,0,'Tree root');$root=$treeChild(0)['id'];$makeTree(3,$root,'Level one');$one=$treeChild($root)['id'];$makeTree(2,$one,'Disabled nested',409);
+q("INSERT INTO settings(k,v) VALUES('mv_nested_comments','1') ON DUPLICATE KEY UPDATE v='1'");
+$makeTree(2,$one,'Level two');$two=$treeChild($one)['id'];$makeTree(3,$two,'Level three @alice');$three=$treeChild($two)['id'];check($treeChild($two)['depth']===3,'three nested reply levels');$makeTree(2,$three,'Too deep',409);
+$deepFocus=action(1,'p_cmt_list',null,['pk'=>$treePost,'focus'=>$three]);check((string)$deepFocus['items'][0]['id']===(string)$three,'nested deep link');
+q('INSERT INTO blocks VALUES(3,2)');action(3,'p_cmt_list',null,['pk'=>$treePost,'focus'=>$three],404);action(3,'p_cmt_like',['pk'=>$treePost,'comment'=>$three,'on'=>true],[],404);q('DELETE FROM blocks WHERE blocker=3 AND blocked=2');
+q("INSERT INTO mv_post_voice VALUES(?,?,'audio/webm',?)",[$three,hash('sha256','nested-fixture'),'nested-fixture']);q('INSERT INTO mv_post_voice_policy VALUES(1,1) ON DUPLICATE KEY UPDATE enabled=1');
+check(collect_action(start_action(1,'p_voice_media',null,['pk'=>$treePost,'comment'=>$three]),200,true)==='nested-fixture','nested voice visible before ancestor removal');
+q('UPDATE mv_post_comments SET hidden=1 WHERE id=?',[$root]);p_recount_comments(q('SELECT id FROM mv_posts WHERE pk=?',[$treePost])->fetchColumn());action(1,'p_cmt_list',null,['pk'=>$treePost,'focus'=>$three],404);action(1,'p_voice_media',null,['pk'=>$treePost,'comment'=>$three],404);check((int)action(1,'p_insights',null,['pk'=>$treePost])['cmt_c']===0,'hidden ancestor suppresses all descendant counts');
+q('UPDATE mv_post_comments SET hidden=0 WHERE id=?',[$root]);action(1,'p_cmt_del',['pk'=>$treePost,'comment'=>$one]);check((int)action(1,'p_insights',null,['pk'=>$treePost])['cmt_c']===1&&!q('SELECT 1 FROM mv_post_voice WHERE comment_id=?',[$three])->fetchColumn(),'subtree deletion removes descendant voice and counts');action(1,'p_cmt_list',null,['pk'=>$treePost,'focus'=>$three],404);
+q("UPDATE settings SET v='0' WHERE k='mv_nested_comments'");action(1,'p_del',['pk'=>$treePost]);action(1,'p_purge',['pk'=>$treePost]);
 // Quote path shares the durable publishing fence with the ordinary composer.
 $source=action(2,'p_create',array_replace($create,['client_key'=>bin2hex(random_bytes(16)),'caption'=>'Quote source','allow_remix'=>true]))['pk'];
 $quoteKey=bin2hex(random_bytes(16));$quote=['source'=>$source,'client_key'=>$quoteKey,'caption'=>'A quote','audience'=>0];
