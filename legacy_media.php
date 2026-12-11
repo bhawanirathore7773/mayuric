@@ -14,9 +14,33 @@ function mv_story_media_allowed($name,$uid){
  if(!mv_story_name($name))return false;
  return (bool)q('SELECT 1 FROM stories s WHERE (s.file=? OR s.music=?) AND '.mv_story_visible($uid).' LIMIT 1',[$name,'u:'.$name])->fetchColumn();
 }
+function mv_story_archive_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_story_archive'")->fetchColumn()==='1';}
+function mv_story_archive_media_allowed($name,$uid){
+ if(!mv_story_name($name)||!mv_story_archive_enabled())return false;
+ return (bool)q('SELECT 1 FROM stories s JOIN mv_story_archive r ON r.story_id=s.id AND r.user_id=s.user_id JOIN users u ON u.id=s.user_id WHERE s.user_id=? AND r.retain_until>UNIX_TIMESTAMP() AND (s.file=? OR s.music=?) LIMIT 1',[$uid,$name,'u:'.$name])->fetchColumn();
+}
+// No change to the active-story media gate; archive access is a distinct owner-only route.
+function mv_story_archive_stream($name,$uid){
+ if(!mv_story_archive_media_allowed($name,$uid))err('Not found',404);
+ $ext=pathinfo($name,PATHINFO_EXTENSION);$audio=strlen(explode('.',$name)[0])===25;
+ $types=$ext==='jpg'?['image/jpeg']:mv_story_mime($ext,$audio);
+ if(!$types)err('Not found',404);mv_stream_media(mv_story_path($name),$types[0]);
+}
 function mv_story_path($name){
  if(!mv_story_name($name))err('Not found',404);
  return __DIR__.'/uploads/stories/'.$name;
+}
+// Serialize expiry cleanup with archive saves via the story row. Revoke DB
+// access before unlinking bytes. A missing row never authorizes a file.
+function mv_story_delete_locked($sid,$owner){
+ $row=mv_db_transaction(function()use($sid,$owner){
+  $s=q('SELECT id,user_id,file,music,exp FROM stories WHERE id=? FOR UPDATE',[$sid])->fetch();if(!$s||($owner!==null&&(int)$s['user_id']!==(int)$owner))return null;
+  if($owner===null&&(!q('SELECT 1 FROM stories WHERE id=? AND exp<UNIX_TIMESTAMP()-600',[$sid])->fetchColumn()||q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP() FOR UPDATE',[$sid,$s['user_id']])->fetchColumn()))return null;
+  q('DELETE FROM mv_story_archive WHERE story_id=?',[$sid]);q('DELETE FROM story_close_recipients WHERE story_id=?',[$sid]);q('DELETE FROM story_mentions WHERE story_id=?',[$sid]);q('DELETE FROM story_views WHERE story_id=?',[$sid]);
+  try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
+  q('DELETE FROM stories WHERE id=?',[$sid]);return $s;
+ });
+ if($row){if($row['file'])mv_story_unlink($row['file']);if(strpos((string)$row['music'],'u:')===0)mv_story_unlink(substr($row['music'],2));}
 }
 function mv_story_unlink($name){if(mv_story_name($name)){ $path=mv_story_path($name);if(!is_link($path)&&is_file($path))@unlink($path);}}
 function mv_media_reference_guard($body){
