@@ -130,6 +130,12 @@ jobs:
           set -eu
           mkdir -p "$RUNNER_TEMP/mayuric-web/uploads/stories" "$RUNNER_TEMP/mayuric-web/uploads/chat" "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice" "$RUNNER_TEMP/mayuric-sessions"
           rsync -a --exclude=.git --exclude=tests --exclude=tools --exclude=config.php --exclude=node_modules --exclude=uploads ./ "$RUNNER_TEMP/mayuric-web/"
+          cat > "$RUNNER_TEMP/reel-asr-fixture" <<'SH'
+          #!/bin/sh
+          test -s "$1" || exit 1
+          printf '%s' '[{"start":0.1,"end":0.9,"text":"Synthetic caption"}]'
+          SH
+          chmod 700 "$RUNNER_TEMP/reel-asr-fixture"
           cat > "$RUNNER_TEMP/mayuric-web/config.php" <<'PHP'
           <?php
           define('DB_HOST','127.0.0.1');
@@ -141,6 +147,8 @@ jobs:
           define('POST_MANUAL_MIGRATION',true);
           define('MV_REEL_FFMPEG','/usr/bin/ffmpeg');
           define('MV_REEL_FFPROBE','/usr/bin/ffprobe');
+          define('MV_REEL_CAPTION_FONT','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf');
+          define('MV_REEL_TRANSCRIBE',dirname(__DIR__).'/reel-asr-fixture');
           PHP
           chmod 700 "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice"
           php tests/e2e/fixture.php seed

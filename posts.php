@@ -305,8 +305,8 @@ function p_dir() {
 function p_reel_renderer(){
  return defined('MV_REEL_FFMPEG')&&defined('MV_REEL_FFPROBE')&&function_exists('proc_open')&&is_string(MV_REEL_FFMPEG)&&is_string(MV_REEL_FFPROBE)&&str_starts_with(MV_REEL_FFMPEG,'/')&&str_starts_with(MV_REEL_FFPROBE,'/')&&is_executable(MV_REEL_FFMPEG)&&is_executable(MV_REEL_FFPROBE);
 }
-function p_reel_process($args,$deadline){
- $pipes=[];$proc=proc_open($args,[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,null,null,['bypass_shell'=>true]);if(!is_resource($proc))throw new RuntimeException('Renderer unavailable');
+function p_reel_process($args,$deadline,$cwd=null){
+ $pipes=[];$proc=proc_open($args,[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,$cwd,null,['bypass_shell'=>true]);if(!is_resource($proc))throw new RuntimeException('Renderer unavailable');
  fclose($pipes[0]);stream_set_blocking($pipes[1],false);stream_set_blocking($pipes[2],false);$stdout='';$code=-1;
  try{while(true){$stdout.=stream_get_contents($pipes[1],65536);stream_get_contents($pipes[2],65536);if(strlen($stdout)>262144)throw new RuntimeException('Renderer response too large');$s=proc_get_status($proc);if(!$s['running']){$code=$s['exitcode'];$stdout.=stream_get_contents($pipes[1],65536);break;}if(microtime(true)>$deadline||connection_aborted())throw new RuntimeException('Renderer timed out');usleep(20000);}}
  finally{if($code<0)proc_terminate($proc,9);fclose($pipes[1]);fclose($pipes[2]);$closed=proc_close($proc);if($code<0)$code=$closed;}
@@ -353,6 +353,56 @@ function p_reel_render($uid){
   $size=filesize($out);$duration=p_mp4_duration($out);if(!$size||$size>max(p_limit(),p_video_limit())||$duration<=0||abs($duration-$total)>.35)throw new RuntimeException('Rendered clip invalid');
   header('Content-Type: video/mp4');header('Content-Length: '.$size);header('Cache-Control: private, no-store');header('Content-Disposition: attachment; filename="reel.mp4"');readfile($out);
  }catch(Throwable $e){error_log('Mayuric Reel renderer: '.$e->getMessage());$cleanup();err('Could not render this timeline. Check formats and try a shorter edit.',422);}
+ finally{$cleanup();}
+ exit;
+}
+
+function p_reel_caption_font(){
+ return p_reel_renderer()&&defined('MV_REEL_CAPTION_FONT')&&is_string(MV_REEL_CAPTION_FONT)&&str_starts_with(MV_REEL_CAPTION_FONT,'/')&&is_file(MV_REEL_CAPTION_FONT)&&is_readable(MV_REEL_CAPTION_FONT)&&filesize(MV_REEL_CAPTION_FONT)<=10000000;
+}
+function p_reel_asr(){
+ return p_reel_caption_font()&&defined('MV_REEL_TRANSCRIBE')&&is_string(MV_REEL_TRANSCRIBE)&&str_starts_with(MV_REEL_TRANSCRIBE,'/')&&is_executable(MV_REEL_TRANSCRIBE);
+}
+function p_reel_cues($cues,$duration){
+ if(!is_array($cues)||!array_is_list($cues)||count($cues)>40)throw new InvalidArgumentException('Invalid caption list');
+ $out=[];$last=0;
+ foreach($cues as $cue){
+  if(!is_array($cue))throw new InvalidArgumentException('Invalid caption');
+  $a=$cue['start']??null;$b=$cue['end']??null;$s=$cue['text']??null;
+  if((!is_float($a)&&!is_int($a))||(!is_float($b)&&!is_int($b))||!is_finite((float)$a)||!is_finite((float)$b)||$a<0||$a<$last-.001||$b-$a<.1||$b>$duration+.05||!is_string($s)||!mb_check_encoding($s,'UTF-8')||mb_strlen($s)>100||preg_match('/[\x00-\x1F\x7F]/u',$s)||trim($s)==='')throw new InvalidArgumentException('Invalid caption text or timing');
+  $a=round(max($last,$a),3);$b=round(min($duration,$b),3);if($b-$a<.09)throw new InvalidArgumentException('Invalid caption duration');$last=$b;$out[]=['start'=>$a,'end'=>$b,'text'=>trim($s)];
+ }return $out;
+}
+function p_reel_caption_job($uid,$transcribe){
+ if(!p_reels_enabled()||!p_reel_caption_font()||($transcribe&&!p_reel_asr()))err('Reel caption processing is unavailable',503);
+ rl(($transcribe?'reelasr:':'reelcaption:').$uid,6,3600);
+ $f=$_FILES['video']??null;if(p_upload_file($f,p_limit())!=='video/mp4')err('Use a standard MP4 video');
+ $src=$f['tmp_name'];$raw=$_POST['cues']??'[]';if(!is_string($raw)||strlen($raw)>16384)err('Invalid captions');
+ $base=p_dir();$lock=fopen($base.'/.reel-render.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if(is_resource($lock))fclose($lock);err('Renderer busy. Try again shortly',503);}
+ $dir=$base.'/.render-'.bin2hex(random_bytes(16));if(!mkdir($dir,0700)){fclose($lock);err('Renderer storage unavailable',503);}
+ $cleaned=false;$cleanup=function()use($dir,$lock,&$cleaned){if($cleaned)return;$cleaned=true;foreach(glob($dir.'/*')?:[] as $file)if(is_file($file))@unlink($file);@rmdir($dir);if(is_resource($lock)){flock($lock,LOCK_UN);fclose($lock);}};register_shutdown_function($cleanup);
+ $deadline=microtime(true)+75;$ff=[MV_REEL_FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-y','-max_alloc','67108864','-filter_threads','1','-threads','2','-protocol_whitelist','file','-f','mov','-i',$src];
+ try{
+  $duration=p_mp4_duration($src);$info=p_reel_probe($src,'mov',$deadline);$v=$info['video'];if(!$v||$duration<=0||$duration>60.5||($v['width']??0)<1||($v['height']??0)<1||($v['width']??0)>1920||($v['height']??0)>1920)throw new InvalidArgumentException('Use a rendered Reel up to 60 seconds');
+  if($transcribe){if(!$info['audio']){$cleanup();out(['cues'=>[]]);}
+   $wav=$dir.'/speech.wav';p_reel_process(array_merge($ff,['-vn','-t','60.5','-ac','1','-ar','16000','-c:a','pcm_s16le',$wav]),$deadline);
+   $json=p_reel_process([MV_REEL_TRANSCRIBE,$wav],$deadline,$dir);$cues=p_reel_cues(json_decode($json,true,512,JSON_THROW_ON_ERROR),$duration);$cleanup();out(['cues'=>$cues]);
+  }
+  $cues=p_reel_cues(json_decode($raw,true,512,JSON_THROW_ON_ERROR),$duration);
+  if(!$cues){header('Content-Type: video/mp4');header('Cache-Control: private, no-store');header('Content-Length: '.filesize($src));readfile($src);$cleanup();exit;}
+  if(!copy(MV_REEL_CAPTION_FONT,$dir.'/font.ttf'))throw new RuntimeException('Caption font unavailable');
+  $vf=[];$fmt=fn($n)=>number_format($n,3,'.','');
+  foreach($cues as $i=>$cue){
+   // Text is data, never interpreted as FFmpeg syntax or expansion expressions.
+   // Wrap on grapheme clusters; keep captions within the portrait frame.
+   $text=implode("\n",mb_str_split($cue['text'],28));$name='cue'.$i.'.txt';if(file_put_contents($dir.'/'.$name,$text)===false)throw new RuntimeException('Caption file unavailable');
+   $vf[]="drawtext=fontfile=font.ttf:textfile=$name:expansion=none:fontsize=h/32:fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=8:x=(w-text_w)/2:y=h*0.72-text_h/2:enable='gte(t,".$fmt($cue['start']).")*lt(t,".$fmt($cue['end']).")'";
+  }
+  $out=$dir.'/captioned.mp4';p_reel_process(array_merge($ff,['-map','0:v:0','-map','0:a:0?','-vf',implode(',',$vf),'-c:v','libx264','-preset','veryfast','-threads','2','-b:v','1400k','-maxrate','1800k','-bufsize','3600k','-pix_fmt','yuv420p','-c:a','aac','-b:a','128k','-movflags','+faststart','-map_metadata','-1','-map_chapters','-1','-fs','24000000',$out]),$deadline,$dir);
+  $size=filesize($out);$len=p_mp4_duration($out);if(!$size||$size>max(p_limit(),p_video_limit())||$len<=0||abs($len-$duration)>.35)throw new RuntimeException('Caption output invalid');
+  header('Content-Type: video/mp4');header('Cache-Control: private, no-store');header('Content-Length: '.$size);header('Content-Disposition: attachment; filename="reel.mp4"');readfile($out);
+ }catch(InvalidArgumentException|JsonException $e){$cleanup();err('Invalid caption text, timing or source video',422);}
+ catch(Throwable $e){error_log('Mayuric Reel captions: '.$e->getMessage());$cleanup();err('Caption processing failed. Retry or edit manually.',422);}
  finally{$cleanup();}
  exit;
 }
@@ -833,9 +883,10 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_reel_render')p_reel_render($uid);
+ if(in_array($a,['p_reel_transcribe','p_reel_caption_burn'],true))p_reel_caption_job($uid,$a==='p_reel_transcribe');
  if($a==='p_publish_status')out(p_publish_receipt($uid,p_key($_GET['client_key']??'')));
  if($a==='p_publish_cancel'){
    rl('postcancel:'.$uid,30,3600);$key=p_key($in['client_key']??'');
