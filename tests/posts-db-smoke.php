@@ -79,7 +79,9 @@ $tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;q("INSERT INTO se
 $tries=0;try{mv_db_transaction(function()use(&$tries){$tries++;$e=new PDOException('lock wait timeout');$e->errorInfo=['HY000',1205,'timeout'];throw $e;},2);throw new LogicException('unexpected success');}catch(PDOException $e){check($tries===2&&!$db->inTransaction(),'contention retry is bounded');}
 mv_db_transaction(fn()=>mv_lock_accounts(2,1,2));check(true,'deterministic account lock accepts existing distinct actors');
 denies(fn()=>mv_db_transaction(fn()=>mv_lock_accounts(999)),404,'deleted actor cannot enter locked write');
-q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED,audience TINYINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE stories(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED,file VARCHAR(80),music VARCHAR(80),exp BIGINT UNSIGNED,audience TINYINT UNSIGNED NOT NULL DEFAULT 0,kind VARCHAR(4) NOT NULL DEFAULT "img",text VARCHAR(300) NOT NULL DEFAULT "",bg TINYINT NOT NULL DEFAULT 0,created BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB');
+q('CREATE TABLE IF NOT EXISTS mv_story_highlights(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,title VARCHAR(40) NOT NULL,cover BIGINT UNSIGNED NOT NULL,version CHAR(32) CHARACTER SET ascii NOT NULL,KEY owner_id(user_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+q('CREATE TABLE IF NOT EXISTS mv_story_highlight_items(highlight_id BIGINT UNSIGNED NOT NULL,story_id BIGINT UNSIGNED NOT NULL,pos TINYINT UNSIGNED NOT NULL,PRIMARY KEY(highlight_id,story_id),UNIQUE KEY item_order(highlight_id,pos),KEY story_id(story_id),FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
 q('CREATE TABLE story_views(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,owner INT UNSIGNED NOT NULL,t INT UNSIGNED NOT NULL,liked TINYINT NOT NULL DEFAULT 0,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
 q('CREATE TABLE IF NOT EXISTS mv_story_gc(name VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,next_try BIGINT UNSIGNED NOT NULL,KEY gc_due(next_try,name)) ENGINE=InnoDB');
 q('CREATE TABLE story_mentions(story_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(story_id,user_id)) ENGINE=InnoDB');
@@ -136,6 +138,26 @@ check($offStatus==='off'&&100===(int)q('SELECT COUNT(*) FROM mv_story_archive WH
 mv_story_archive_set_auto(1,true);q("UPDATE settings SET v='0' WHERE k='mv_story_archive'");
 [$disabledId,$disabledStatus]=$autoPublish(1);$archiveFixtureIds[]=$disabledId;check($disabledStatus==='off','global switch stops auto saves');
 mv_story_archive_set_auto(1,false);foreach($archiveFixtureIds as $fixtureId){q('DELETE FROM mv_story_archive WHERE story_id=?',[$fixtureId]);q('DELETE FROM stories WHERE id=?',[$fixtureId]);}
+q("UPDATE settings SET v='1' WHERE k='mv_story_archive'");q("INSERT INTO settings(k,v) VALUES('mv_story_hl','1')");
+$hlStories=[];foreach([2,2,1,0] as $aud){q('INSERT INTO stories(user_id,file,exp,audience) VALUES(1,?,UNIX_TIMESTAMP()-1,?)',[$storyFile,$aud]);$sid=(int)$db->lastInsertId();$hlStories[]=$sid;q('INSERT INTO mv_story_archive VALUES(?,1,UNIX_TIMESTAMP()+3600)',[$sid]);}
+[$ha,$hb,$hc,$hd]=$hlStories;
+$payload=['title'=>'Trip','stories'=>[$ha,$hb],'cover'=>$hb];
+$hl=mv_story_highlight_save(1,$payload);$hid=(int)$hl['id'];
+check(count(mv_story_highlights_list(3,1))===1&&mv_story_highlight_media(3,$hid,$ha)!==null&&!mv_story_media_allowed($storyFile,3),'public highlight uses dedicated media gate without reopening expired story');
+check(!mv_story_highlights_list(4,1)&&!mv_story_highlight_media(4,$hid,$ha),'blocked viewer denied both list and media');
+q('UPDATE users SET priv=1 WHERE id=1');check(!mv_story_highlights_list(3,1)&&!mv_story_highlight_media(3,$hid,$ha)&&mv_story_highlight_media(2,$hid,$ha)!==null,'private profile gate uses current approved follow');q('UPDATE users SET priv=0 WHERE id=1');
+foreach([$hc,$hd] as $restricted)denies(fn()=>mv_story_highlight_save(1,['title'=>'Private','stories'=>[$restricted],'cover'=>$restricted]),409,'restricted archived story cannot be published');
+denies(fn()=>mv_story_highlight_save(2,$payload),409,'cannot publish another user archive');
+denies(fn()=>mv_story_highlight_save(1,['title'=>'Bad','stories'=>[$ha,$ha],'cover'=>$ha]),400,'duplicate items rejected');
+$edit=mv_story_highlight_save(1,['id'=>$hid,'version'=>$hl['version'],'title'=>'Reordered','stories'=>[$hb,$ha],'cover'=>$ha]);
+check(array_column(mv_story_highlights_list(1,1)[0]['items'],'id')=== [(string)$hb,(string)$ha],'ordered items persisted');
+denies(fn()=>mv_story_highlight_delete(1,$hid,$hl['version']),409,'stale delete rejected');denies(fn()=>mv_story_highlight_delete(2,$hid,$edit['version']),404,'foreign delete rejected');
+q('UPDATE mv_story_archive SET retain_until=UNIX_TIMESTAMP()-1 WHERE story_id=?',[$ha]);check(!mv_story_highlight_media(3,$hid,$ha)&&mv_story_highlights_list(3,1)[0]['cover']===(string)$hb,'expired item revoked and cover falls back');
+mv_db_transaction(function()use($hb){q('SELECT id FROM stories WHERE id=? FOR UPDATE',[$hb]);mv_story_highlight_detach_locked($hb);q('DELETE FROM mv_story_archive WHERE story_id=?',[$hb]);});
+check(!mv_story_highlights_list(3,1)&&!mv_story_highlight_media(3,$hid,$hb)&&count(mv_story_highlights_list(1,1))===1,'archive removal hides empty public collection');
+$empty=mv_story_highlights_list(1,1)[0];mv_story_highlight_delete(1,$hid,$empty['version']);
+check(!mv_story_highlights_list(1,1),'owner can delete empty collection');
+foreach($hlStories as $sid){q('DELETE FROM mv_story_archive WHERE story_id=?',[$sid]);q('DELETE FROM stories WHERE id=?',[$sid]);}q("DELETE FROM settings WHERE k='mv_story_hl'");q("UPDATE settings SET v='0' WHERE k='mv_story_archive'");
 check(!mv_story_name('../config.php')&&!mv_story_name([$storyFile])&&!mv_story_name(str_repeat('a',32).'.php'),'story filename traversal and unexpected types rejected');
 $chatFile=str_repeat('c',20).'.jpg';$voiceFile=str_repeat('d',32).'.webm';$pattern='[[img:'.$chatFile.':%';$exact='[[img:'.$chatFile.']]';
 q('INSERT INTO messages(sender_id,receiver_id,body) VALUES(1,2,?),(1,2,?)',[$exact,'[[voice:'.$voiceFile.':3]]']);

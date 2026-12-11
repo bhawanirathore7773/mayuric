@@ -19,7 +19,7 @@ const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11') AND v='1'")->fetchColumn()===9;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12') AND v='1'")->fetchColumn()===10;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -49,7 +49,9 @@ function mig(){ // additive legacy migration; commit markers only after success
  q('CREATE TABLE IF NOT EXISTS story_close_recipients(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,PRIMARY KEY(story_id,user_id),KEY(user_id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_story_archive(story_id BIGINT UNSIGNED PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,retain_until BIGINT UNSIGNED NOT NULL,KEY owner_retention(user_id,retain_until),KEY archive_expiry(retain_until)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_story_gc(name VARCHAR(48) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,next_try BIGINT UNSIGNED NOT NULL,KEY gc_due(next_try,name)) ENGINE=InnoDB');
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1') ON DUPLICATE KEY UPDATE v='1'");
+ q('CREATE TABLE IF NOT EXISTS mv_story_highlights(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,title VARCHAR(40) NOT NULL,cover BIGINT UNSIGNED NOT NULL,version CHAR(32) CHARACTER SET ascii NOT NULL,KEY owner_id(user_id,id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
+ q('CREATE TABLE IF NOT EXISTS mv_story_highlight_items(highlight_id BIGINT UNSIGNED NOT NULL,story_id BIGINT UNSIGNED NOT NULL,pos TINYINT UNSIGNED NOT NULL,PRIMARY KEY(highlight_id,story_id),UNIQUE KEY item_order(highlight_id,pos),KEY story_id(story_id),FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -352,6 +354,14 @@ case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
  $lib=array_values(array_filter($lib,fn($x)=>is_array($x)&&isset($x['id'],$x['title'])&&preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$x['id'])&&is_file(__DIR__.'/music/'.substr($x['id'],2))));
  out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE audience<>1 AND music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
+case 's_highlight_list':
+ if($post)err('GET required',405);rl('storyhlread:'.$uid,60,60);out(['enabled'=>mv_story_highlights_enabled(),'items'=>mv_story_highlights_list($uid,p_comment_id($_GET['owner']??null))]);
+case 's_highlight_save':
+ if(!$post)err('POST required',405);rl('storyhlwrite:'.$uid,30,60);out(mv_story_highlight_save($uid,$in));
+case 's_highlight_delete':
+ if(!$post)err('POST required',405);rl('storyhlwrite:'.$uid,30,60);mv_story_highlight_delete($uid,p_comment_id($in['id']??null),$in['version']??null);out(['ok'=>1]);
+case 's_highlight_media':
+ if($post)err('GET required',405);p_media_account($uid);rl('storymedia:'.$uid,360,60);mv_story_highlight_stream($uid,p_comment_id($_GET['id']??null),p_comment_id($_GET['story']??null));
 case 's_archive_config':
  if($post)err('GET required',405);out(['enabled'=>mv_story_archive_enabled(),'auto'=>mv_story_archive_auto($uid)]);
 case 's_archive_pref':
@@ -360,13 +370,13 @@ case 's_archive_media':
  if($post)err('GET required',405);if(isset($_GET['account'])&&$_GET['account']!==(string)$uid)err('Not found',404);rl('storymedia:'.$uid,360,60);mv_story_archive_stream($_GET['f']??null,$uid);
 case 's_archive_list':
  if($post)err('GET required',405);if(!mv_story_archive_enabled())err('Archive unavailable',503);rl('storyarchive:'.$uid,30,60);
- out(['auto'=>mv_story_archive_auto($uid),'items'=>q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.created,s.exp,r.retain_until FROM mv_story_archive r JOIN stories s ON s.id=r.story_id AND s.user_id=r.user_id WHERE r.user_id=? AND r.retain_until>UNIX_TIMESTAMP() ORDER BY s.created DESC,s.id DESC LIMIT 100',[$uid])->fetchAll())]);
+ out(['auto'=>mv_story_archive_auto($uid),'items'=>q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.created,s.exp,s.audience,r.retain_until FROM mv_story_archive r JOIN stories s ON s.id=r.story_id AND s.user_id=r.user_id WHERE r.user_id=? AND r.retain_until>UNIX_TIMESTAMP() ORDER BY s.created DESC,s.id DESC LIMIT 100',[$uid])->fetchAll())]);
 case 's_archive_set':
  if(!$post)err('POST required',405);if(!mv_story_archive_enabled())err('Archive unavailable',503);rl('storyarchiveset:'.$uid,30,60);
  $sid=p_comment_id($in['id']??0);if(!is_bool($in['on']??null))err('Invalid archive choice');$on=$in['on'];
  mv_db_transaction(function()use($uid,$sid,$on){
   mv_lock_accounts($uid);$s=q('SELECT id,exp FROM stories WHERE id=? AND user_id=? FOR UPDATE',[$sid,$uid])->fetch();if(!$s)err('Story unavailable',404);
-  if(!$on){q('DELETE FROM mv_story_archive WHERE story_id=? AND user_id=?',[$sid,$uid]);return;}
+  if(!$on){mv_story_highlight_detach_locked($sid);q('DELETE FROM mv_story_archive WHERE story_id=? AND user_id=?',[$sid,$uid]);return;}
   $result=mv_story_archive_add_locked($uid,$sid);
   if($result==='expired')err('Save before the story expires',409);
   if($result==='full')err('Archive limit reached',409);

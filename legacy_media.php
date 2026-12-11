@@ -42,6 +42,67 @@ function mv_story_archive_on_publish_locked($uid,$sid){
  if(!mv_story_archive_enabled()||!mv_story_archive_auto($uid))return 'off';
  return mv_story_archive_add_locked($uid,$sid);
 }
+// Highlights are explicit publication of retained Public-audience stories only.
+// Never use the active Story visibility gate to authorize expired highlight media.
+function mv_story_highlights_enabled(){return mv_story_archive_enabled()&&(string)q("SELECT v FROM settings WHERE k='mv_story_hl'")->fetchColumn()==='1';}
+function mv_story_highlight_profile_gate($uid){
+ $u=(int)$uid;
+ return "(h.user_id=$u OR a.priv=0 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=h.user_id AND f.status=1)) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=h.user_id) OR (b.blocker=h.user_id AND b.blocked=$u))";
+}
+function mv_story_highlight_join(){
+ return ' JOIN mv_story_highlight_items hi ON hi.highlight_id=h.id JOIN stories s ON s.id=hi.story_id AND s.user_id=h.user_id AND s.audience=2 JOIN mv_story_archive r ON r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP() JOIN users a ON a.id=h.user_id ';
+}
+function mv_story_highlights_list($uid,$owner){
+ if(!mv_story_highlights_enabled())return [];
+ $out=[];
+ // Owner may manage an empty collection; other viewers see only eligible items.
+ if($uid===$owner)foreach(q('SELECT id,title,cover,version FROM mv_story_highlights WHERE user_id=? ORDER BY id DESC LIMIT 20',[$owner])->fetchAll() as $h){$h['id']=(string)$h['id'];$h['cover']=(string)$h['cover'];$h['items']=[];$out[$h['id']]=$h;}
+ foreach(q('SELECT h.id,h.title,h.cover,h.version,s.id story_id,s.kind,s.text,s.bg,s.created,r.retain_until FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.user_id=? AND '.mv_story_highlight_profile_gate($uid).' ORDER BY h.id DESC,hi.pos',[$owner])->fetchAll() as $row){
+  $key=(string)$row['id'];if(!isset($out[$key]))$out[$key]=['id'=>$key,'title'=>$row['title'],'cover'=>(string)$row['cover'],'items'=>[]];
+  $out[$key]['items'][]=['id'=>(string)$row['story_id'],'kind'=>$row['kind'],'text'=>$row['text'],'bg'=>(int)$row['bg'],'created'=>(int)$row['created'],'retain_until'=>(int)$row['retain_until']];
+ }
+ foreach($out as &$h){if(!in_array($h['cover'],array_column($h['items'],'id'),true))$h['cover']=$h['items'][0]['id']??null;}unset($h);
+ return array_values($out);
+}
+function mv_story_highlight_version($raw){if(!is_string($raw)||!preg_match('/^[a-f0-9]{32}$/D',$raw))err('Invalid highlight version',400);return $raw;}
+function mv_story_highlight_save($uid,$in){
+ if(!mv_story_highlights_enabled())err('Highlights unavailable',503);
+ $id=p_comment_id($in['id']??0,true);$version=$id?mv_story_highlight_version($in['version']??null):null;
+ $title=$in['title']??null;if(!is_string($title)||!mb_check_encoding($title,'UTF-8')||mb_strlen(trim($title))<1||mb_strlen(trim($title))>40||preg_match('/[\x00-\x1f\x7f]/u',$title))err('Enter a highlight title (1–40 characters)',400);$title=trim($title);
+ $raw=$in['stories']??null;if(!is_array($raw)||array_values($raw)!==$raw||count($raw)<1||count($raw)>20)err('Select 1–20 stories',400);
+ $ids=array_map(fn($x)=>p_comment_id($x),$raw);if(count(array_unique($ids))!==count($ids))err('Duplicate stories',400);
+ $cover=p_comment_id($in['cover']??null);if(!in_array($cover,$ids,true))err('Choose a cover from selected stories',400);
+ return mv_db_transaction(function()use($uid,$id,$version,$title,$ids,$cover){
+  global $db;mv_lock_accounts($uid);
+  // Lock stories in canonical order, matching archive removal/expiry cleanup.
+  $sorted=$ids;sort($sorted,SORT_NUMERIC);
+  foreach($sorted as $sid){if(!q('SELECT id FROM stories WHERE id=? AND user_id=? AND audience=2 FOR UPDATE',[$sid,$uid])->fetchColumn()||!q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP() FOR UPDATE',[$sid,$uid])->fetchColumn())err('A selected public story is unavailable',409);}
+  $next=bin2hex(random_bytes(16));
+  if($id){$current=q('SELECT version FROM mv_story_highlights WHERE id=? AND user_id=? FOR UPDATE',[$id,$uid])->fetchColumn();if(!$current)err('Highlight unavailable',404);if(!hash_equals($current,$version))err('Highlight changed. Refresh and try again.',409);q('UPDATE mv_story_highlights SET title=?,cover=?,version=? WHERE id=?',[$title,$cover,$next,$id]);q('DELETE FROM mv_story_highlight_items WHERE highlight_id=?',[$id]);}
+  else{if((int)q('SELECT COUNT(*) FROM mv_story_highlights WHERE user_id=?',[$uid])->fetchColumn()>=20)err('Highlight limit reached',409);q('INSERT INTO mv_story_highlights(user_id,title,cover,version) VALUES(?,?,?,?)',[$uid,$title,$cover,$next]);$id=(int)$db->lastInsertId();}
+  foreach($ids as $pos=>$sid)q('INSERT INTO mv_story_highlight_items(highlight_id,story_id,pos) VALUES(?,?,?)',[$id,$sid,$pos]);
+  return ['id'=>(string)$id,'version'=>$next];
+ });
+}
+function mv_story_highlight_delete($uid,$id,$version){
+ if(!mv_story_highlights_enabled())err('Highlights unavailable',503);$version=mv_story_highlight_version($version);
+ mv_db_transaction(function()use($uid,$id,$version){mv_lock_accounts($uid);$current=q('SELECT version FROM mv_story_highlights WHERE id=? AND user_id=? FOR UPDATE',[$id,$uid])->fetchColumn();if(!$current)err('Highlight unavailable',404);if(!hash_equals($current,$version))err('Highlight changed. Refresh and try again.',409);q('DELETE FROM mv_story_highlights WHERE id=? AND user_id=?',[$id,$uid]);});
+}
+function mv_story_highlight_detach_locked($sid){
+ // Removing a private archive receipt revokes its public highlight membership too.
+ q('UPDATE mv_story_highlights h JOIN mv_story_highlight_items hi ON hi.highlight_id=h.id SET h.version=REPLACE(UUID(),"-","") WHERE hi.story_id=?',[$sid]);
+ q('DELETE FROM mv_story_highlight_items WHERE story_id=?',[$sid]);
+}
+function mv_story_highlight_media($uid,$id,$sid){
+ if(!mv_story_highlights_enabled())return null;
+ $row=q('SELECT s.file,s.kind FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.id=? AND s.id=? AND '.mv_story_highlight_profile_gate($uid).' LIMIT 1',[$id,$sid])->fetch();
+ return $row&&mv_story_name($row['file'])&&in_array($row['kind'],['img','vid'],true)?$row:null;
+}
+function mv_story_highlight_stream($uid,$id,$sid){
+ $row=mv_story_highlight_media($uid,$id,$sid);if(!$row)err('Not found',404);
+ $name=$row['file'];$ext=pathinfo($name,PATHINFO_EXTENSION);$types=$row['kind']==='img'&&$ext==='jpg'?['image/jpeg']:($row['kind']==='vid'?mv_story_mime($ext,false):[]);
+ if(!$types)err('Not found',404);mv_stream_media(mv_story_path($name),$types[0]);
+}
 function mv_story_archive_media_allowed($name,$uid){
  if(!mv_story_name($name)||!mv_story_archive_enabled())return false;
  return (bool)q('SELECT 1 FROM stories s JOIN mv_story_archive r ON r.story_id=s.id AND r.user_id=s.user_id JOIN users u ON u.id=s.user_id WHERE s.user_id=? AND r.retain_until>UNIX_TIMESTAMP() AND (s.file=? OR s.music=?) LIMIT 1',[$uid,$name,'u:'.$name])->fetchColumn();
@@ -63,7 +124,7 @@ function mv_story_delete_locked($sid,$owner){
  $row=mv_db_transaction(function()use($sid,$owner){
   $s=q('SELECT id,user_id,file,music,exp FROM stories WHERE id=? FOR UPDATE',[$sid])->fetch();if(!$s||($owner!==null&&(int)$s['user_id']!==(int)$owner))return null;
   if($owner===null&&(!q('SELECT 1 FROM stories WHERE id=? AND exp<UNIX_TIMESTAMP()-600',[$sid])->fetchColumn()||q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP() FOR UPDATE',[$sid,$s['user_id']])->fetchColumn()))return null;
-  q('DELETE FROM mv_story_archive WHERE story_id=?',[$sid]);q('DELETE FROM story_close_recipients WHERE story_id=?',[$sid]);q('DELETE FROM story_mentions WHERE story_id=?',[$sid]);q('DELETE FROM story_views WHERE story_id=?',[$sid]);
+  mv_story_highlight_detach_locked($sid);q('DELETE FROM mv_story_archive WHERE story_id=?',[$sid]);q('DELETE FROM story_close_recipients WHERE story_id=?',[$sid]);q('DELETE FROM story_mentions WHERE story_id=?',[$sid]);q('DELETE FROM story_views WHERE story_id=?',[$sid]);
   try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
   foreach([$s['file'],strpos((string)$s['music'],'u:')===0?substr($s['music'],2):null] as $name){if(mv_story_name($name))q('INSERT INTO mv_story_gc(name,next_try) VALUES(?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE next_try=LEAST(next_try,VALUES(next_try))',[$name]);}
   q('DELETE FROM stories WHERE id=?',[$sid]);return $s;
