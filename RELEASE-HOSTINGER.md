@@ -140,3 +140,5 @@ Legacy v15 resumable transport: leave `mv_story_up` absent/0 in production. Stag
 Resumable assembly 6.7c.4b.3b.1: requires private PHP temp directory outside document root, enough disk for assembled media and GD/image limits. Keep `mv_story_up` off until actual finalization, duplicate receipt, concurrent cancel, MIME rejection and cleanup tests pass. Frontend still uses legacy multipart. No new migration beyond v15.
 
 Client resumable integration: enable `mv_story_up` only in disposable staging after matching API and UI release. Verify 45 MB video on low-memory Android, WebCrypto availability over HTTPS, network/timeout retry and original attempt recovery, cancellation before publication, and final receipt after lost response. Do not enable production pending CI. No new schema.
+
+Story interaction 6.7c.5a: verify private/blocked mention identity suppression and sticker navigation on both active Stories and Highlights; manual multi-finger handoff, pointer cancellation, extra finger promotion and touch interaction on actual devices. No schema change; keep gated features disabled pending verification.

@@ -235,6 +235,15 @@ function mv_story_highlight_detach_locked($sid){
  q('DELETE FROM mv_story_highlight_items WHERE story_id=?',[$sid]);
  q('DELETE c FROM mv_story_highlight_covers c WHERE NOT EXISTS(SELECT 1 FROM mv_story_highlight_items hi WHERE hi.highlight_id=c.highlight_id)');
 }
+// Call only after authorizing the story itself; do not expose unverified layout keys.
+function mv_story_mention_names($uid,$sid){
+ $u=(int)$uid;
+ return q('SELECT x.username FROM story_mentions m JOIN users x ON x.id=m.user_id JOIN stories s ON s.id=m.story_id WHERE m.story_id=? AND (x.id='.$u.' OR x.priv=0 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id='.$u.' AND f.followee_id=x.id AND f.status=1)) AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker='.$u.' AND b.blocked=x.id) OR (b.blocker=x.id AND b.blocked='.$u.') OR (b.blocker=s.user_id AND b.blocked=x.id) OR (b.blocker=x.id AND b.blocked=s.user_id)) ORDER BY x.id LIMIT 5',[$sid])->fetchAll(PDO::FETCH_COLUMN);
+}
+function mv_story_highlight_mentions($uid,$id,$sid){
+ if(!mv_story_highlight_item($uid,$id,$sid))return [];
+ return mv_story_mention_names($uid,$sid);
+}
 function mv_story_highlight_item($uid,$id,$sid){
  if(!mv_story_highlights_enabled())return null;
  $row=q('SELECT s.id,s.kind,s.text,s.bg,s.created,s.music,s.mt,s.file,r.retain_until FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.id=? AND s.id=? AND '.mv_story_highlight_profile_gate($uid).' LIMIT 1',[$id,$sid])->fetch();

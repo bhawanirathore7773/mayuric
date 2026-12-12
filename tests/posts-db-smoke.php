@@ -183,6 +183,11 @@ check(!mv_story_highlights_list(4,1)&&!mv_story_highlight_media(4,$hid,$ha),'blo
 q('UPDATE stories SET music=?,mt=? WHERE id=?',['u:'.$audioFile,'Recorded audio',$ha]);
 check(mv_story_highlight_item(3,$hid,$ha)['id']===(string)$ha&&mv_story_highlight_audio(3,$hid,$ha)===$audioFile,'fresh item and uploaded audio authorized by exact membership');
 check(!mv_story_highlight_item(4,$hid,$ha)&&!mv_story_highlight_audio(4,$hid,$ha)&&!mv_story_highlight_item(3,$hid,$hc),'blocked and unlisted item denied including audio');
+q('INSERT INTO story_mentions VALUES(?,2),(?,4)',[$ha,$ha]);
+check(mv_story_highlight_mentions(3,$hid,$ha)===['bob']&&!mv_story_highlight_mentions(4,$hid,$ha)&&!mv_story_highlight_mentions(3,$hid,$hc),'recorded mentions restore only for authorized membership and owner block filters');
+q('INSERT INTO blocks VALUES(3,2)');check(!mv_story_highlight_mentions(3,$hid,$ha),'viewer block revokes mention identity');q('DELETE FROM blocks WHERE blocker=3 AND blocked=2');
+q('UPDATE users SET priv=1 WHERE id=2');check(!mv_story_highlight_mentions(3,$hid,$ha)&&mv_story_highlight_mentions(2,$hid,$ha)===['bob'],'private mentioned account identity filtered unless self or approved follower');q('UPDATE users SET priv=0 WHERE id=2');
+q('DELETE FROM story_mentions WHERE story_id=?',[$ha]);
 q('UPDATE users SET priv=1 WHERE id=1');check(!mv_story_highlight_item(3,$hid,$ha)&&!mv_story_highlight_audio(3,$hid,$ha)&&mv_story_highlight_audio(2,$hid,$ha)===$audioFile,'item and music respect profile privacy');q('UPDATE users SET priv=0 WHERE id=1');
 q('UPDATE users SET priv=1 WHERE id=1');check(!mv_story_highlights_list(3,1)&&!mv_story_highlight_media(3,$hid,$ha)&&mv_story_highlight_media(2,$hid,$ha)!==null,'private profile gate uses current approved follow');q('UPDATE users SET priv=0 WHERE id=1');
 foreach([$hc,$hd] as $restricted)denies(fn()=>mv_story_highlight_save(1,['title'=>'Private','stories'=>[$restricted],'cover'=>$restricted]),409,'restricted archived story cannot be published');

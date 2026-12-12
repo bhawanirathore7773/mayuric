@@ -374,8 +374,9 @@ case 's_highlight_cover':
 case 's_highlight_item':
  if($post)err('GET required',405);rl('storyhlitem:'.$uid,120,60);$hid=p_comment_id($_GET['id']??null);$sid=p_comment_id($_GET['story']??null);
  $item=mv_story_highlight_item($uid,$hid,$sid);if(!$item)err('Not found',404);
- // Only restore sanitized presentation fields. Mention identities are intentionally omitted.
- $item['layout']=null;try{$layout=q('SELECT layout FROM story_layout WHERE story_id=?',[$sid])->fetchColumn();if($layout){$clean=story_layout_clean(json_decode($layout,true));unset($clean['mentions']);$item['layout']=$clean;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
+ // Restore only currently permitted, recorded mention identities, never raw layout names.
+ $item['ment']=mv_story_highlight_mentions($uid,$hid,$sid);
+ $item['layout']=null;try{$layout=q('SELECT layout FROM story_layout WHERE story_id=?',[$sid])->fetchColumn();if($layout){$clean=story_layout_clean(json_decode($layout,true));$clean['mentions']=(object)array_intersect_key($clean['mentions'],array_fill_keys($item['ment'],true));$item['layout']=$clean;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
  $item['audio']=null;$music=(string)$item['music'];
  if(strpos($music,'u:')===0&&mv_story_highlight_audio($uid,$hid,$sid))$item['audio']='upload';
  elseif(preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$music)){$catalog=__DIR__.'/music/tracks.json';$name=substr($music,2);if(is_file($catalog)&&is_file(__DIR__.'/music/'.$name)&&!is_link(__DIR__.'/music/'.$name)){foreach((array)json_decode((string)file_get_contents($catalog),true) as $track){if(is_array($track)&&($track['id']??null)===$music){$item['audio']='local';$item['track']=$name;break;}}}}
@@ -505,7 +506,7 @@ case 's_user':
  foreach($rows as &$r){
   $r['id']=(int)$r['id'];$r['seen']=(int)$r['seen'];$r['liked']=(int)$r['liked'];
   try{$lay=lz(STORY_LAYOUT,fn()=>q('SELECT layout FROM story_layout WHERE story_id=?',[$r['id']])->fetchColumn());if($lay)$r['layout']=story_layout_clean(json_decode($lay,true));}catch(Throwable $e){}
-  $r['ment']=q('SELECT x.username FROM story_mentions m JOIN users x ON x.id=m.user_id WHERE m.story_id=?',[$r['id']])->fetchAll(PDO::FETCH_COLUMN);if(isset($r['layout']['mentions']))$r['layout']['mentions']=(object)array_intersect_key($r['layout']['mentions'],array_fill_keys($r['ment'],true));
+  $r['ment']=mv_story_mention_names($uid,$r['id']);if(isset($r['layout']['mentions']))$r['layout']['mentions']=(object)array_intersect_key($r['layout']['mentions'],array_fill_keys($r['ment'],true));
   if($tid===$uid){$r['views']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=?',[$r['id']])->fetchColumn();$r['likes']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=? AND liked=1',[$r['id']])->fetchColumn();}}unset($r);
  out(['user'=>$u,'stories'=>$rows]);
 case 's_view':
