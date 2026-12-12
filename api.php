@@ -407,7 +407,7 @@ case 's_archive_set':
 case 's_media':
  if($post)err('GET required',405);p_media_account($uid);rl('storymedia:'.$uid,360,60);mv_story_stream($_GET['f']??null,$uid);
 case 's_cf_list':
- if($post)err('GET required',405);out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
+ if($post)err('GET required',405);rl('storycfread:'.$uid,60,60);$friends=mv_story_cf_list($uid);out(['version'=>1,'items'=>$friends,'audience_token'=>mv_story_cf_token($uid,$friends)]);
 case 's_cf_set':
  if(!$post)err('POST required',405);rl('storycf:'.$uid,60,60);$un=$in['username']??null;if(!is_bool($in['on']??null))err('Invalid Close Friends state');if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');$peer=q('SELECT id FROM users WHERE username=?',[$un])->fetchColumn();if(!$peer||(int)$peer===$uid||is_blocked($uid,(int)$peer))err('Account unavailable',404);mv_db_transaction(function()use($uid,$peer,$in){mv_lock_accounts($uid,(int)$peer);if(is_blocked($uid,(int)$peer))err('Account unavailable',404);if($in['on']){if((int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=?',[$uid])->fetchColumn()>=100&&!q('SELECT 1 FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer])->fetchColumn())err('Close Friends limit reached');q('INSERT IGNORE INTO story_close_friends VALUES(?,?)',[$uid,$peer]);}else{q('DELETE FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer]);q('DELETE sr FROM story_close_recipients sr JOIN stories s ON s.id=sr.story_id WHERE s.user_id=? AND sr.user_id=?',[$uid,$peer]);}});out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
 case 's_upload_config':
@@ -425,7 +425,7 @@ case 's_upload_cancel_attempt':
 case 's_publish_status':
  if($post)err('GET required',405);rl('storypublishstatus:'.$uid,60,60);$attempt=mv_story_publish_attempt($_GET['attempt']??null);out(['version'=>1,'receipt'=>mv_story_publish_receipt($uid,$attempt)]);
 case 's_post':
- if(!$post)err('POST required',405);$attempt=null;if(array_key_exists('attempt',$_POST)){$attempt=mv_story_publish_attempt($_POST['attempt']);rl('storypublishstatus:'.$uid,60,60);$receipt=mv_story_publish_receipt($uid,$attempt);if($receipt)out($receipt);mv_story_publish_new_attempt($attempt);}rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);
+ if(!$post)err('POST required',405);$attempt=null;if(array_key_exists('attempt',$_POST)){$attempt=mv_story_publish_attempt($_POST['attempt']);rl('storypublishstatus:'.$uid,60,60);$receipt=mv_story_publish_receipt($uid,$attempt);if($receipt)out($receipt);mv_story_publish_new_attempt($attempt);}rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);$cfToken=$_POST['cf_token']??null;if($aud===1&&$attempt!==null&&(!is_string($cfToken)||!preg_match('/^[a-f0-9]{64}$/D',$cfToken)))err('Review your Close Friends before publishing',409);
  $kind=$_POST['kind']??'txt';if(!in_array($kind,['img','vid','txt'],true))err('Invalid Story type');
  foreach(['text','bg','music','mt'] as $field)if(isset($_POST[$field])&&!is_string($_POST[$field]))err('Invalid Story field');
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
@@ -457,12 +457,12 @@ case 's_post':
  $layout=null;if(isset($_POST['layout'])){if(!is_string($_POST['layout'])||strlen($_POST['layout'])>16000)err('Invalid story layout');$layout=json_encode(story_layout_clean(json_decode($_POST['layout'],true)),JSON_THROW_ON_ERROR);}
  $mentions=[];if(isset($_POST['ment'])){if(!is_string($_POST['ment'])||strlen($_POST['ment'])>2048)err('Invalid mentions');$raw=json_decode($_POST['ment'],true);if(is_array($raw))foreach(array_slice($raw,0,5) as $un)if(is_string($un)&&preg_match('/^[a-z0-9_.]{3,20}$/D',strtolower($un)))$mentions[]=strtolower($un);$mentions=array_unique($mentions);}
  // Do not unlink a possibly committed upload on an ambiguous DB connection failure.
- try{$result=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db,$attempt,$layout,$mentions,$mediaStage,$audioStage,&$commitUncertain){
+ try{$result=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db,$attempt,$layout,$mentions,$mediaStage,$audioStage,$cfToken,&$commitUncertain){
   $commitUncertain=false;
   mv_lock_accounts($uid);
   if($attempt!==null){$receipt=mv_story_publish_receipt($uid,$attempt,true);if($receipt)return ['receipt'=>$receipt,'new'=>false,'push'=>[]];mv_story_publish_new_attempt($attempt);}
   foreach([$mediaStage,$audioStage] as $stage)if($stage!==null){mv_story_upload_guard();mv_story_upload_recheck_locked($uid,$attempt,$stage);}
-  $friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1&&!$friends)err('Add at least one Close Friend');
+  $friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1){if(!$friends)err('Add at least one Close Friend');if($attempt!==null||$cfToken!==null)mv_story_cf_confirm($uid,$friends,$cfToken);}
   q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);
   $sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);
   $archiveStatus=mv_story_archive_on_publish_locked($uid,$sid);
