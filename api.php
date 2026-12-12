@@ -243,6 +243,8 @@ if($a!=='password')session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',tru
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
 define('MAYURIC_MEDIA',true);require __DIR__.'/legacy_media.php';
+define('MAYURIC_CHAT_SCHEDULE',true);require __DIR__.'/chat_schedule.php';
+if(in_array($a,['schedule_list','schedule_create','schedule_edit','schedule_cancel'],true))mv_sched_action($a,$in,$post,$uid);
 if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','chat_pref'],true))chat_privacy_action($a,$in,$post);
 if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');p_account_guard($_SERVER['HTTP_X_POSTS_ACCOUNT']??null,$uid);if(defined('POST_MANUAL_MIGRATION')&&POST_MANUAL_MIGRATION===true&&!p_migration_ready()){if($a==='p_config'&&!$post)out(['enabled'=>false]);err('Posts are temporarily unavailable',503);}posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());if(mv_db_contention($e)){header('Retry-After: 1');err('Database busy. Please try again.',503);}err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
@@ -721,7 +723,7 @@ case 'messages': // chat is addressed by a random token, never by a user number
  $more=count($r)>40;$r=array_reverse(array_slice($r,0,40));
  $x=rx_for(array_column($r,'id'));foreach($r as &$q1)$q1['rx']=$x[$q1['id']]??[];unset($q1);
  if($bf)out(['msgs'=>$r,'more'=>$more]);
- out(['peer'=>$p,'msgs'=>$r,'more'=>$more,'seen'=>seen($w),'seen_t'=>seen_t($w),'now'=>time(),'can'=>msg_gate($w),'unread'=>unread()]);
+ out(['peer'=>$p,'msgs'=>$r,'more'=>$more,'seen'=>seen($w),'seen_t'=>seen_t($w),'now'=>time(),'can'=>msg_gate($w),'unread'=>unread(),'scheduler'=>mv_sched_enabled()&&!chat_locked($uid,$w)]);
 case 'send':
  if(!$post)err('POST required',405);
  rl('s:'.$uid,40,10);
@@ -747,7 +749,7 @@ case 'sync':
  try{$r['typers']=q('SELECT user_id FROM typing t WHERE to_id=? AND t.t>UNIX_TIMESTAMP()-6 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=t.to_id AND cp.peer_id=t.user_id AND cp.locked=1) LIMIT 100',[$uid])->fetchAll(PDO::FETCH_COLUMN);}catch(Throwable $e){$r['typers']=[];}
  $r['receipts']=q('SELECT receiver_id peer,MAX(id) seen_id,UNIX_TIMESTAMP(MAX(read_at)) seen_t FROM messages WHERE sender_id=? AND read_at>NOW()-INTERVAL 2 MINUTE AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=messages.sender_id AND cp.peer_id=messages.receiver_id AND cp.locked=1) GROUP BY receiver_id LIMIT 100',[$uid])->fetchAll();$r['locked_expired']=(int)$expired;$r['call']=cur_call();if($r['call']&&chat_locked($uid,(int)$r['call']['fr'])&&!chat_granted())$r['call']=null;$r['gcall']=gcall_incoming();$r['nu']=nunread();$r['mr']=mreq_count();
  if($r['msgs'])lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]));
- if($o){$r['seen']=seen($o);$r['seen_t']=seen_t($o);
+ if($o){if(mv_sched_ready()&&!chat_locked($uid,$o)){$r['scheduled_sent']=q('SELECT '.MSG.' JOIN mv_chat_schedule z ON z.message_id=m.id WHERE z.sender_id=? AND z.peer_id=? AND z.state="sent" AND z.updated>UNIX_TIMESTAMP()-86400 AND m.hid_s=0 AND m.id>? ORDER BY m.id DESC LIMIT 50',[$uid,$o,max(0,(int)($_GET['lo']??0)-1)])->fetchAll();} $r['seen']=seen($o);$r['seen_t']=seen_t($o);
   $ch=q('SELECT id,deleted d FROM messages WHERE ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)) AND id>=? AND upd>0 AND upd>=? LIMIT 100',[$uid,$o,$o,$uid,(int)($_GET['lo']??0),(int)($_GET['u']??0)])->fetchAll();
   $x=rx_for(array_column($ch,'id'));foreach($ch as &$c1)$c1['rx']=$x[$c1['id']]??[];unset($c1);$r['chg']=$ch;$r['now']=time();$pr=presence($o);$r['online']=$pr['online'];$r['ago']=$pr['ago'];try{$r['typing']=(bool)q('SELECT 1 FROM typing WHERE user_id=? AND to_id=? AND t>UNIX_TIMESTAMP()-6',[$o,$uid])->fetch();}catch(Throwable $e){$r['typing']=false;}}
  out($r);
