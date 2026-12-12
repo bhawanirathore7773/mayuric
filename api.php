@@ -360,7 +360,7 @@ case 'gif_config':
 case 'tracks':
  $lib=[];$f=__DIR__.'/music/tracks.json';if(is_file($f))$lib=(array)json_decode((string)file_get_contents($f),true);
  $lib=array_values(array_filter($lib,fn($x)=>is_array($x)&&isset($x['id'],$x['title'])&&preg_match('/^l:[A-Za-z0-9_.-]{1,60}$/D',$x['id'])&&is_file(__DIR__.'/music/'.substr($x['id'],2))));
- out(['lib'=>$lib,'trending'=>q('SELECT music id,mt,COUNT(*) c FROM stories WHERE audience<>1 AND music IS NOT NULL AND music NOT LIKE "u:%" AND created>UNIX_TIMESTAMP()-604800 GROUP BY music,mt ORDER BY c DESC LIMIT 10')->fetchAll()]);
+ out(['lib'=>$lib,'trending'=>mv_story_trending_music($uid)]);
 case 's_highlight_list':
  if($post)err('GET required',405);rl('storyhlread:'.$uid,60,60);out(['enabled'=>mv_story_highlights_enabled(),'items'=>mv_story_highlights_list($uid,p_comment_id($_GET['owner']??null))]);
 case 's_highlight_save':
@@ -405,11 +405,11 @@ case 's_archive_set':
   if($result==='full')err('Archive limit reached',409);
  });out(['ok'=>1]);
 case 's_media':
- if($post)err('GET required',405);rl('storymedia:'.$uid,360,60);mv_story_stream($_GET['f']??null,$uid);
+ if($post)err('GET required',405);p_media_account($uid);rl('storymedia:'.$uid,360,60);mv_story_stream($_GET['f']??null,$uid);
 case 's_cf_list':
  if($post)err('GET required',405);out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
 case 's_cf_set':
- if(!$post)err('POST required',405);rl('storycf:'.$uid,60,60);$un=$in['username']??null;if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');$peer=q('SELECT id FROM users WHERE username=?',[$un])->fetchColumn();if(!$peer||(int)$peer===$uid||is_blocked($uid,(int)$peer))err('Account unavailable',404);mv_db_transaction(function()use($uid,$peer,$in){q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);if(!empty($in['on'])){if((int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=?',[$uid])->fetchColumn()>=100&&!q('SELECT 1 FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer])->fetchColumn())err('Close Friends limit reached');q('INSERT IGNORE INTO story_close_friends VALUES(?,?)',[$uid,$peer]);}else{q('DELETE FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer]);q('DELETE sr FROM story_close_recipients sr JOIN stories s ON s.id=sr.story_id WHERE s.user_id=? AND sr.user_id=?',[$uid,$peer]);}});out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
+ if(!$post)err('POST required',405);rl('storycf:'.$uid,60,60);$un=$in['username']??null;if(!is_bool($in['on']??null))err('Invalid Close Friends state');if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');$peer=q('SELECT id FROM users WHERE username=?',[$un])->fetchColumn();if(!$peer||(int)$peer===$uid||is_blocked($uid,(int)$peer))err('Account unavailable',404);mv_db_transaction(function()use($uid,$peer,$in){mv_lock_accounts($uid,(int)$peer);if(is_blocked($uid,(int)$peer))err('Account unavailable',404);if($in['on']){if((int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=?',[$uid])->fetchColumn()>=100&&!q('SELECT 1 FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer])->fetchColumn())err('Close Friends limit reached');q('INSERT IGNORE INTO story_close_friends VALUES(?,?)',[$uid,$peer]);}else{q('DELETE FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer]);q('DELETE sr FROM story_close_recipients sr JOIN stories s ON s.id=sr.story_id WHERE s.user_id=? AND sr.user_id=?',[$uid,$peer]);}});out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
 case 's_upload_config':
  if($post)err('GET required',405);out(['enabled'=>mv_story_upload_enabled(),'version'=>1,'chunk_bytes'=>524288,'publication_ready'=>mv_story_upload_enabled()]);
 case 's_upload_init':
@@ -509,20 +509,12 @@ case 's_user':
 case 's_active_state':
  if($post)err('GET required',405);rl('storyactive:'.$uid,120,60);$state=mv_story_active_state($uid,p_comment_id($_GET['id']??null));if(!$state)err('Story unavailable',404);out($state);
 case 's_view':
- if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$sid])->fetch();if(!$s)err('Not found',404);
- if($s&&(int)$s['user_id']!==$uid)q('INSERT IGNORE INTO story_views(story_id,user_id,owner,t) VALUES(?,?,?,UNIX_TIMESTAMP())',[$sid,$uid,(int)$s['user_id']]);
- out(['ok'=>1]);
+ if(!$post)err('POST required',405);rl('storyview:'.$uid,180,60);out(mv_story_view_write($uid,p_comment_id($in['id']??null)));
 case 's_like':
- if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$desired=array_key_exists('on',$in)?(bool)$in['on']:null;
- $liked=mv_db_transaction(function()use($uid,$sid,$desired){
-  $s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid).' FOR UPDATE',[$sid])->fetch();
-  if(!$s)err('Not found',404);
-  $old=(int)q('SELECT liked FROM story_views WHERE story_id=? AND user_id=? FOR UPDATE',[$sid,$uid])->fetchColumn();
-  $on=(int)($desired??(!$old));
-  q('INSERT INTO story_views(story_id,user_id,owner,t,liked) VALUES(?,?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE liked=VALUES(liked)',[$sid,$uid,(int)$s['user_id'],$on]);return $on;
- });out(['liked'=>$liked]);
+ if(!$post)err('POST required',405);rl('storylike:'.$uid,60,60);$toggle=!array_key_exists('on',$in);$desired=$toggle?null:$in['on'];if(!$toggle&&!is_bool($desired))err('Invalid like state',400);
+ out(mv_story_view_write($uid,p_comment_id($in['id']??null),$desired,$toggle));
 case 's_viewers':
- $sid=(int)($_GET['id']??0);
+ if($post)err('GET required',405);rl('storyviewers:'.$uid,60,60);$sid=p_comment_id($_GET['id']??null);
  if(!q('SELECT 1 FROM stories WHERE id=? AND user_id=?',[$sid,$uid])->fetch())err('Not found',404);
  out(q('SELECT x.id,x.username,x.name,x.avatar,v.t,v.liked FROM story_views v JOIN users x ON x.id=v.user_id WHERE v.story_id=? ORDER BY v.liked DESC,v.t DESC LIMIT 200',[$sid])->fetchAll());
 case 's_del':

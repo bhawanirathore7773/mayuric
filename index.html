@@ -992,7 +992,8 @@ function vibePlay(id){ // original synthesized loops (no copyrighted audio)
   if(v.kick&&k%2===0)kick(next);
   next+=sp;step++}};
  tick();vib={ac,mg,tm:setInterval(tick,120)}}
-function musicPlay(mid,offset=0){musicStop();if(!mid)return;if(mid[0]==='v')vibePlay(mid);else{const a=new Audio(mid[0]==='l'?'music/'+encodeURIComponent(mid.slice(2)):'api.php?a=s_media&f='+encodeURIComponent(mid.slice(2)));mus=a;let start=0,end=30,ready=false;a.preload='metadata';a.onloadedmetadata=()=>{if(mus!==a||!Number.isFinite(a.duration)||a.duration<=0)return;start=Math.max(0,Math.min(Number(offset)||0,Math.max(0,a.duration-30)));end=Math.min(a.duration,start+30);a.currentTime=start;ready=true;a.play().catch(()=>{})};a.ontimeupdate=()=>{if(mus===a&&ready&&a.currentTime>=end)a.currentTime=start};a.onended=()=>{if(mus===a&&ready){a.currentTime=start;a.play().catch(()=>{})}};a.load()}}
+function storyActiveMediaUrl(name,account){return 'api.php?a=s_media&f='+encodeURIComponent(name)+'&account='+encodeURIComponent(account)}
+function musicPlay(mid,offset=0){musicStop();if(!mid)return;if(mid[0]==='v')vibePlay(mid);else{const a=new Audio(mid[0]==='l'?'music/'+encodeURIComponent(mid.slice(2)):storyActiveMediaUrl(mid.slice(2),me?.id));mus=a;let start=0,end=30,ready=false;a.preload='metadata';a.onloadedmetadata=()=>{if(mus!==a||!Number.isFinite(a.duration)||a.duration<=0)return;start=Math.max(0,Math.min(Number(offset)||0,Math.max(0,a.duration-30)));end=Math.min(a.duration,start+30);a.currentTime=start;ready=true;a.play().catch(()=>{})};a.ontimeupdate=()=>{if(mus===a&&ready&&a.currentTime>=end)a.currentTime=start};a.onended=()=>{if(mus===a&&ready){a.currentTime=start;a.play().catch(()=>{})}};a.load()}}
 function musicStop(){vibeStop();if(mus){const a=mus;mus=null;a.pause();a.removeAttribute('src');a.load()}}
 const musTitle=s=>{const v=VIBES.find(x=>x.id===s.music);return v?v.t:(s.mt||'Original audio')};
 async function loadTray(){const id=me?.id,stamp=authGeneration;try{const rows=await api('s_tray');if(id!==me?.id||stamp!==authGeneration)return;tray=rows}catch{}if(id===me?.id&&stamp===authGeneration&&lm==='home')drawHome()}
@@ -1159,7 +1160,7 @@ async function openStory(un,src){
  refreshTimer=setInterval(()=>refreshActive(),10000);
  function show(mode){
   if(!valid()||!list[i]){close();return}const s=list[i],u=U.user,own=mine(),ly=document.createElement('div');ly.className='sl';
-  const media=s.kind==='img'?`<img src="api.php?a=s_media&f=${E(s.file)}" alt="">`:s.kind==='vid'?`<video src="api.php?a=s_media&f=${E(s.file)}" playsinline autoplay ${s.music?'muted':''}></video>`:`<div class="stxt" style="background:${BGS[s.bg]||BGS[0]}">${E(s.text).replace(/\n/g,'<br>')}</div>`;
+  const media=s.kind==='img'?`<img src="${E(storyActiveMediaUrl(s.file,ownerAccount))}" alt="">`:s.kind==='vid'?`<video src="${E(storyActiveMediaUrl(s.file,ownerAccount))}" playsinline autoplay ${s.music?'muted':''}></video>`:`<div class="stxt" style="background:${BGS[s.bg]||BGS[0]}">${E(s.text).replace(/\n/g,'<br>')}</div>`;
   ly.innerHTML=`<div class="smed">${media}${s.kind!=='txt'&&s.text?`<div class="sov">${E(s.text).replace(/\n/g,'<br>')}</div>`:''}</div>
   <div class="sbars">${list.map((_,k)=>`<i><b id="pb${k}" style="width:${k<i?100:0}%"></b></i>`).join('')}</div>
   <div class="shead">${av(u)}<div class="sti"><b>${E(u.name)}</b><span>${rtm(s.created)}</span></div>${s.music?`<button class="smus${s.mm?' off':''}" id="smus">🎵 <span>${E(musTitle(s))}</span></button>`:''}<button class="vb" id="sx" aria-label="Close">${ic('<path d="M18 6 6 18M6 6l12 12"/>')}</button></div>

@@ -245,6 +245,22 @@ function mv_story_highlight_mentions($uid,$id,$sid){
  if(!mv_story_highlight_item($uid,$id,$sid))return [];
  return mv_story_mention_names($uid,$sid);
 }
+// Only currently visible active public-account Stories contribute to music discovery.
+function mv_story_trending_music($uid){
+ return q('SELECT s.music id,MIN(s.mt) mt,COUNT(*) c FROM stories s JOIN users u ON u.id=s.user_id WHERE s.audience=2 AND u.priv=0 AND s.music IS NOT NULL AND s.music NOT LIKE "u:%" AND s.created>UNIX_TIMESTAMP()-604800 AND '.mv_story_visible($uid).' GROUP BY s.music ORDER BY c DESC,s.music LIMIT 10')->fetchAll();
+}
+function mv_story_view_write($uid,$sid,$like=null,$toggle=false){
+ return mv_db_transaction(function()use($uid,$sid,$like,$toggle){
+  $owner=q('SELECT user_id FROM stories WHERE id=?',[$sid])->fetchColumn();if(!$owner)err('Story unavailable',404);
+  mv_lock_accounts($uid,(int)$owner);
+  $s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid).' FOR UPDATE',[$sid])->fetch();
+  if(!$s)err('Story unavailable',404);
+  if((int)$s['user_id']===(int)$uid){if($toggle||$like!==null)err('Cannot like your own Story',400);return ['ok'=>1];}
+  if(!$toggle&&$like===null){q('INSERT IGNORE INTO story_views(story_id,user_id,owner,t) VALUES(?,?,?,UNIX_TIMESTAMP())',[$sid,$uid,(int)$s['user_id']]);return ['ok'=>1];}
+  $old=(int)q('SELECT liked FROM story_views WHERE story_id=? AND user_id=? FOR UPDATE',[$sid,$uid])->fetchColumn();
+  $on=(int)($toggle?!$old:$like);q('INSERT INTO story_views(story_id,user_id,owner,t,liked) VALUES(?,?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE liked=VALUES(liked)',[$sid,$uid,(int)$s['user_id'],$on]);return ['liked'=>$on];
+ });
+}
 function mv_story_active_state($uid,$sid){
  $s=q('SELECT s.id,s.user_id,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$uid,$uid,$sid])->fetch();
  if(!$s)return null;

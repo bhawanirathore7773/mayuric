@@ -100,6 +100,12 @@ chat_prefs_init();
 $storyFile=str_repeat('a',32).'.jpg';$audioFile='a'.str_repeat('b',24).'.m4a';
 q('INSERT INTO stories(user_id,file,music,exp) VALUES(1,?,?,UNIX_TIMESTAMP()+600)',[$storyFile,'u:'.$audioFile]);$storyId=$db->lastInsertId();
 check(mv_story_media_allowed($storyFile,1)&&mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($storyFile,3)&&!mv_story_media_allowed($storyFile,4),'story photo owner and accepted follower only');
+check(mv_story_view_write(1,(int)$storyId)['ok']===1&&!q('SELECT 1 FROM story_views WHERE story_id=? AND user_id=1',[$storyId])->fetchColumn(),'owner view does not inflate counts');
+denies(fn()=>mv_story_view_write(1,(int)$storyId,true),400,'own Story like denied');denies(fn()=>mv_story_view_write(4,(int)$storyId,true),404,'blocked Story interaction denied');
+check(mv_story_view_write(2,(int)$storyId)['ok']===1&&mv_story_view_write(2,(int)$storyId,true)['liked']===1&&mv_story_view_write(2,(int)$storyId,true)['liked']===1,'desired state retry is idempotent');
+check(mv_story_view_write(2,(int)$storyId,false)['liked']===0,'unlike preserves view');q('DELETE FROM story_views WHERE story_id=?',[$storyId]);
+$trendIds=[];foreach([[1,2,600],[1,1,600],[1,0,600],[1,2,-1],[4,2,600]] as [$owner,$aud,$ttl]){q('INSERT INTO stories(user_id,kind,text,music,mt,created,exp,audience) VALUES(?,"txt","fixture","l:fixture.mp3","fixture",UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+?,?)',[$owner,$ttl,$aud]);$trendIds[]=(int)$db->lastInsertId();}
+$trend=mv_story_trending_music(1);check(count($trend)===1&&(int)$trend[0]['c']===1,'trending excludes close, legacy, expired and blocked stories');q('UPDATE users SET priv=1 WHERE id=1');check(!mv_story_trending_music(1),'trending excludes private accounts even for owner');q('UPDATE users SET priv=0 WHERE id=1');foreach($trendIds as $id)q('DELETE FROM stories WHERE id=?',[$id]);
 q('INSERT INTO story_mentions VALUES(?,3),(?,4)',[$storyId,$storyId]);
 check(mv_story_media_allowed($audioFile,3)&&!mv_story_media_allowed($audioFile,4),'story mention permits audio but cannot override block');
 q('DELETE FROM story_mentions WHERE story_id=? AND user_id=3',[$storyId]);q('DELETE FROM follows WHERE follower_id=2 AND followee_id=1');
