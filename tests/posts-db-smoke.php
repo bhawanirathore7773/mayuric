@@ -141,6 +141,12 @@ denies(fn()=>mv_story_upload_chunk(1,array_replace($part,['digest'=>str_repeat('
 check(mv_story_upload_chunk(1,$part)['received']===524288&&mv_story_upload_chunk(1,$part)['received']===524288,'committed chunk replay does not append');
 $other=str_repeat('y',524288);denies(fn()=>mv_story_upload_chunk(1,array_replace($part,['digest'=>hash('sha256',$other),'bytes'=>base64_encode($other)])),409,'different replay bytes rejected');
 check(mv_story_upload_chunk(1,$end)['complete']&&mv_story_upload_status(1,$upId)['received']===strlen($first.$tail),'last short chunk completes transport');
+denies(fn()=>mv_story_upload_assemble(2,$upId,$chunkAttempt,'media','vid'),404,'foreign assembly denied');
+denies(fn()=>mv_story_upload_assemble(1,$upId,$chunkAttempt,'audio','aud'),409,'wrong slot assembly denied');
+$assembled=mv_story_upload_assemble(1,$upId,$chunkAttempt,'media','vid');check(hash('sha256',stream_get_contents($assembled['handle']))===$spec['digest'],'assembled whole-file bytes match checksum');fclose($assembled['handle']);
+q('UPDATE mv_story_uploads SET digest=? WHERE id=?',[str_repeat('f',64),$upId]);denies(fn()=>mv_story_upload_assemble(1,$upId,$chunkAttempt,'media','vid'),409,'whole-file digest mismatch rejected');q('UPDATE mv_story_uploads SET digest=? WHERE id=?',[$spec['digest'],$upId]);
+q('UPDATE mv_story_upload_chunks SET bytes=? WHERE upload_id=? AND part=1',['oops',$upId]);denies(fn()=>mv_story_upload_assemble(1,$upId,$chunkAttempt,'media','vid'),409,'stored corrupt chunk rejected');q('UPDATE mv_story_upload_chunks SET bytes=? WHERE upload_id=? AND part=1',[$tail,$upId]);
+check(mv_story_upload_extension('video/mp4',false)==='mp4'&&mv_story_upload_extension('text/html',false)===''&&mv_story_upload_extension('audio/mpeg',true)==='mp3','assembled extensions derived from allowed server MIME');
 mv_story_upload_cancel(2,$upId);check(mv_story_upload_status(1,$upId)['complete'],'foreign cancel cannot remove upload');
 $audio=mv_story_upload_init(1,['attempt'=>$chunkAttempt,'slot'=>'audio','kind'=>'aud','total'=>1,'digest'=>hash('sha256','a')]);
 denies(fn()=>mv_story_upload_init(1,array_replace($spec,['attempt'=>time().':'.str_repeat('d',32)])),409,'account reservation limit');

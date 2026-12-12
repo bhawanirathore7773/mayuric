@@ -410,7 +410,7 @@ case 's_cf_list':
 case 's_cf_set':
  if(!$post)err('POST required',405);rl('storycf:'.$uid,60,60);$un=$in['username']??null;if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');$peer=q('SELECT id FROM users WHERE username=?',[$un])->fetchColumn();if(!$peer||(int)$peer===$uid||is_blocked($uid,(int)$peer))err('Account unavailable',404);mv_db_transaction(function()use($uid,$peer,$in){q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);if(!empty($in['on'])){if((int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=?',[$uid])->fetchColumn()>=100&&!q('SELECT 1 FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer])->fetchColumn())err('Close Friends limit reached');q('INSERT IGNORE INTO story_close_friends VALUES(?,?)',[$uid,$peer]);}else{q('DELETE FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer]);q('DELETE sr FROM story_close_recipients sr JOIN stories s ON s.id=sr.story_id WHERE s.user_id=? AND sr.user_id=?',[$uid,$peer]);}});out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
 case 's_upload_config':
- if($post)err('GET required',405);out(['enabled'=>mv_story_upload_enabled(),'version'=>1,'chunk_bytes'=>524288,'publication_ready'=>false]);
+ if($post)err('GET required',405);out(['enabled'=>mv_story_upload_enabled(),'version'=>1,'chunk_bytes'=>524288,'publication_ready'=>mv_story_upload_enabled()]);
 case 's_upload_init':
  if(!$post)err('POST required',405);mv_story_upload_guard();rl('storyupinit:'.$uid,12,60);out(mv_story_upload_init($uid,$in));
 case 's_upload_chunk':
@@ -427,33 +427,37 @@ case 's_post':
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
  $dir=__DIR__.'/uploads/stories';
  if(!is_dir($dir)){@mkdir($dir,0755,true);file_put_contents($dir.'/.htaccess',"Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n");}
- $file=null;$an=null;$stored=false;$commitUncertain=false;$f=$_FILES['file']??null;
+ $file=null;$an=null;$stored=false;$commitUncertain=false;$f=$_FILES['file']??null;$mediaStage=null;$audioStage=null;
+ if(isset($_POST['media_upload'])||isset($_POST['audio_upload'])){mv_story_upload_guard();if($attempt===null)err('Story attempt required',400);}
+ if(isset($_POST['media_upload'])){if($kind==='txt'||($f&&($f['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE))err('Conflicting media input',400);$mediaStage=mv_story_upload_assemble($uid,$_POST['media_upload'],$attempt,'media',$kind);}
+ if(isset($_POST['audio_upload'])){if(isset($_FILES['audio'])&&($_FILES['audio']['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE)err('Conflicting audio input',400);$audioStage=mv_story_upload_assemble($uid,$_POST['audio_upload'],$attempt,'audio','aud');}
  // Remove files left by failed validation or failed story INSERT, not committed stories.
  register_shutdown_function(function()use(&$file,&$an,&$stored,&$commitUncertain){if(!$stored&&!$commitUncertain){if($file)mv_story_unlink($file);if($an)mv_story_unlink($an);}});
  if($kind==='img'){
-  $im=mv_decode_image($f,10000000);
+  [$path,$mime]=mv_story_input_path($f,$mediaStage,10000000);$im=mv_decode_image_path($path,$mime);
   $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1920/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
   $o=imagecreatetruecolor($nw,$nh);imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
   $file=bin2hex(random_bytes(16)).'.jpg';if(!imagejpeg($o,$dir.'/'.$file,84))err('Could not save image',500);
  }elseif($kind==='vid'){
-  $mime=mv_upload_check($f,45000000);
-  $ext=strtolower(pathinfo($f['name'],PATHINFO_EXTENSION));if(!in_array($ext,['mp4','mov','webm','m4v'],true))err('Use an MP4, MOV or WebM video');
+  [$path,$mime]=mv_story_input_path($f,$mediaStage,45000000);
+  $ext=$mediaStage!==null?mv_story_upload_extension($mime,false):strtolower(pathinfo($f['name'],PATHINFO_EXTENSION));if(!in_array($ext,['mp4','mov','webm','m4v'],true))err('Use an MP4, MOV or WebM video');
   if(!in_array($mime,mv_story_mime($ext,false),true))err('Video format does not match file');
-  $file=bin2hex(random_bytes(16)).'.'.$ext;if(!move_uploaded_file($f['tmp_name'],$dir.'/'.$file))err('Could not save video',500);
+  $file=bin2hex(random_bytes(16)).'.'.$ext;if(!mv_story_input_save($f,$mediaStage,$dir.'/'.$file))err('Could not save video',500);
  }elseif($text==='')err('Write something or add a photo');
  $music=(string)($_POST['music']??'');$mt=mb_substr(trim((string)($_POST['mt']??'')),0,60);$a=$_FILES['audio']??null;
- if($a&&($a['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE){
-  $ext=strtolower(pathinfo($a['name'],PATHINFO_EXTENSION));
-  $mime=mv_upload_check($a,6000000);if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
-  $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!move_uploaded_file($a['tmp_name'],$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
+ if($audioStage!==null||($a&&($a['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE)){
+  [$path,$mime]=mv_story_input_path($a,$audioStage,6000000);
+  $ext=$audioStage!==null?mv_story_upload_extension($mime,true):strtolower(pathinfo($a['name'],PATHINFO_EXTENSION));if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
+  $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!mv_story_input_save($a,$audioStage,$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
  $layout=null;if(isset($_POST['layout'])){if(!is_string($_POST['layout'])||strlen($_POST['layout'])>16000)err('Invalid story layout');$layout=json_encode(story_layout_clean(json_decode($_POST['layout'],true)),JSON_THROW_ON_ERROR);}
  $mentions=[];if(isset($_POST['ment'])){if(!is_string($_POST['ment'])||strlen($_POST['ment'])>2048)err('Invalid mentions');$raw=json_decode($_POST['ment'],true);if(is_array($raw))foreach(array_slice($raw,0,5) as $un)if(is_string($un)&&preg_match('/^[a-z0-9_.]{3,20}$/D',strtolower($un)))$mentions[]=strtolower($un);$mentions=array_unique($mentions);}
  // Do not unlink a possibly committed upload on an ambiguous DB connection failure.
- try{$result=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db,$attempt,$layout,$mentions,&$commitUncertain){
+ try{$result=mv_db_transaction(function()use($uid,$kind,$file,$text,$bg,$music,$mt,$aud,$db,$attempt,$layout,$mentions,$mediaStage,$audioStage,&$commitUncertain){
   $commitUncertain=false;
   mv_lock_accounts($uid);
   if($attempt!==null){$receipt=mv_story_publish_receipt($uid,$attempt,true);if($receipt)return ['receipt'=>$receipt,'new'=>false,'push'=>[]];mv_story_publish_new_attempt($attempt);}
+  foreach([$mediaStage,$audioStage] as $stage)if($stage!==null){mv_story_upload_guard();mv_story_upload_recheck_locked($uid,$attempt,$stage);}
   $friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1&&!$friends)err('Add at least one Close Friend');
   q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);
   $sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);
@@ -465,10 +469,10 @@ case 's_post':
    q('INSERT IGNORE INTO story_mentions VALUES(?,?)',[$sid,(int)$m['id']]);notify((int)$m['id'],'smention',$uid,(string)$sid);
    if(!q('SELECT 1 FROM users WHERE id=? AND last_seen>NOW()-INTERVAL 12 SECOND',[(int)$m['id']])->fetch())$go[]=(int)$m['id'];
   }
-  $receipt=['id'=>$sid,'archive'=>$archiveStatus];if($attempt!==null){mv_story_publish_record_locked($uid,$attempt,$sid,$archiveStatus);$receipt['id']=(string)$sid;$receipt['attempt']=$attempt;}
+  $receipt=['id'=>$sid,'archive'=>$archiveStatus];if($attempt!==null){mv_story_publish_record_locked($uid,$attempt,$sid,$archiveStatus);$receipt['id']=(string)$sid;$receipt['attempt']=$attempt;q('DELETE FROM mv_story_uploads WHERE user_id=? AND attempt=?',[$uid,$attempt]);}
   $commitUncertain=true;return ['receipt'=>$receipt,'new'=>true,'push'=>$go];
  });}catch(Throwable $e){if(!($e instanceof PDOException)||mv_db_contention($e))$commitUncertain=false;throw $e;}
- $commitUncertain=false;$stored=$result['new'];finish($result['receipt']);set_time_limit(25);foreach($result['push'] as $w){try{push_to($w);}catch(Throwable $e){}}exit;
+ $commitUncertain=false;$stored=$result['new'];foreach([$mediaStage,$audioStage] as $stage)if($stage!==null&&is_resource($stage['handle']))fclose($stage['handle']);finish($result['receipt']);set_time_limit(25);foreach($result['push'] as $w){try{push_to($w);}catch(Throwable $e){}}exit;
 case 's_tray':
  if(mt_rand(1,12)===1){
   foreach(q('SELECT s.id FROM stories s WHERE s.exp<UNIX_TIMESTAMP()-600 AND NOT EXISTS(SELECT 1 FROM mv_story_archive r WHERE r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP()) LIMIT 50')->fetchAll() as $o)mv_story_delete_locked((int)$o['id'],null);

@@ -136,3 +136,5 @@ Legacy v14 Story publish recovery: keep receipts in DB backup/restore and deploy
 Story draft recovery: test opt-in save/restart, pending same-attempt recovery, concurrent tabs, quota failures, logout/account switching, and discard on iOS/Android. Local IndexedDB is not encrypted, sync is device-only, and users should not opt in on shared browsers. No production configuration change or schema migration.
 
 Legacy v15 resumable transport: leave `mv_story_up` absent/0 in production. Staging only; database chunks are private and capped but can increase DB/binlog/backup size. Verify MySQL packet limits, resource budgets and expired/cancel cascade. Do not treat transport completion as publication; whole-file verification and normal media validation integration required. No production deployment.
+
+Resumable assembly 6.7c.4b.3b.1: requires private PHP temp directory outside document root, enough disk for assembled media and GD/image limits. Keep `mv_story_up` off until actual finalization, duplicate receipt, concurrent cancel, MIME rejection and cleanup tests pass. Frontend still uses legacy multipart. No new migration beyond v15.

@@ -76,6 +76,50 @@ function mv_story_upload_chunk($uid,$in){
   $row['received']=$received+strlen($bytes);q('UPDATE mv_story_uploads SET received=? WHERE id=?',[$row['received'],$id]);return mv_story_upload_state($row);
  });
 }
+// Assembled bytes are never accepted from a caller-supplied filesystem path.
+// The server owns an unlinked-on-close temporary file, outside the web root.
+function mv_story_upload_temp(){
+ $tmp=tmpfile();if(!$tmp)err('Temporary upload storage unavailable',503);
+ $path=realpath(stream_get_meta_data($tmp)['uri']);if(!$path){fclose($tmp);err('Temporary upload storage unavailable',503);}
+ foreach([__DIR__,$_SERVER['DOCUMENT_ROOT']??''] as $root){if($root==='')continue;$real=realpath($root);if(!$real||$path===$real||strpos($path,rtrim($real,DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)===0){fclose($tmp);err('Temporary upload storage is not private',503);}}
+ if(!@chmod($path,0600)){fclose($tmp);err('Temporary upload permissions unavailable',503);}return $tmp;
+}
+function mv_story_upload_assert_locked($uid,$id,$attempt,$slot,$kind){
+ $row=mv_story_upload_owned($uid,$id,true);
+ if($row['attempt']!==$attempt||$row['slot']!==$slot||$row['kind']!==$kind)err('Upload does not belong to this Story attempt',409);
+ if((int)$row['received']!==(int)$row['total'])err('Upload incomplete',409);return $row;
+}
+function mv_story_upload_assemble($uid,$raw,$attempt,$slot,$kind){
+ mv_story_upload_guard();$id=mv_story_upload_token($raw);$attempt=mv_story_publish_attempt($attempt);
+ $tmp=mv_story_upload_temp();
+ try{$row=mv_db_transaction(function()use($uid,$id,$attempt,$slot,$kind,$tmp){
+  mv_lock_accounts($uid);$row=mv_story_upload_assert_locked($uid,$id,$attempt,$slot,$kind);$total=(int)$row['total'];$ctx=hash_init('sha256');$written=0;
+  // Fetch one bounded part at a time instead of buffering the whole video in PHP.
+  for($part=0;$written<$total;$part++){
+   $chunk=q('SELECT digest,bytes FROM mv_story_upload_chunks WHERE upload_id=? AND part=?',[$id,$part])->fetch();
+   if(!$chunk||!is_string($chunk['bytes'])||strlen($chunk['bytes'])!==min(524288,$total-$written)||!hash_equals($chunk['digest'],hash('sha256',$chunk['bytes'])))err('Stored chunk integrity check failed',409);
+   $bytes=$chunk['bytes'];if(fwrite($tmp,$bytes)!==strlen($bytes))err('Temporary upload write failed',503);hash_update($ctx,$bytes);$written+=strlen($bytes);
+  }
+  if($written!==$total||!hash_equals($row['digest'],hash_final($ctx)))err('Whole-file checksum mismatch',409);return $row;
+ },1);}catch(Throwable $e){fclose($tmp);throw $e;}
+ if(!fflush($tmp)||!rewind($tmp)){fclose($tmp);err('Temporary upload read failed',503);}return ['handle'=>$tmp,'id'=>$id,'digest'=>$row['digest'],'total'=>(int)$row['total'],'slot'=>$slot,'kind'=>$kind];
+}
+function mv_story_upload_recheck_locked($uid,$attempt,$stage){
+ $row=mv_story_upload_assert_locked($uid,$stage['id'],$attempt,$stage['slot'],$stage['kind']);
+ if((int)$row['total']!==$stage['total']||!hash_equals($row['digest'],$stage['digest']))err('Upload changed during publication',409);
+}
+function mv_story_input_path($f,$stage,$limit){
+ if($stage===null){$mime=mv_upload_check($f,$limit);return [$f['tmp_name'],$mime];}
+ if(!is_resource($stage['handle']))err('Invalid assembled upload',500);
+ $path=stream_get_meta_data($stage['handle'])['uri'];$n=fstat($stage['handle'])['size']??0;
+ if($n<1||$n>$limit||$n!==$stage['total'])err('File is empty or exceeds upload limit',413);
+ return [$path,(new finfo(FILEINFO_MIME_TYPE))->file($path)];
+}
+function mv_story_input_save($f,$stage,$dest){
+ if($stage===null)return move_uploaded_file($f['tmp_name'],$dest);
+ $src=$stage['handle'];if(!rewind($src))return false;$out=@fopen($dest,'xb');if(!$out)return false;
+ try{return stream_copy_to_stream($src,$out)===$stage['total']&&fflush($out);}finally{fclose($out);}
+}
 function mv_story_upload_cancel($uid,$raw){
  mv_story_upload_guard();$id=mv_story_upload_token($raw);
  mv_db_transaction(function()use($uid,$id){mv_lock_accounts($uid);q('DELETE FROM mv_story_uploads WHERE id=? AND user_id=?',[$id,$uid]);});
@@ -279,12 +323,14 @@ function mv_image_dimensions($w,$h,$available){
  return $w>0&&$h>0&&$w<=16000&&$h<=16000&&$w*$h<=20000000&&$w*$h*8+16000000<=$available;
 }
 function mv_decode_image($f,$limit){
- $mime=mv_upload_check($f,$limit);
+ $mime=mv_upload_check($f,$limit);return mv_decode_image_path($f['tmp_name'],$mime);
+}
+function mv_decode_image_path($path,$mime){
  if(!in_array($mime,['image/jpeg','image/png','image/webp','image/gif','image/bmp'],true))err('Unsupported image format');
  if(!function_exists('imagecreatefromstring'))err('Image processing unavailable',503);
- $sz=@getimagesize($f['tmp_name']);$mem=p_size(ini_get('memory_limit'));
+ $sz=@getimagesize($path);$mem=p_size(ini_get('memory_limit'));
  if(!$sz||!mv_image_dimensions($sz[0],$sz[1],max(0,(int)($mem*.65)-memory_get_usage(true))))err('Image too large; resize it first',413);
- $im=@imagecreatefromstring(file_get_contents($f['tmp_name']));if(!$im)err('Invalid image');return $im;
+ $im=@imagecreatefromstring(file_get_contents($path));if(!$im)err('Invalid image');return $im;
 }
 function mv_voice_dir($create=false){
  $d=defined('VOICE_PRIVATE_DIR')?VOICE_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/voice';
@@ -313,6 +359,9 @@ function mv_stream_media($path,$mime){
  if($range!==''){http_response_code(206);header("Content-Range: bytes $start-$end/$size");}
  header('Content-Length: '.($end-$start+1));fseek($f,$start);$left=$end-$start+1;
  while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
+}
+function mv_story_upload_extension($mime,$audio){
+ foreach($audio?['mp3','m4a','aac','ogg','wav']:['mp4','mov','webm','m4v'] as $ext)if(in_array($mime,mv_story_mime($ext,$audio),true))return $ext;return '';
 }
 function mv_story_mime($ext,$audio){
  $types=$audio?['mp3'=>['audio/mpeg'],'m4a'=>['audio/mp4','audio/x-m4a','video/mp4'],'aac'=>['audio/aac','audio/x-aac'],'ogg'=>['audio/ogg','application/ogg'],'wav'=>['audio/wav','audio/x-wav','audio/vnd.wave']]:['mp4'=>['video/mp4'],'mov'=>['video/quicktime'],'webm'=>['video/webm'],'m4v'=>['video/mp4','video/x-m4v']];
