@@ -36,7 +36,7 @@ function mv_sched_action($action,$in,$post,$uid){
  rl('sched:'.$uid,30,60);
  $peer=thread_peer((string)($_GET['t']??''));if(!$peer)err('Chat not found',404);
  chat_require($peer);if(chat_locked($uid,$peer))err('Scheduling is unavailable in locked chats',403);
- mv_sched_init();
+ if(q("SELECT v FROM settings WHERE k='mv_sched_beat'")->fetchColumn()===false){if($action==='schedule_list')out(['ready'=>false,'items'=>[]]);err('Automatic delivery is temporarily unavailable',503);}
  if($action==='schedule_list')out(['ready'=>mv_sched_ready(),'items'=>q("SELECT id,body,send_at,state FROM mv_chat_schedule WHERE sender_id=? AND peer_id=? AND state IN ('pending','failed') ORDER BY send_at,id LIMIT 50",[$uid,$peer])->fetchAll()]);
  if($action==='schedule_cancel'){
   $id=$in['id']??null;if(!is_int($id)&&!(is_string($id)&&ctype_digit($id)))err('Invalid schedule');

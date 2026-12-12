@@ -17,6 +17,7 @@ try{
   foreach(['users','messages','blocks','follows','chat_req','mv_chat_prefs'] as $table)q('SELECT 1 FROM '.$table.' LIMIT 0');
   $stats=['sent'=>0,'failed'=>0,'removed'=>0,'skipped'=>0];
   foreach(q("SELECT id,sender_id,peer_id FROM mv_chat_schedule WHERE state='pending' AND send_at<=UNIX_TIMESTAMP() ORDER BY send_at,id LIMIT 100")->fetchAll() as $r){$result=mv_sched_deliver($r['id'],(int)$r['sender_id'],(int)$r['peer_id']);$stats[$result]++;}
+  q("DELETE FROM mv_chat_schedule WHERE NOT EXISTS(SELECT 1 FROM users WHERE users.id=mv_chat_schedule.sender_id) LIMIT 500");
   q("DELETE FROM mv_chat_schedule WHERE state IN ('sent','cancelled') AND updated<UNIX_TIMESTAMP()-604800 LIMIT 500");
   q("DELETE FROM mv_chat_schedule WHERE state='failed' AND updated<UNIX_TIMESTAMP()-2592000 LIMIT 500");
   q("INSERT INTO settings(k,v) VALUES('mv_sched_beat',UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE v=VALUES(v)");

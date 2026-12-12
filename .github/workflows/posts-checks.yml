@@ -41,6 +41,7 @@ jobs:
           node tests/client-security.js
           node tests/publish-client.js
           node tests/posts-ui.js
+          php tests/chat-schedule-unit.php
           node -e 'const h=require("fs").readFileSync("index.html","utf8");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(m[1]);console.log("Inline scripts parsed")'
   checks:
     runs-on: ubuntu-24.04
