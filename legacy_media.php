@@ -493,6 +493,65 @@ function mv_story_validate_bmff($path,$ext,$audio){
  if(!$audio&&$info['duration']>31)err('Story video can be up to 30 seconds',400);
  if($audio&&$info['duration']>86400)err('Audio duration exceeds limit',400);
 }
+// Bounded audio metadata checks; no third-party decoder or shell execution.
+function mv_story_wav_duration($path){
+ $f=@fopen($path,'rb');if(!$f)return null;
+ try{
+  $size=fstat($f)['size']??0;if($size<44||$size>6000000)return null;
+  $head=fread($f,12);if(strlen($head)!==12||substr($head,0,4)!=='RIFF'||substr($head,8,4)!=='WAVE')return null;
+  $declared=unpack('V',substr($head,4,4))[1];if($declared!==$size-8)return null;
+  $at=12;$format=null;$data=null;$budget=4096;
+  while($at<$size){
+   if(--$budget<0||$size-$at<8||fseek($f,$at)!==0)return null;
+   $head=fread($f,8);if(strlen($head)!==8)return null;$id=substr($head,0,4);$len=unpack('V',substr($head,4,4))[1];$next=$at+8+$len+($len%2);if($next>$size)return null;
+   if($id==='fmt '){
+    if($format!==null||$len<16)return null;$b=fread($f,min(40,$len));if(strlen($b)!==min(40,$len))return null;
+    $v=unpack('vtype/vchannels/Vrate/Vbytes/valign/vbits',substr($b,0,16));$type=$v['type'];
+    if($type===65534){
+     if($len<40||unpack('v',substr($b,16,2))[1]<22)return null;
+     $validBits=unpack('v',substr($b,18,2))[1];if($validBits<1||$validBits>$v['bits'])return null;
+     if(substr($b,26,14)!==hex2bin('000000001000800000aa00389b71'))return null;$type=unpack('v',substr($b,24,2))[1];
+    }
+    if(!in_array($type,[1,3],true)||$v['channels']<1||$v['channels']>8||$v['rate']<1000||$v['rate']>384000)return null;
+    if(!in_array($v['bits'],$type===1?[8,16,24,32]:[32,64],true))return null;
+    $align=$v['channels']*intdiv($v['bits'],8);if($v['align']!==$align||$v['bytes']!==$v['rate']*$align)return null;$format=$v;
+   }elseif($id==='data'){if($data!==null||$len===0||$format===null)return null;$data=$len;}
+   $at=$next;
+  }
+  if($format===null||$data===null||$data%$format['align']!==0)return null;
+  return $data/$format['bytes'];
+ }finally{fclose($f);}
+}
+function mv_story_adts_duration($path){
+ $f=@fopen($path,'rb');if(!$f)return null;
+ try{
+  $size=fstat($f)['size']??0;if($size<8||$size>6000000)return null;
+  $at=0;$head=fread($f,min(10,$size));
+  // Allow a single bounded ID3v2 tag; ADTS frame data must still follow it.
+  if(substr($head,0,3)==='ID3'){
+   if(strlen($head)!==10||!in_array(ord($head[3]),[2,3,4],true))return null;$tag=0;
+   for($k=6;$k<10;$k++){$n=ord($head[$k]);if($n&128)return null;$tag=($tag<<7)|$n;}
+   if($tag>1048576)return null;$at=10+$tag+(ord($head[3])===4&&(ord($head[5])&16)?10:0);
+  }
+  $rates=[96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350];$duration=0;$frames=0;$sampleIndex=null;$channels=null;
+  while($at<$size){
+   if(++$frames>100000||$size-$at<7||fseek($f,$at)!==0)return null;$b=fread($f,7);if(strlen($b)!==7)return null;
+   $v=array_values(unpack('C*',$b));if($v[0]!==255||($v[1]&246)!==240)return null;
+   $index=($v[2]>>2)&15;$ch=(($v[2]&1)<<2)|($v[3]>>6);if(!isset($rates[$index])||$ch===0)return null;
+   if($sampleIndex===null){$sampleIndex=$index;$channels=$ch;}elseif($index!==$sampleIndex||$ch!==$channels)return null;
+   $len=(($v[3]&3)<<11)|($v[4]<<3)|($v[5]>>5);$header=($v[1]&1)?7:9;
+   if($len<=$header||$len>$size-$at)return null;
+   $duration+=(($v[6]&3)+1)*1024/$rates[$index];if($duration>86400)return null;$at+=$len;
+  }
+  return $frames>0&&$at===$size&&$duration>0?$duration:null;
+ }finally{fclose($f);}
+}
+function mv_story_validate_container($path,$ext,$audio){
+ mv_story_validate_bmff($path,$ext,$audio);
+ if(!$audio||!in_array($ext,['wav','aac'],true))return;
+ $duration=$ext==='wav'?mv_story_wav_duration($path):mv_story_adts_duration($path);
+ if($duration===null||$duration<=0||$duration>86400)err('Invalid or unsupported audio container',400);
+}
 function mv_story_upload_extension($mime,$audio){
  foreach($audio?['mp3','m4a','aac','ogg','wav']:['mp4','mov','webm','m4v'] as $ext)if(in_array($mime,mv_story_mime($ext,$audio),true))return $ext;return '';
 }

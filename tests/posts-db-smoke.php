@@ -247,6 +247,23 @@ $putStory($storyMovie('soun',90,90));mv_story_validate_bmff($storyTempPath,'m4a'
 $putStory($storyMovie('vide',20,20).$storyBox('moof',''));check(mv_story_bmff_inspect($storyTempPath)===null,'fragmented media rejected');
 $putStory(pack('N',999999).'moov'.'short');check(mv_story_bmff_inspect($storyTempPath)===null,'box exceeding file boundary rejected');
 $putStory(str_repeat($storyBox('free',''),8200));check(mv_story_bmff_inspect($storyTempPath)===null,'box traversal budget enforced');fclose($storyTemp);
+// WAV and ADTS metadata fixtures (not codec-decodable audio).
+$audioTemp=tmpfile();$audioTempPath=stream_get_meta_data($audioTemp)['uri'];$putAudio=fn($bytes)=>file_put_contents($audioTempPath,$bytes);
+$wavChunk=fn($name,$bytes)=>$name.pack('V',strlen($bytes)).$bytes.(strlen($bytes)%2?"\0":'');
+$wav=fn($body)=>'RIFF'.pack('V',strlen($body)+4).'WAVE'.$body;
+$wavFmt=pack('vvVVvv',1,1,8000,16000,2,16);
+$validWav=$wav($wavChunk('fmt ',$wavFmt).$wavChunk('JUNK','x').$wavChunk('data',str_repeat("\0",16000)));
+$putAudio($validWav);check(abs(mv_story_wav_duration($audioTempPath)-1)<0.000001,'WAV PCM duration and odd chunk padding');mv_story_validate_container($audioTempPath,'wav',true);
+$putAudio(substr($validWav,0,-1));denies(fn()=>mv_story_validate_container($audioTempPath,'wav',true),400,'WAV truncation rejected');
+$putAudio($wav($wavChunk('fmt ',pack('vvVVvv',1,1,8000,1,2,16)).$wavChunk('data','xx')));check(mv_story_wav_duration($audioTempPath)===null,'WAV inconsistent byte rate rejected');
+$putAudio($wav($wavChunk('fmt ',$wavFmt).$wavChunk('data','x')));check(mv_story_wav_duration($audioTempPath)===null,'WAV incomplete sample frame rejected');
+$adtsFrame=hex2bin('fff15080011ffc').'x';
+$putAudio(str_repeat($adtsFrame,10));check(abs(mv_story_adts_duration($audioTempPath)-10240/44100)<0.000001,'ADTS duration from bounded frames');mv_story_validate_container($audioTempPath,'aac',true);
+$putAudio("ID3\x04\x00\x00\x00\x00\x00\x00".$adtsFrame);check(mv_story_adts_duration($audioTempPath)>0,'ADTS with bounded ID3 tag');
+$putAudio(substr($adtsFrame,0,-1));denies(fn()=>mv_story_validate_container($audioTempPath,'aac',true),400,'ADTS truncated frame rejected');
+$putAudio($adtsFrame."junk");check(mv_story_adts_duration($audioTempPath)===null,'ADTS trailing invalid bytes rejected');
+$putAudio(hex2bin('fff17c80011ffc').'x');check(mv_story_adts_duration($audioTempPath)===null,'ADTS invalid sample index rejected');
+fclose($audioTemp);
 mv_auth_guard('login','POST','1','same-origin');mv_auth_guard('me','GET','','');
 denies(fn()=>mv_auth_guard('logout','GET','','same-origin'),405,'GET logout denied');
 denies(fn()=>mv_auth_guard('login','GET','','same-origin'),405,'GET login denied');

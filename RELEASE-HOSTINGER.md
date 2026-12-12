@@ -152,3 +152,5 @@ Release audit 6.7c.6a: `posts-release.php --check` and `--migrate` now require l
 Security audit 6.7c.6b.1: verify account-bound active media URLs and legacy direct URL compatibility, cross-account mismatch, private/blocked music trend exclusion, self-like denial, desired-state retry and concurrent Story deletion/view. No schema change. CI remains release blocker.
 
 Story upload hardening 6.7c.6b.2a: staging must verify real nonfragmented iPhone MOV/MP4, Android MP4, M4A, malformed containers, overlength video and older supported formats. Structural metadata checks are not codec decoding or malware scanning; fragmented movies rejected. WebM and non-BMFF audio deep inspection pending. No schema change; do not deploy while CI red.
+
+Audio hardening 6.7c.6b.2b.1: staging test real PCM/float WAV (including extensible), ADTS AAC with/without ID3, truncated/invalid frames, and supported MIME variants via direct and resumable paths. Compressed WAV and non-ADTS AAC are not supported by the new validator; MP3/Ogg/WebM structural checks still pending. Do not deploy until CI and real-format acceptance.
