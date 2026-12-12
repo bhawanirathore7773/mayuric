@@ -68,17 +68,6 @@ check(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()==='1','f
 check(q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn()==='1','publish receipt migration v12');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
-$directKey=time().':'.str_repeat('a',32);$freshCalls=0;$authorize=function()use(&$freshCalls){$freshCalls++;return null;};
-$first=mv_direct_text_write(1,2,'retry fixture',0,$directKey,$authorize);$again=mv_direct_text_write(1,2,'retry fixture',0,$directKey,$authorize);
-check($first['new']&&!$again['new']&&$first['id']===$again['id']&&$freshCalls===1,'text retry returns existing id without repeating authorization side effects');
-denies(fn()=>mv_direct_text_write(1,2,'changed fixture',0,$directKey,$authorize),409,'different text cannot reuse attempt');
-denies(fn()=>mv_direct_text_write(1,3,'retry fixture',0,$directKey,$authorize),409,'different recipient cannot reuse attempt');
-denies(fn()=>mv_direct_text_write(1,2,'retry fixture',1,$directKey,$authorize),409,'different reply cannot reuse attempt');
-$second=mv_direct_text_write(2,1,'retry fixture',0,$directKey,$authorize);check($second['new']&&$second['id']!==$first['id'],'attempt isolated by sender');
-denies(fn()=>mv_direct_text_write(1,4,'blocked',0,$directKey,$authorize),403,'blocked recipient refused');
-denies(fn()=>mv_direct_attempt((time()-90000).':'.str_repeat('b',32)),409,'expired retry cannot recreate message');
-denies(fn()=>mv_direct_attempt(['bad']),400,'invalid retry type rejected');
-q('DELETE FROM messages WHERE client_key=?',[$directKey]);
 $retries=0;
 $retryResult=mv_db_transaction(function()use(&$retries){
  $retries++;q("INSERT INTO settings VALUES('retry_probe','1')");
@@ -108,6 +97,22 @@ q('CREATE TABLE messages(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,sender_id
 q('CREATE TABLE gmsgs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0) ENGINE=InnoDB');
 q('CREATE TABLE gmembers(group_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(group_id,user_id)) ENGINE=InnoDB');
 chat_prefs_init();
+// Direct retry fixtures must run only after messages and privacy tables exist.
+$uid=1; // Match the authenticated sender for chat_require().
+$directKey=time().':'.str_repeat('a',32);$freshCalls=0;$authorize=function()use(&$freshCalls){$freshCalls++;return null;};
+$first=mv_direct_text_write(1,2,'retry fixture',0,$directKey,$authorize);$again=mv_direct_text_write(1,2,'retry fixture',0,$directKey,$authorize);
+check($first['new']&&!$again['new']&&$first['id']===$again['id']&&$freshCalls===1,'text retry returns existing id without repeating authorization side effects');
+denies(fn()=>mv_direct_text_write(1,2,'changed fixture',0,$directKey,$authorize),409,'different text cannot reuse attempt');
+denies(fn()=>mv_direct_text_write(1,3,'retry fixture',0,$directKey,$authorize),409,'different recipient cannot reuse attempt');
+denies(fn()=>mv_direct_text_write(1,2,'retry fixture',1,$directKey,$authorize),409,'different reply cannot reuse attempt');
+$uid=2;$second=mv_direct_text_write(2,1,'retry fixture',0,$directKey,$authorize);check($second['new']&&$second['id']!==$first['id'],'attempt isolated by sender');
+$uid=1;denies(fn()=>mv_direct_text_write(1,4,'blocked',0,$directKey,$authorize),403,'blocked recipient refused');
+denies(fn()=>mv_direct_attempt((time()-90000).':'.str_repeat('b',32)),409,'expired retry cannot recreate message');
+denies(fn()=>mv_direct_attempt(['bad']),400,'invalid retry type rejected');
+q('INSERT INTO mv_chat_prefs(user_id,peer_id,locked) VALUES(1,2,1)');
+denies(fn()=>mv_direct_text_write(1,2,'retry fixture',0,$directKey,$authorize),403,'locked conversation requires grant even for retry');
+q('DELETE FROM mv_chat_prefs WHERE user_id=1 AND peer_id=2');
+q('DELETE FROM messages WHERE client_key=?',[$directKey]);
 $storyFile=str_repeat('a',32).'.jpg';$audioFile='a'.str_repeat('b',24).'.m4a';
 q('INSERT INTO stories(user_id,file,music,exp) VALUES(1,?,?,UNIX_TIMESTAMP()+600)',[$storyFile,'u:'.$audioFile]);$storyId=$db->lastInsertId();
 check(mv_story_media_allowed($storyFile,1)&&mv_story_media_allowed($storyFile,2)&&!mv_story_media_allowed($storyFile,3)&&!mv_story_media_allowed($storyFile,4),'story photo owner and accepted follower only');

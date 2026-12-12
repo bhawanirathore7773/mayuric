@@ -170,3 +170,5 @@ Stability 4a: staging test account switch while queued or compressing images, lo
 Stability 4b: test delayed notification list/sync responses during mark-read, failed acknowledgement, overlapping mark-read operations, account switch and background/foreground Alerts. No migration or deployment; complete browser verification still required.
 
 Stability 5a requires additive legacy V16 (two nullable message columns and unique sender/client_key index). Back up database, freeze writes, assess index build time/storage and rehearse authenticated bootstrap on isolated staging before release check. Older clients without attempt keys continue to work; only updated queued text/GIF/effect sends use retry keys. No automatic production migration performed; do not deploy while CI red.
+
+Stability 5a.1: corrected CI-only V16 fixture initialization; no new production files or migration beyond existing V16. Repeat the disposable database smoke suite before adding photo/voice retry behavior. CI logs remain unavailable.
