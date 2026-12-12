@@ -183,6 +183,13 @@ jobs:
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected migration readiness'; exit 1; fi
           MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --migrate mayuric_e2e "$RUNNER_TEMP/mayuric-web" --confirm-maintenance
           MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"
+          php tests/e2e/fixture.php story-marker-remove
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected missing legacy v15 acceptance'; exit 1; fi
+          php tests/e2e/fixture.php story-marker-restore
+          php tests/e2e/fixture.php story-index-remove
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected missing Story receipt index acceptance'; exit 1; fi
+          php tests/e2e/fixture.php story-index-restore
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --preflight wrong_db "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected target acceptance'; exit 1; fi
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=wrong_db php tools/posts-maintenance.php --run-cleanup 1; then echo 'Unexpected maintenance target acceptance'; exit 1; fi
           php tests/e2e/fixture.php enable

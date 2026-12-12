@@ -39,9 +39,37 @@ try{
  $flag=q("SELECT v FROM settings WHERE k='mv_posts_enabled'")->fetchColumn();
  if($flag!==false&&!in_array($flag,['0','1'],true))fail('Invalid Posts feature flag');
  if($mode!=='--preflight'){
-  $legacy=['users'=>['priv','act'],'follows'=>['status'],'messages'=>['reply_to','deleted','hid_s','hid_r','fwd','upd'],'reactions'=>['msg_id','user_id','emoji'],'calls'=>['id','caller','callee','state'],'call_ice'=>['call_id','from_u','cand'],'notifs'=>['user_id','type','actor','data'],'blocks'=>['blocker','blocked'],'chat_req'=>['sender','target','state'],'threads'=>['tk','a','b'],'stories'=>['id','user_id','file','exp'],'story_views'=>['story_id','user_id','liked'],'story_mentions'=>['story_id','user_id'],'cgroups'=>['id','gk','owner'],'gmembers'=>['group_id','user_id','role'],'ginvites'=>['group_id','user_id','invited_by'],'gmsgs'=>['group_id','sender_id','body'],'gcalls'=>['id','group_id','active'],'gcall_p'=>['call_id','user_id','left_t'],'gsig'=>['call_id','from_u','to_u']];
+  $legacy=['users'=>['priv','act'],'follows'=>['status'],'messages'=>['reply_to','deleted','hid_s','hid_r','fwd','upd'],'reactions'=>['msg_id','user_id','emoji'],'calls'=>['id','caller','callee','state'],'call_ice'=>['call_id','from_u','cand'],'notifs'=>['user_id','type','actor','data'],'blocks'=>['blocker','blocked'],'chat_req'=>['sender','target','state'],'threads'=>['tk','a','b'],'stories'=>['id','user_id','kind','file','text','bg','music','mt','created','exp','audience'],'story_views'=>['story_id','user_id','owner','t','liked'],'story_mentions'=>['story_id','user_id'],'story_layout'=>['story_id','layout'],'story_close_friends'=>['user_id','peer_id'],'story_close_recipients'=>['story_id','user_id'],'mv_story_archive'=>['story_id','user_id','retain_until'],'mv_story_gc'=>['name','next_try'],'mv_story_highlights'=>['id','user_id','title','cover','version','sort_pos'],'mv_story_highlight_items'=>['highlight_id','story_id','pos'],'mv_story_highlight_covers'=>['highlight_id','jpeg'],'mv_story_publish_receipts'=>['user_id','attempt','story_id','archive_status','created'],'mv_story_uploads'=>['id','user_id','attempt','slot','kind','total','digest','received','expires'],'mv_story_upload_chunks'=>['upload_id','part','digest','bytes'],'cgroups'=>['id','gk','owner'],'gmembers'=>['group_id','user_id','role'],'ginvites'=>['group_id','user_id','invited_by'],'gmsgs'=>['group_id','sender_id','body'],'gcalls'=>['id','group_id','active'],'gcall_p'=>['call_id','user_id','left_t'],'gsig'=>['call_id','from_u','to_u']];
   foreach($legacy as $table=>$cols)foreach($cols as $col)if(empty($columns[$table][$col]))fail('Missing upgraded legacy column: '.$table.'.'.$col);
-  for($i=3;$i<=8;$i++)if(q('SELECT v FROM settings WHERE k=?',['v'.$i])->fetchColumn()!=='1')fail('Legacy migration marker missing: v'.$i);
+  for($i=3;$i<=15;$i++)if(q('SELECT v FROM settings WHERE k=?',['v'.$i])->fetchColumn()!=='1')fail('Legacy migration marker missing: v'.$i);
+  foreach(['stories','story_views','story_mentions','story_layout','story_close_friends','story_close_recipients','mv_story_archive','mv_story_gc','mv_story_highlights','mv_story_highlight_items','mv_story_highlight_covers','mv_story_publish_receipts','mv_story_uploads','mv_story_upload_chunks'] as $table)if(strtolower((string)q('SELECT engine FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?',[$table])->fetchColumn())!=='innodb')fail('Story table must use InnoDB: '.$table);
+  // A readiness marker alone does not prove the constraints used by atomic retry and cleanup.
+  $expectedIndexes=[
+   'story_close_friends'=>['PRIMARY'=>[0,'user_id,peer_id']],
+   'story_close_recipients'=>['PRIMARY'=>[0,'story_id,user_id']],
+   'story_layout'=>['PRIMARY'=>[0,'story_id']],
+   'story_views'=>['PRIMARY'=>[0,'story_id,user_id']],
+   'story_mentions'=>['PRIMARY'=>[0,'story_id,user_id']],
+   'mv_story_archive'=>['PRIMARY'=>[0,'story_id'],'owner_retention'=>[1,'user_id,retain_until'],'archive_expiry'=>[1,'retain_until']],
+   'mv_story_gc'=>['PRIMARY'=>[0,'name'],'gc_due'=>[1,'next_try,name']],
+   'mv_story_highlights'=>['PRIMARY'=>[0,'id'],'owner_id'=>[1,'user_id,id']],
+   'mv_story_highlight_items'=>['PRIMARY'=>[0,'highlight_id,story_id'],'item_order'=>[0,'highlight_id,pos'],'story_id'=>[1,'story_id']],
+   'mv_story_highlight_covers'=>['PRIMARY'=>[0,'highlight_id']],
+   'mv_story_publish_receipts'=>['PRIMARY'=>[0,'user_id,attempt'],'expiry'=>[1,'created']],
+   'mv_story_uploads'=>['PRIMARY'=>[0,'id'],'owner_attempt'=>[0,'user_id,attempt,slot'],'expires_idx'=>[1,'expires,id']],
+   'mv_story_upload_chunks'=>['PRIMARY'=>[0,'upload_id,part']]
+  ];
+  foreach($expectedIndexes as $table=>$indexes){
+   $actual=[];foreach(q('SELECT index_name AS idx,non_unique AS nu,column_name AS col,sub_part AS prefix_len FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? ORDER BY index_name,seq_in_index',[$table])->fetchAll() as $row){$key=$row['idx'];if(!isset($actual[$key]))$actual[$key]=[(int)$row['nu'],[]];$actual[$key][1][]=$row['prefix_len']===null?$row['col']:'!prefix';}
+   foreach($indexes as $name=>$expected)if(!isset($actual[$name])||[$actual[$name][0],implode(',',$actual[$name][1])]!==$expected)fail('Missing or incompatible Story index: '.$table.'.'.$name);
+  }
+  foreach([['mv_story_highlight_items','highlight_id','mv_story_highlights'],['mv_story_highlight_covers','highlight_id','mv_story_highlights'],['mv_story_upload_chunks','upload_id','mv_story_uploads']] as [$table,$column,$parent]){
+   $cascade=q("SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema=DATABASE() AND k.table_name=? AND k.column_name=? AND k.referenced_table_schema=DATABASE() AND k.referenced_table_name=? AND k.referenced_column_name='id' AND r.delete_rule='CASCADE' LIMIT 1",[$table,$column,$parent])->fetchColumn();
+   if(!$cascade)fail('Missing Story cascade: '.$table.'.'.$column);
+  }
+  if(q("SELECT v FROM settings WHERE k='mv_story_up_lock'")->fetchColumn()!=='1')fail('Missing Story upload reservation lock');
+  foreach(['mv_story_archive','mv_story_hl','mv_story_up'] as $key){$value=q('SELECT v FROM settings WHERE k=?',[$key])->fetchColumn();if($value!==false&&!in_array($value,['0','1'],true))fail('Invalid Story feature flag: '.$key);}
+  if(q("SELECT v FROM settings WHERE k='mv_story_up'")->fetchColumn()==='1'&&$mode==='--migrate')fail('Disable resumable Story uploads before migration');
  }
  if($mode==='--migrate'){
   if($flag==='1')fail('Disable Posts and quiesce writes before migration');
