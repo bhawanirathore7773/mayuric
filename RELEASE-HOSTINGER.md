@@ -154,3 +154,5 @@ Security audit 6.7c.6b.1: verify account-bound active media URLs and legacy dire
 Story upload hardening 6.7c.6b.2a: staging must verify real nonfragmented iPhone MOV/MP4, Android MP4, M4A, malformed containers, overlength video and older supported formats. Structural metadata checks are not codec decoding or malware scanning; fragmented movies rejected. WebM and non-BMFF audio deep inspection pending. No schema change; do not deploy while CI red.
 
 Audio hardening 6.7c.6b.2b.1: staging test real PCM/float WAV (including extensible), ADTS AAC with/without ID3, truncated/invalid frames, and supported MIME variants via direct and resumable paths. Compressed WAV and non-ADTS AAC are not supported by the new validator; MP3/Ogg/WebM structural checks still pending. Do not deploy until CI and real-format acceptance.
+
+Audio security 6.7c.6b.2b.2: verify real MPEG Layer III CBR/VBR, ID3 tags, Opus and Vorbis Ogg files, malformed frame/page/CRC errors and both upload transports in staging. No full codec decoding; unsupported uncommon formats may fail. WebM structural validation remains pending. No schema change; keep production unchanged until CI passes.

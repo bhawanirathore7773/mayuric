@@ -263,6 +263,26 @@ $putAudio("ID3\x04\x00\x00\x00\x00\x00\x00".$adtsFrame);check(mv_story_adts_dura
 $putAudio(substr($adtsFrame,0,-1));denies(fn()=>mv_story_validate_container($audioTempPath,'aac',true),400,'ADTS truncated frame rejected');
 $putAudio($adtsFrame."junk");check(mv_story_adts_duration($audioTempPath)===null,'ADTS trailing invalid bytes rejected');
 $putAudio(hex2bin('fff17c80011ffc').'x');check(mv_story_adts_duration($audioTempPath)===null,'ADTS invalid sample index rejected');
+// Synthetic MP3/Ogg fixtures: only structure and metadata, not audio decoding.
+$mp3Frame=hex2bin('fffb9064').str_repeat("\0",413);
+$putAudio(str_repeat($mp3Frame,10));check(abs(mv_story_mp3_duration($audioTempPath)-11520/44100)<0.000001,'MPEG1 Layer III duration');mv_story_validate_container($audioTempPath,'mp3',true);
+$putAudio("ID3\x04\x00\x00\x00\x00\x00\x00".$mp3Frame.'TAG'.str_repeat("\0",125));check(mv_story_mp3_duration($audioTempPath)>0,'MP3 ID3v2 and ID3v1 allowed');
+$putAudio(substr($mp3Frame,0,-1));denies(fn()=>mv_story_validate_container($audioTempPath,'mp3',true),400,'MP3 truncation denied');
+$putAudio(hex2bin('fffb0064').str_repeat("\0",413));check(mv_story_mp3_duration($audioTempPath)===null,'MP3 free bitrate rejected');
+$putAudio($mp3Frame.'junk');check(mv_story_mp3_duration($audioTempPath)===null,'MP3 trailing invalid bytes rejected');
+check(mv_story_ogg_crc('123456789')===0x89a1897f,'Ogg CRC reference vector');
+$oggPage=function($flags,$granule,$serial,$seq,$packet){$lace='';$remaining=strlen($packet);while($remaining>=255){$lace.=chr(255);$remaining-=255;}$lace.=chr($remaining);$raw='OggS'.chr(0).chr($flags).pack('VVVVV',$granule,0,$serial,$seq,0).chr(strlen($lace)).$lace.$packet;return substr_replace($raw,pack('V',mv_story_ogg_crc($raw)),22,4);};
+$opusHead='OpusHead'.chr(1).chr(1).pack('vVvC',312,48000,0,0);
+$opusTags='OpusTags'.pack('VV',0,0);
+$oggFirst=$oggPage(2,0,123,0,$opusHead);$oggSecond=$oggPage(0,0,123,1,$opusTags);$oggLast=$oggPage(4,48312,123,2,"\x78\x00");
+$putAudio($oggFirst.$oggSecond.$oggLast);check(abs(mv_story_ogg_duration($audioTempPath)-1)<0.000001,'Ogg Opus granule duration with pre-skip');mv_story_validate_container($audioTempPath,'ogg',true);
+$putAudio($oggFirst.$oggSecond.substr($oggLast,0,-1));denies(fn()=>mv_story_validate_container($audioTempPath,'ogg',true),400,'truncated Ogg page denied');
+$putAudio($oggFirst.$oggSecond.substr_replace($oggLast,"\x01",-1));check(mv_story_ogg_duration($audioTempPath)===null,'Ogg CRC mismatch denied');
+$putAudio($oggFirst.$oggSecond.$oggPage(4,48312,124,2,"\x78\x00"));check(mv_story_ogg_duration($audioTempPath)===null,'multiplexed Ogg stream denied');
+$putAudio($oggFirst.$oggSecond.$oggPage(4,48312,123,3,"\x78\x00"));check(mv_story_ogg_duration($audioTempPath)===null,'Ogg missing page denied');
+$putAudio($oggFirst.$oggSecond);check(mv_story_ogg_duration($audioTempPath)===null,'Ogg missing EOS rejected');
+$vorbisHead="\x01vorbis".pack('VCVVVVCC',0,2,44100,0,0,0,0x86,1);
+$putAudio($oggPage(2,0,123,0,$vorbisHead).$oggPage(0,0,123,1,"\x03vorbis".pack('VV',0,0)."\x01").$oggPage(0,0,123,2,"\x05vorbis\x01").$oggPage(4,44100,123,3,"\x00\x01"));check(abs(mv_story_ogg_duration($audioTempPath)-1)<0.000001,'Ogg Vorbis granule duration');
 fclose($audioTemp);
 mv_auth_guard('login','POST','1','same-origin');mv_auth_guard('me','GET','','');
 denies(fn()=>mv_auth_guard('logout','GET','','same-origin'),405,'GET logout denied');

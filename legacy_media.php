@@ -546,10 +546,96 @@ function mv_story_adts_duration($path){
   return $frames>0&&$at===$size&&$duration>0?$duration:null;
  }finally{fclose($f);}
 }
+function mv_story_mp3_duration($path){
+ $f=@fopen($path,'rb');if(!$f)return null;
+ try{
+  $size=fstat($f)['size']??0;if($size<8||$size>6000000)return null;
+  $at=0;$end=$size;$head=fread($f,min(10,$size));
+  if(substr($head,0,3)==='ID3'){
+   if(strlen($head)!==10||!in_array(ord($head[3]),[2,3,4],true))return null;$tag=0;
+   for($k=6;$k<10;$k++){$n=ord($head[$k]);if($n&128)return null;$tag=($tag<<7)|$n;}
+   if($tag>1048576)return null;$at=10+$tag+(ord($head[3])===4&&(ord($head[5])&16)?10:0);
+  }
+  if($end>=128&&fseek($f,$end-128)===0&&fread($f,3)==='TAG')$end-=128;
+  $rates=[44100,48000,32000];$br1=[0,32,40,48,56,64,80,96,112,128,160,192,224,256,320];$br2=[0,8,16,24,32,40,48,56,64,80,96,112,128,144,160];
+  $frames=0;$duration=0;$stream=null;
+  while($at<$end){
+   if(++$frames>100000||$end-$at<4||fseek($f,$at)!==0)return null;$b=fread($f,4);if(strlen($b)!==4)return null;
+   $v=array_values(unpack('C*',$b));if($v[0]!==255||($v[1]&224)!==224)return null;
+   $version=($v[1]>>3)&3;$layer=($v[1]>>1)&3;$index=($v[2]>>4)&15;$sr=($v[2]>>2)&3;
+   if($version===1||$layer!==1||$index===0||$index===15||$sr===3||($v[3]&3)===2)return null;
+   $rate=intdiv($rates[$sr],$version===3?1:($version===2?2:4));$br=($version===3?$br1:$br2)[$index];
+   $mode=($v[3]>>6)&3;$mono=$mode===3;
+   $key=[$version,$rate,$mono];if($stream===null)$stream=$key;elseif($stream!==$key)return null;
+   $len=intdiv(($version===3?144000:72000)*$br,$rate)+(($v[2]>>1)&1);
+   $overhead=4+(($v[1]&1)?0:2)+($version===3?($mono?17:32):($mono?9:17));
+   if($len<=$overhead||$len>$end-$at)return null;
+   $duration+=($version===3?1152:576)/$rate;if($duration>86400)return null;$at+=$len;
+  }
+  return $frames>0&&$at===$end&&$duration>0?$duration:null;
+ }finally{fclose($f);}
+}
+// Ogg uses the non-reflected 0x04c11db7 CRC, not PHP's reflected crc32().
+function mv_story_ogg_crc($bytes){
+ static $table=null;if($table===null){$table=[];for($i=0;$i<256;$i++){$v=$i<<24;for($k=0;$k<8;$k++)$v=(($v<<1)^(($v&0x80000000)?0x04c11db7:0))&0xffffffff;$table[$i]=$v;}}
+ $crc=0;$n=strlen($bytes);for($i=0;$i<$n;$i++)$crc=(($crc<<8)^$table[(($crc>>24)^ord($bytes[$i]))&255])&0xffffffff;
+ return $crc;
+}
+function mv_story_ogg_duration($path){
+ $f=@fopen($path,'rb');if(!$f)return null;
+ try{
+  $size=fstat($f)['size']??0;if($size<28||$size>6000000)return null;
+  $at=0;$pages=0;$serial=null;$sequence=0;$continued=false;$ended=false;$granule=0;$packet='';$packets=0;$codec=null;$rate=0;$skip=0;$headerCount=0;$audioPackets=0;
+  while($at<$size){
+   if($ended||++$pages>20000||$size-$at<27)return null;$head=fread($f,27);
+   if(strlen($head)!==27||substr($head,0,4)!=='OggS'||ord($head[4])!==0)return null;
+   $flags=ord($head[5]);if(($flags&~7)||(($flags&1)!==($continued?1:0))||(($flags&2)!==($pages===1?2:0)))return null;
+   $meta=unpack('Vlo/Vhi/Vserial/Vseq/Vcrc',substr($head,6,20));if($serial===null)$serial=$meta['serial'];
+   if($meta['serial']!==$serial||$meta['seq']!==$sequence++)return null;
+   $n=ord($head[26]);if(!$n||$size-$at<27+$n)return null;$lacing=fread($f,$n);if(strlen($lacing)!==$n)return null;
+   $lengths=array_values(unpack('C*',$lacing));$len=array_sum($lengths);$total=27+$n+$len;if($total>$size-$at)return null;
+   $body=$len?fread($f,$len):'';if(strlen($body)!==$len)return null;
+   if(mv_story_ogg_crc(substr_replace($head,"\0\0\0\0",22,4).$lacing.$body)!==$meta['crc'])return null;
+   $last=-1;
+   if($meta['hi']!==4294967295||$meta['lo']!==4294967295){
+    if($meta['hi']>0x1fffff)return null;$last=$meta['hi']*4294967296+$meta['lo'];if($last<$granule)return null;$granule=$last;
+   }
+   $cursor=0;$completed=0;
+   foreach($lengths as $part){
+    if(strlen($packet)+$part>1048576)return null;$packet.=substr($body,$cursor,$part);$cursor+=$part;$continued=$part===255;if($continued)continue;
+    $packets++;$completed++;
+    if($packets===1){
+     if(substr($packet,0,8)==='OpusHead'){
+      if(strlen($packet)<19||ord($packet[8])>15||ord($packet[8])===0)return null;
+      $ch=ord($packet[9]);$mapping=ord($packet[18]);if($ch<1||$ch>8)return null;
+      if($mapping===0){if($ch>2||strlen($packet)!==19)return null;}
+      elseif($mapping===1){if(strlen($packet)!==21+$ch||ord($packet[19])<1||ord($packet[20])>ord($packet[19])||ord($packet[19])+ord($packet[20])>$ch)return null;for($i=0;$i<$ch;$i++)if(ord($packet[21+$i])!==255&&ord($packet[21+$i])>=ord($packet[19])+ord($packet[20]))return null;}
+      else return null;
+      $codec='opus';$rate=48000;$skip=unpack('v',substr($packet,10,2))[1];$headerCount=2;
+     }elseif(substr($packet,0,7)==="\x01vorbis"){
+      if(strlen($packet)!==30||unpack('V',substr($packet,7,4))[1]!==0)return null;$ch=ord($packet[11]);$rate=unpack('V',substr($packet,12,4))[1];
+      $block=ord($packet[28]);$small=$block&15;$large=$block>>4;
+      if($ch<1||$ch>8||$rate<1000||$rate>384000||$small<6||$large>13||$large<$small||ord($packet[29])!==1)return null;
+      $codec='vorbis';$headerCount=3;
+     }else return null;
+    }elseif($packets<=$headerCount){
+     $prefix=$codec==='opus'?'OpusTags':($packets===2?"\x03vorbis":"\x05vorbis");if(substr($packet,0,strlen($prefix))!==$prefix)return null;
+    }else{if($packet===''||($codec==='vorbis'&&(ord($packet[0])&1)))return null;$audioPackets++;}
+    $packet='';
+   }
+   if($pages===1&&($completed!==1||$continued||$last!==0))return null;
+   if(($completed===0)!==($last===-1))return null;
+   if($rate>0&&$granule>$skip+$rate*86400)return null;
+   if($flags&4){if($continued||$last<0||$audioPackets<1)return null;$ended=true;}
+   $at+=$total;
+  }
+  return $ended&&$at===$size&&$rate>0&&$granule>$skip?($granule-$skip)/$rate:null;
+ }finally{fclose($f);}
+}
 function mv_story_validate_container($path,$ext,$audio){
  mv_story_validate_bmff($path,$ext,$audio);
- if(!$audio||!in_array($ext,['wav','aac'],true))return;
- $duration=$ext==='wav'?mv_story_wav_duration($path):mv_story_adts_duration($path);
+ if(!$audio||!in_array($ext,['wav','aac','mp3','ogg'],true))return;
+ $duration=match($ext){'wav'=>mv_story_wav_duration($path),'aac'=>mv_story_adts_duration($path),'mp3'=>mv_story_mp3_duration($path),'ogg'=>mv_story_ogg_duration($path)};
  if($duration===null||$duration<=0||$duration>86400)err('Invalid or unsupported audio container',400);
 }
 function mv_story_upload_extension($mime,$audio){
