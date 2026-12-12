@@ -7,6 +7,28 @@ function chat_prefs_init(){
  q('CREATE TABLE IF NOT EXISTS mv_chat_grants(token_hash CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,expires INT UNSIGNED NOT NULL,KEY(user_id,expires)) ENGINE=InnoDB');
  q("INSERT IGNORE INTO settings VALUES('mv_prefs_1','1')");
 }
+// A single bounded retry key is scoped to the authenticated sender and immutable payload.
+function mv_direct_attempt($raw,$now=null){
+ $now=$now??time();
+ if(!is_string($raw)||!preg_match('/^[1-9][0-9]{9}:[a-f0-9]{32}$/D',$raw))err('Invalid message attempt',400);
+ $issued=(int)substr($raw,0,10);if($issued<$now-86400||$issued>$now+300)err('Message retry expired. Check the conversation before sending again.',409);
+ return $raw;
+}
+function mv_direct_digest($peer,$body,$reply){return hash('sha256',json_encode([(string)$peer,$body,(string)$reply],JSON_THROW_ON_ERROR));}
+function mv_direct_text_write($uid,$peer,$body,$reply,$attempt,$authorizeNew){
+ return mv_db_transaction(function()use($uid,$peer,$body,$reply,$attempt,$authorizeNew){
+  global $db;mv_lock_accounts($uid,$peer);chat_require($peer);
+  if(is_blocked($uid,$peer))err('Account unavailable',403);
+  if($attempt!==null){
+   mv_direct_attempt($attempt);$digest=mv_direct_digest($peer,$body,$reply);
+   $old=q('SELECT id,client_digest FROM messages WHERE sender_id=? AND client_key=? FOR UPDATE',[$uid,$attempt])->fetch();
+   if($old){if(!is_string($old['client_digest'])||!hash_equals($old['client_digest'],$digest))err('Message retry payload changed',409);return ['id'=>(int)$old['id'],'new'=>false];}
+  }else $digest=null;
+  $replyId=$authorizeNew();
+  q('INSERT INTO messages(sender_id,receiver_id,body,reply_to,client_key,client_digest) VALUES(?,?,?,?,?,?)',[$uid,$peer,$body,$replyId,$attempt,$digest]);
+  return ['id'=>(int)$db->lastInsertId(),'new'=>true];
+ });
+}
 function chat_archived($user,$peer){return (bool)q('SELECT 1 FROM mv_chat_prefs WHERE user_id=? AND peer_id=? AND archived=1',[$user,$peer])->fetchColumn();}
 function chat_push($to,$from){if(chat_archived($to,$from))return [];return push_to($to);}
 function chat_locked($user,$peer){return (bool)q('SELECT 1 FROM mv_chat_prefs WHERE user_id=? AND peer_id=? AND locked=1',[$user,$peer])->fetchColumn();}

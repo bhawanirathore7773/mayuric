@@ -1761,6 +1761,7 @@ async function voiceRecord(pointer=null){
 // An async queue must never inherit a later signed-in account.
 function directMessageAccountValid(task,account,generation){return account!=null&&String(task.account)===String(account)&&task.generation===generation}
 function directMessageViewValid(task,account,generation,peerId,route){return directMessageAccountValid(task,account,generation)&&peerId!=null&&String(task.to)===String(peerId)&&task.route===route}
+function directMessageAttempt(m){if(!m.clientKey)m.clientKey=newStoryPublishAttempt();return m.clientKey}
 function queueDirectMessage(m){
  const task={account:me?.id,generation:authGeneration,to:m.to,route:rt};
  if(!directMessageAccountValid(task,m.s,authGeneration))return;
@@ -1773,7 +1774,7 @@ async function push(m,task){
  if(!current()){releasePreview();return}
  try{
   if(m.file){const photo=await shrink(m.file);if(!current()){releasePreview();return}const d=new FormData();d.append('to',task.to);d.append('reply_to',m.rt||0);d.append('photo',photo,'p.jpg');const r=await api('upload',null,d);if(!current()){releasePreview();return}m.id=r.id;m.body=r.body}
-  else{const r=await api('send',{to:task.to,body:m.body,reply_to:m.rt||0});if(!current())return;m.id=r.id}
+  else{const r=await api('send',{to:task.to,body:m.body,reply_to:m.rt||0,attempt:directMessageAttempt(m)});if(!current())return;m.id=r.id}
   delete m.tmp;delete m.fail;if(visible()&&peer.can==='first'){peer.can='wait';chatFoot()}
   releasePreview();delete m.file;
  }catch(e){if(!current()){releasePreview();return}m.fail=1;delete m.tmp;if(visible()){toast(e.message);gateChk(1)}}

@@ -19,7 +19,7 @@ const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13','v14','v15') AND v='1'")->fetchColumn()===13;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13','v14','v15','v16') AND v='1'")->fetchColumn()===14;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -58,7 +58,10 @@ function mig(){ // additive legacy migration; commit markers only after success
  q('CREATE TABLE IF NOT EXISTS mv_story_uploads(id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,attempt VARCHAR(43) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,slot VARCHAR(5) CHARACTER SET ascii NOT NULL,kind VARCHAR(4) CHARACTER SET ascii NOT NULL,total INT UNSIGNED NOT NULL,digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,received INT UNSIGNED NOT NULL DEFAULT 0,expires BIGINT UNSIGNED NOT NULL,UNIQUE KEY owner_attempt(user_id,attempt,slot),KEY expires_idx(expires,id)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_story_upload_chunks(upload_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,part INT UNSIGNED NOT NULL,digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,bytes MEDIUMBLOB NOT NULL,PRIMARY KEY(upload_id,part),FOREIGN KEY(upload_id) REFERENCES mv_story_uploads(id) ON DELETE CASCADE) ENGINE=InnoDB');
  q("INSERT IGNORE INTO settings(k,v) VALUES('mv_story_up_lock','1')");
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1'),('v14','1'),('v15','1') ON DUPLICATE KEY UPDATE v='1'");
+ mv_legacy_add_column('ALTER TABLE messages ADD COLUMN client_key CHAR(43) CHARACTER SET ascii COLLATE ascii_bin NULL');
+ mv_legacy_add_column('ALTER TABLE messages ADD COLUMN client_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL');
+ try{q('ALTER TABLE messages ADD UNIQUE KEY mv_direct_attempt(sender_id,client_key)');}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1061)throw $e;}
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1'),('v14','1'),('v15','1'),('v16','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -722,13 +725,17 @@ case 'messages': // chat is addressed by a random token, never by a user number
 case 'send':
  if(!$post)err('POST required',405);
  rl('s:'.$uid,40,10);
- $w=(int)($in['to']??0);$b=trim((string)($in['body']??''));
+ $w=p_comment_id($in['to']??null);$raw=$in['body']??null;
+ if(!is_string($raw))err('Invalid message');$b=trim($raw);
  if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');mv_media_reference_guard($b);
- if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
- if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
- if(!may_send($w,$why))err($why,403);
- q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$b,rtv($w,$in['reply_to']??0)]);
- $id=(int)$db->lastInsertId(); // must be read right after the INSERT
+ if($w===$uid)err('Invalid user');
+ $reply=p_comment_id($in['reply_to']??0,true);$attempt=array_key_exists('attempt',$in)?mv_direct_attempt($in['attempt']):null;
+ $result=mv_direct_text_write($uid,$w,$b,$reply,$attempt,function()use($w,$b,$reply,$uid){
+  if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
+  if(!may_send($w,$why))err($why,403);
+  return rtv($w,$reply);
+ });
+ $id=$result['id'];if(!$result['new'])out(['id'=>$id]);
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
  if(msg_gate($w)==='wait'){finish(['id'=>$id]);set_time_limit(20);try{chat_push($w,$uid);}catch(Throwable $e){}exit;}
  done($w,['id'=>$id]);
