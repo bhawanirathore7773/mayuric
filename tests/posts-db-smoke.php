@@ -152,7 +152,7 @@ $audio=mv_story_upload_init(1,['attempt'=>$chunkAttempt,'slot'=>'audio','kind'=>
 denies(fn()=>mv_story_upload_init(1,array_replace($spec,['attempt'=>time().':'.str_repeat('d',32)])),409,'account reservation limit');
 q('UPDATE mv_story_uploads SET expires=UNIX_TIMESTAMP()-1 WHERE id=?',[$upId]);denies(fn()=>mv_story_upload_status(1,$upId),410,'expired upload inaccessible');mv_story_upload_prune();
 check(!(int)q('SELECT COUNT(*) FROM mv_story_upload_chunks WHERE upload_id=?',[$upId])->fetchColumn(),'expired chunks cascade deleted');
-mv_story_upload_cancel(1,$audio['id']);check(!(int)q('SELECT COUNT(*) FROM mv_story_uploads WHERE user_id=1')->fetchColumn(),'owner cancel releases reservation');q("DELETE FROM settings WHERE k='mv_story_up'");
+mv_story_upload_cancel_attempt(2,$chunkAttempt);check(mv_story_upload_status(1,$audio['id'])['id']===$audio['id'],'foreign attempt cancel cannot remove reservation');mv_story_upload_cancel_attempt(1,$chunkAttempt);check(!(int)q('SELECT COUNT(*) FROM mv_story_uploads WHERE user_id=1')->fetchColumn(),'owner attempt cancel releases reservation');q("DELETE FROM settings WHERE k='mv_story_up'");
 check(!mv_story_archive_auto(1)&&!mv_story_archive_auto(2),'automatic archive off by default and account isolated');
 denies(fn()=>mv_story_archive_set_auto(1,true),503,'disabled feature cannot opt in');
 denies(fn()=>mv_story_archive_set_auto(1,'true'),400,'archive preference rejects non-boolean');

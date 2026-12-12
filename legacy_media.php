@@ -124,6 +124,10 @@ function mv_story_upload_cancel($uid,$raw){
  mv_story_upload_guard();$id=mv_story_upload_token($raw);
  mv_db_transaction(function()use($uid,$id){mv_lock_accounts($uid);q('DELETE FROM mv_story_uploads WHERE id=? AND user_id=?',[$id,$uid]);});
 }
+function mv_story_upload_cancel_attempt($uid,$raw){
+ $attempt=mv_story_publish_attempt($raw);
+ return mv_db_transaction(function()use($uid,$attempt){mv_lock_accounts($uid);$receipt=mv_story_publish_receipt($uid,$attempt,true);q('DELETE FROM mv_story_uploads WHERE user_id=? AND attempt=?',[$uid,$attempt]);return ['ok'=>1,'receipt'=>$receipt];});
+}
 function mv_story_upload_prune($limit=5){$limit=max(1,min(10,(int)$limit));q('DELETE FROM mv_story_uploads WHERE expires<=UNIX_TIMESTAMP() ORDER BY expires,id LIMIT '.$limit);}
 function mv_story_archive_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_story_archive'")->fetchColumn()==='1';}
 // The legacy account ID is INT UNSIGNED; the per-user key fits settings.k.

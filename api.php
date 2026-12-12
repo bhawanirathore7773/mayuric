@@ -419,6 +419,8 @@ case 's_upload_status':
  if($post)err('GET required',405);mv_story_upload_guard();rl('storyupstatus:'.$uid,60,60);out(mv_story_upload_status($uid,$_GET['id']??null));
 case 's_upload_cancel':
  if(!$post)err('POST required',405);mv_story_upload_guard();rl('storyupcancel:'.$uid,20,60);mv_story_upload_cancel($uid,$in['id']??null);out(['ok'=>1]);
+case 's_upload_cancel_attempt':
+ if(!$post)err('POST required',405);rl('storyupcancel:'.$uid,20,60);out(mv_story_upload_cancel_attempt($uid,$in['attempt']??null));
 case 's_publish_status':
  if($post)err('GET required',405);rl('storypublishstatus:'.$uid,60,60);$attempt=mv_story_publish_attempt($_GET['attempt']??null);out(['version'=>1,'receipt'=>mv_story_publish_receipt($uid,$attempt)]);
 case 's_post':
