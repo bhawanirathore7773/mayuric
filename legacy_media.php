@@ -244,6 +244,13 @@ function mv_story_highlight_mentions($uid,$id,$sid){
  if(!mv_story_highlight_item($uid,$id,$sid))return [];
  return mv_story_mention_names($uid,$sid);
 }
+function mv_story_active_state($uid,$sid){
+ $s=q('SELECT s.id,s.user_id,EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=?) seen,COALESCE((SELECT liked FROM story_views v WHERE v.story_id=s.id AND v.user_id=?),0) liked FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$uid,$uid,$sid])->fetch();
+ if(!$s)return null;
+ $result=['id'=>(string)$s['id'],'seen'=>(int)$s['seen'],'liked'=>(int)$s['liked'],'ment'=>mv_story_mention_names($uid,$sid)];
+ if((int)$s['user_id']===(int)$uid){$counts=q('SELECT COUNT(*) views,COALESCE(SUM(liked=1),0) likes FROM story_views WHERE story_id=?',[$sid])->fetch();$result['views']=(int)$counts['views'];$result['likes']=(int)$counts['likes'];}
+ return $result;
+}
 function mv_story_highlight_item($uid,$id,$sid){
  if(!mv_story_highlights_enabled())return null;
  $row=q('SELECT s.id,s.kind,s.text,s.bg,s.created,s.music,s.mt,s.file,r.retain_until FROM mv_story_highlights h'.mv_story_highlight_join().' WHERE h.id=? AND s.id=? AND '.mv_story_highlight_profile_gate($uid).' LIMIT 1',[$id,$sid])->fetch();

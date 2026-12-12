@@ -142,3 +142,5 @@ Resumable assembly 6.7c.4b.3b.1: requires private PHP temp directory outside doc
 Client resumable integration: enable `mv_story_up` only in disposable staging after matching API and UI release. Verify 45 MB video on low-memory Android, WebCrypto availability over HTTPS, network/timeout retry and original attempt recovery, cancellation before publication, and final receipt after lost response. Do not enable production pending CI. No new schema.
 
 Story interaction 6.7c.5a: verify private/blocked mention identity suppression and sticker navigation on both active Stories and Highlights; manual multi-finger handoff, pointer cancellation, extra finger promotion and touch interaction on actual devices. No schema change; keep gated features disabled pending verification.
+
+Active Story lifecycle 6.7c.5b.1: staging verify fresh slide authorization, foreground revalidation, current view/like polling, deleted/blocked/private access, route/auth cleanup and slow networks. Polling is not push-based realtime. No schema change.

@@ -509,6 +509,8 @@ case 's_user':
   $r['ment']=mv_story_mention_names($uid,$r['id']);if(isset($r['layout']['mentions']))$r['layout']['mentions']=(object)array_intersect_key($r['layout']['mentions'],array_fill_keys($r['ment'],true));
   if($tid===$uid){$r['views']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=?',[$r['id']])->fetchColumn();$r['likes']=(int)q('SELECT COUNT(*) FROM story_views WHERE story_id=? AND liked=1',[$r['id']])->fetchColumn();}}unset($r);
  out(['user'=>$u,'stories'=>$rows]);
+case 's_active_state':
+ if($post)err('GET required',405);rl('storyactive:'.$uid,120,60);$state=mv_story_active_state($uid,p_comment_id($_GET['id']??null));if(!$state)err('Story unavailable',404);out($state);
 case 's_view':
  if(!$post)err('POST required',405);$sid=(int)($in['id']??0);$s=q('SELECT s.user_id FROM stories s WHERE s.id=? AND '.mv_story_visible($uid),[$sid])->fetch();if(!$s)err('Not found',404);
  if($s&&(int)$s['user_id']!==$uid)q('INSERT IGNORE INTO story_views(story_id,user_id,owner,t) VALUES(?,?,?,UNIX_TIMESTAMP())',[$sid,$uid,(int)$s['user_id']]);
