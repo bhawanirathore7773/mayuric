@@ -158,7 +158,7 @@ check(mv_story_upload_extension('video/mp4',false)==='mp4'&&mv_story_upload_exte
 mv_story_upload_cancel(2,$upId);check(mv_story_upload_status(1,$upId)['complete'],'foreign cancel cannot remove upload');
 $audio=mv_story_upload_init(1,['attempt'=>$chunkAttempt,'slot'=>'audio','kind'=>'aud','total'=>1,'digest'=>hash('sha256','a')]);
 denies(fn()=>mv_story_upload_init(1,array_replace($spec,['attempt'=>time().':'.str_repeat('d',32)])),409,'account reservation limit');
-q('UPDATE mv_story_uploads SET expires=UNIX_TIMESTAMP()-1 WHERE id=?',[$upId]);denies(fn()=>mv_story_upload_status(1,$upId),410,'expired upload inaccessible');mv_story_upload_prune();
+q('UPDATE mv_story_uploads SET expires=UNIX_TIMESTAMP()-1 WHERE id=?',[$upId]);denies(fn()=>mv_story_upload_status(1,$upId),410,'expired upload inaccessible');$newAttempt=time().':'.str_repeat('d',32);$replacement=mv_story_upload_init(1,array_replace($spec,['attempt'=>$newAttempt]));check($replacement['id']!==$upId&&$replacement['received']===0,'new reservation reclaims expired owner capacity');mv_story_upload_cancel_attempt(1,$newAttempt);mv_story_upload_prune();
 check(!(int)q('SELECT COUNT(*) FROM mv_story_upload_chunks WHERE upload_id=?',[$upId])->fetchColumn(),'expired chunks cascade deleted');
 mv_story_upload_cancel_attempt(2,$chunkAttempt);check(mv_story_upload_status(1,$audio['id'])['id']===$audio['id'],'foreign attempt cancel cannot remove reservation');mv_story_upload_cancel_attempt(1,$chunkAttempt);check(!(int)q('SELECT COUNT(*) FROM mv_story_uploads WHERE user_id=1')->fetchColumn(),'owner attempt cancel releases reservation');q("DELETE FROM settings WHERE k='mv_story_up'");
 check(!mv_story_archive_auto(1)&&!mv_story_archive_auto(2),'automatic archive off by default and account isolated');
@@ -233,6 +233,7 @@ mv_media_reference_guard('Normal chat text');mv_media_reference_guard('[[post:Ab
 check(mv_media_range('bytes=2-4',10)===[2,4]&&mv_media_range('bytes=-3',10)===[7,9]&&mv_media_range('bytes=10-',10)===null&&mv_media_range('bytes=0-1,3-4',10)===null,'legacy range parser rejects unsatisfiable and multipart ranges');
 check(mv_image_dimensions(1000,1000,64000000)&&!mv_image_dimensions(20000,1000,640000000)&&!mv_image_dimensions(1000,1000,1000000),'image pixel and memory bounds');
 denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_OK,'tmp_name'=>__FILE__],10000000),400,'non-HTTP upload rejected');
+denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_INI_SIZE],10000000),413,'hosting upload limit reported');denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_FORM_SIZE],10000000),413,'form upload limit reported');denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_PARTIAL],10000000),400,'partial upload rejected');denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_CANT_WRITE],10000000),503,'temporary storage failure reported');
 check(in_array('video/quicktime',mv_story_mime('mov',false),true)&&!in_array('text/html',mv_story_mime('mp4',false),true),'story MIME extension allowlist');
 // Synthetic box fixtures test metadata bounds only; not decodable media.
 $storyBox=fn($type,$body)=>pack('N',8+strlen($body)).$type.$body;

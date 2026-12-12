@@ -55,6 +55,8 @@ function mv_story_upload_init($uid,$in){
   $row=q('SELECT * FROM mv_story_uploads WHERE user_id=? AND attempt=? AND slot=? FOR UPDATE',[$uid,$attempt,$slot])->fetch();
   if($row){if((int)$row['expires']<=time())err('Upload expired',410);if($row['kind']!==$kind||(int)$row['total']!==$total||!hash_equals($row['digest'],$digest))err('Upload metadata changed',409);return mv_story_upload_state($row);}
   if(mv_story_publish_receipt($uid,$attempt,true))err('Story already published',409);
+  // Reclaim this owner's expired reservations without waiting for tray/cron cleanup.
+  q('DELETE FROM mv_story_uploads WHERE user_id=? AND expires<=UNIX_TIMESTAMP()',[$uid]);
   $usage=q('SELECT COUNT(*) n,COALESCE(SUM(total),0) bytes FROM mv_story_uploads WHERE user_id=?',[$uid])->fetch();
   if((int)$usage['n']>=2||(int)$usage['bytes']+$total>51000000)err('Cancel an existing upload before starting another',409);
   if((int)q('SELECT COALESCE(SUM(total),0) FROM mv_story_uploads')->fetchColumn()+$total>512000000)err('Upload storage busy',503);
@@ -402,6 +404,9 @@ function mv_group_media_allowed($name,$uid){
  return (bool)q('SELECT 1 FROM gmsgs x JOIN gmembers m ON m.group_id=x.group_id AND m.user_id=? WHERE x.deleted=0 AND (x.body=? OR x.body LIKE ?) LIMIT 1',[$uid,'[[img:'.$name.']]','[[img:'.$name.':%'])->fetchColumn();
 }
 function mv_upload_check($f,$limit){
+ if(is_array($f)&&in_array($f['error']??null,[UPLOAD_ERR_INI_SIZE,UPLOAD_ERR_FORM_SIZE],true))err('File exceeds hosting upload limit',413);
+ if(is_array($f)&&($f['error']??null)===UPLOAD_ERR_PARTIAL)err('Upload incomplete. Retry the file.',400);
+ if(is_array($f)&&in_array($f['error']??null,[UPLOAD_ERR_NO_TMP_DIR,UPLOAD_ERR_CANT_WRITE],true))err('Upload storage temporarily unavailable',503);
  if(!is_array($f)||($f['error']??1)!==UPLOAD_ERR_OK||!is_string($f['tmp_name']??null)||!is_uploaded_file($f['tmp_name']))err('Invalid upload',400);
  $n=filesize($f['tmp_name']);if(!$n||$n>$limit)err('File is empty or exceeds upload limit',413);
  return (new finfo(FILEINFO_MIME_TYPE))->file($f['tmp_name']);

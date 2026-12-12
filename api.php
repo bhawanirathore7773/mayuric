@@ -172,7 +172,14 @@ function push_to($to){ // wake-up push (no payload): service worker fetches the 
 }
 $a=$_GET['a']??'';if(!is_string($a))err('Invalid action');$post=$_SERVER['REQUEST_METHOD']==='POST';
 mv_auth_guard($a,$_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');
-$in=$post?(json_decode(file_get_contents('php://input'),true)?:[]):[];
+// The chunk transport has one fixed upper bound; do not buffer an arbitrary JSON body.
+if($post&&$a==='s_upload_chunk'){
+ $cap=720896;$raw=file_get_contents('php://input',false,null,0,$cap+1);
+ if($raw===false)err('Could not read upload chunk',400);
+ if(strlen($raw)>$cap)err('Upload chunk request too large',413);
+ $in=json_decode($raw,true);unset($raw);if(!is_array($in)||json_last_error()!==JSON_ERROR_NONE)err('Invalid upload chunk JSON',400);
+}elseif($post&&$a==='s_post')$in=[];
+else $in=$post?(json_decode(file_get_contents('php://input'),true)?:[]):[];
 if(!is_array($in))err('Invalid request body');
 $uid=0;$auth=mv_auth_resolve($_SESSION,$_COOKIE['gs_rt']??null);
 if($auth){
@@ -425,7 +432,7 @@ case 's_upload_cancel_attempt':
 case 's_publish_status':
  if($post)err('GET required',405);rl('storypublishstatus:'.$uid,60,60);$attempt=mv_story_publish_attempt($_GET['attempt']??null);out(['version'=>1,'receipt'=>mv_story_publish_receipt($uid,$attempt)]);
 case 's_post':
- if(!$post)err('POST required',405);$attempt=null;if(array_key_exists('attempt',$_POST)){$attempt=mv_story_publish_attempt($_POST['attempt']);rl('storypublishstatus:'.$uid,60,60);$receipt=mv_story_publish_receipt($uid,$attempt);if($receipt)out($receipt);mv_story_publish_new_attempt($attempt);}rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);$cfToken=$_POST['cf_token']??null;if($aud===1&&$attempt!==null&&(!is_string($cfToken)||!preg_match('/^[a-f0-9]{64}$/D',$cfToken)))err('Review your Close Friends before publishing',409);
+ if(!$post)err('POST required',405);$postLimit=p_size(ini_get('post_max_size'));if($postLimit>0&&is_numeric($_SERVER['CONTENT_LENGTH']??null)&&(float)$_SERVER['CONTENT_LENGTH']>$postLimit)err('Story upload exceeds hosting request limit',413);$attempt=null;if(array_key_exists('attempt',$_POST)){$attempt=mv_story_publish_attempt($_POST['attempt']);rl('storypublishstatus:'.$uid,60,60);$receipt=mv_story_publish_receipt($uid,$attempt);if($receipt)out($receipt);mv_story_publish_new_attempt($attempt);}rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);$cfToken=$_POST['cf_token']??null;if($aud===1&&$attempt!==null&&(!is_string($cfToken)||!preg_match('/^[a-f0-9]{64}$/D',$cfToken)))err('Review your Close Friends before publishing',409);
  $kind=$_POST['kind']??'txt';if(!in_array($kind,['img','vid','txt'],true))err('Invalid Story type');
  foreach(['text','bg','music','mt'] as $field)if(isset($_POST[$field])&&!is_string($_POST[$field]))err('Invalid Story field');
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));

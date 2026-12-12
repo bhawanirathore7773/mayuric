@@ -162,3 +162,5 @@ WebM hardening 6.7c.6b.2b.3: rehearse real browser-recorded WebM VP8/VP9/AV1, au
 Bug-fix release: transfer API, legacy helper and index together. Attempt-key Close Friends publication requires current confirmation; old clients refresh before retry. Preserve installed music/tracks.json and licensed music files (repository catalog empty); do not overwrite with empty catalog. Staging must test same-account re-login draft recovery, explicit logout cleanup, changed Close Friends retry and low-network Highlight playback. No migration.
 
 Active Story stability fix: deploy matching index only as part of the approved bundle; staging check sheet/reply/hold/background pause and resumed media, slow or failed video, rapid slide navigation and delayed like/poll responses. No schema change; CI remains a release gate.
+
+Upload recovery phase 3: verify direct-upload post_max_size/upload_max_filesize behavior and HTML proxy 413/429 responses, chunk request cap, expired reservation reclaim and owner isolation in staging. No schema change. Do not deploy while CI remains failed.
