@@ -632,8 +632,47 @@ function mv_story_ogg_duration($path){
   return $ended&&$at===$size&&$rate>0&&$granule>$skip?($granule-$skip)/$rate:null;
  }finally{fclose($f);}
 }
+// Structural WebM inspection; never decodes or executes media payloads.
+function mv_story_webm_inspect($path){
+ $f=@fopen($path,'rb');if(!$f)return null;
+ try{
+  $size=fstat($f)['size']??0;if($size<32||$size>45000000)return null;$budget=20000;
+  $read=function($at,$n)use($f,$size){if($at<0||$n<1||$at>$size-$n||fseek($f,$at)!==0)return null;$b=fread($f,$n);return strlen($b)===$n?$b:null;};
+  $vint=function($at,$end,$id=false)use($read){$b=$read($at,1);if($b===null)return null;$v=ord($b);$mask=128;$n=1;while($mask&&!($v&$mask)){$mask>>=1;$n++;}if(!$mask||$n>($id?4:8)||$n>$end-$at)return null;$b=$read($at,$n);if($b===null)return null;$value=$id?$v:($v&($mask-1));$unknown=!$id&&$value===$mask-1;for($k=1;$k<$n;$k++){$x=ord($b[$k]);$value=$value*256+$x;$unknown=$unknown&&$x===255;}return [$value,$n,$unknown];};
+  $element=function($at,$end,$allowUnknown=false)use($vint,&$budget){if(--$budget<0)return null;$id=$vint($at,$end,true);if(!$id)return null;$len=$vint($at+$id[1],$end);if(!$len)return null;$start=$at+$id[1]+$len[1];if($len[2]&&(!$allowUnknown||$id[0]!==0x18538067))return null;$n=$len[2]?$end-$start:$len[0];if($n>$end-$start)return null;return ['id'=>$id[0],'start'=>$start,'end'=>$start+$n];};
+  $children=function($start,$end)use($element){$out=[];while($start<$end){$e=$element($start,$end);if(!$e)return null;$out[]=$e;$start=$e['end'];}return $out;};
+  $uint=function($e)use($read){$n=$e['end']-$e['start'];if($n<1||$n>6)return null;$b=$read($e['start'],$n);if($b===null)return null;$v=0;for($k=0;$k<$n;$k++)$v=$v*256+ord($b[$k]);return $v;};
+  $header=$element(0,$size);if(!$header||$header['id']!==0x1a45dfa3)return null;$fields=$children($header['start'],$header['end']);if($fields===null)return null;$doctype=false;
+  foreach($fields as $e)if($e['id']===0x4282){if($doctype||$e['end']-$e['start']!==4||$read($e['start'],4)!=='webm')return null;$doctype=true;}
+  $seg=$element($header['end'],$size,true);if(!$doctype||!$seg||$seg['id']!==0x18538067||$seg['end']!==$size)return null;
+  $scale=1000000;$declared=null;$tracks=[];$clusters=[];$infoSeen=false;$trackSeen=false;
+  for($at=$seg['start'];$at<$seg['end'];$at=$e['end']){
+   $e=$element($at,$seg['end']);if(!$e)return null;
+   if($e['id']===0x1549a966){if($infoSeen)return null;$infoSeen=true;$fields=$children($e['start'],$e['end']);if($fields===null)return null;$scaleSeen=false;
+    foreach($fields as $x){if($x['id']===0x2ad7b1){if($scaleSeen)return null;$scaleSeen=true;$scale=$uint($x);if($scale===null||$scale<1||$scale>1000000000)return null;}elseif($x['id']===0x4489){if($declared!==null)return null;$n=$x['end']-$x['start'];if(!in_array($n,[4,8],true))return null;$b=$read($x['start'],$n);if($b===null)return null;$declared=unpack($n===4?'G':'E',$b)[1];if(!is_finite($declared)||$declared<=0)return null;}}
+   }elseif($e['id']===0x1654ae6b){if($trackSeen)return null;$trackSeen=true;$entries=$children($e['start'],$e['end']);if($entries===null)return null;
+    foreach($entries as $entry){if($entry['id']!==0xae)continue;if(count($tracks)>=16)return null;$fields=$children($entry['start'],$entry['end']);if($fields===null)return null;$number=$type=$codec=$width=$height=null;
+     foreach($fields as $x){switch($x['id']){case 0xd7:if($number!==null)return null;$number=$uint($x);if($number===null)return null;break;case 0x83:if($type!==null)return null;$type=$uint($x);if($type===null)return null;break;case 0x86:if($codec!==null||$x['end']-$x['start']>32)return null;$codec=$read($x['start'],$x['end']-$x['start']);if($codec===null)return null;break;case 0xe0:$video=$children($x['start'],$x['end']);if($video===null)return null;foreach($video as $v){if($v['id']===0xb0){if($width!==null)return null;$width=$uint($v);}if($v['id']===0xba){if($height!==null)return null;$height=$uint($v);}}break;}}
+     if(!$number||$number>16383||isset($tracks[$number]))return null;
+     if($type===1){if(!in_array($codec,['V_VP8','V_VP9','V_AV1'],true)||!$width||!$height||$width>7680||$height>4320||$width*$height>20736000)return null;}
+     elseif($type===2){if(!in_array($codec,['A_OPUS','A_VORBIS'],true))return null;}else return null;
+     $tracks[$number]=$type;
+    }
+   }elseif($e['id']===0x1f43b675){if(count($clusters)>=4096)return null;$clusters[]=$e;}
+  }
+  if(!$infoSeen||!$trackSeen||!in_array(1,$tracks,true)||!$clusters)return null;$seconds=$declared===null?null:$declared*$scale/1000000000;if($seconds!==null&&(!is_finite($seconds)||$seconds>31))return null;
+  $last=0;$videoBlocks=0;
+  $block=function($e,$time)use($vint,$read,$tracks,$scale,&$last,&$videoBlocks){$track=$vint($e['start'],$e['end']);if(!$track||$track[2]||!isset($tracks[$track[0]])||$e['end']-$e['start']<=$track[1]+3)return false;$b=$read($e['start']+$track[1],3);if($b===null)return false;$relative=unpack('n',substr($b,0,2))[1];if($relative>=32768)$relative-=65536;$ts=($time+$relative)*$scale/1000000000;if($ts< -0.1||$ts>31)return false;$last=max($last,$ts);if($tracks[$track[0]]===1){if(ord($b[2])&6)return false;$videoBlocks++;}return true;};
+  foreach($clusters as $cluster){$fields=$children($cluster['start'],$cluster['end']);if($fields===null)return null;$time=null;foreach($fields as $e)if($e['id']===0xe7){if($time!==null)return null;$time=$uint($e);}if($time===null||$time*$scale/1000000000>31)return null;
+   foreach($fields as $e){if($e['id']===0xa3){if(!$block($e,$time))return null;}elseif($e['id']===0xa0){$group=$children($e['start'],$e['end']);if($group===null)return null;$found=false;foreach($group as $x)if($x['id']===0xa1){if($found||!$block($x,$time))return null;$found=true;}if(!$found)return null;}}
+  }
+  if(!$videoBlocks||($seconds!==null&&$last>$seconds+0.1))return null;
+  return ['duration'=>$seconds,'last_timestamp'=>$last,'video_blocks'=>$videoBlocks];
+ }finally{fclose($f);}
+}
 function mv_story_validate_container($path,$ext,$audio){
  mv_story_validate_bmff($path,$ext,$audio);
+ if(!$audio&&$ext==='webm'){if(!mv_story_webm_inspect($path))err('Invalid or unsupported WebM Story video',400);return;}
  if(!$audio||!in_array($ext,['wav','aac','mp3','ogg'],true))return;
  $duration=match($ext){'wav'=>mv_story_wav_duration($path),'aac'=>mv_story_adts_duration($path),'mp3'=>mv_story_mp3_duration($path),'ogg'=>mv_story_ogg_duration($path)};
  if($duration===null||$duration<=0||$duration>86400)err('Invalid or unsupported audio container',400);

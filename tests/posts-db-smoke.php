@@ -283,6 +283,21 @@ $putAudio($oggFirst.$oggSecond.$oggPage(4,48312,123,3,"\x78\x00"));check(mv_stor
 $putAudio($oggFirst.$oggSecond);check(mv_story_ogg_duration($audioTempPath)===null,'Ogg missing EOS rejected');
 $vorbisHead="\x01vorbis".pack('VCVVVVCC',0,2,44100,0,0,0,0x86,1);
 $putAudio($oggPage(2,0,123,0,$vorbisHead).$oggPage(0,0,123,1,"\x03vorbis".pack('VV',0,0)."\x01").$oggPage(0,0,123,2,"\x05vorbis\x01").$oggPage(4,44100,123,3,"\x00\x01"));check(abs(mv_story_ogg_duration($audioTempPath)-1)<0.000001,'Ogg Vorbis granule duration');
+// Bounded synthetic EBML fixtures; metadata only, no codec decoding.
+$ebml=function($id,$body){$n=strlen($body);if($n>=16383)throw new LogicException('fixture too large');return hex2bin($id).($n<127?chr(128|$n):pack('n',0x4000|$n)).$body;};
+$webmHeader=$ebml('1a45dfa3',$ebml('4282','webm'));
+$webmInfo=fn($ms)=>$ebml('1549a966',$ebml('2ad7b1',"\x0f\x42\x40").($ms===null?'':$ebml('4489',pack('E',$ms))));
+$webmTrack=fn($codec)=>$ebml('1654ae6b',$ebml('ae',$ebml('d7',"\x01").$ebml('83',"\x01").$ebml('86',$codec).$ebml('e0',$ebml('b0',"\xa0").$ebml('ba',"\x78"))));
+$webmCluster=fn($ms,$track=1)=>$ebml('1f43b675',$ebml('e7',pack('n',$ms)).$ebml('a3',chr(128|$track)."\0\0\x80x"));
+$webm=fn($codec,$duration,$timestamp,$track=1)=>$webmHeader.$ebml('18538067',$webmInfo($duration).$webmTrack($codec).$webmCluster($timestamp,$track));
+foreach(['V_VP8','V_VP9','V_AV1'] as $codec){$putAudio($webm($codec,2000,1900));$meta=mv_story_webm_inspect($audioTempPath);check($meta&&abs($meta['duration']-2)<0.000001&&$meta['video_blocks']===1,'WebM supported codec metadata '.$codec);}
+$putAudio($webm('V_VP8',null,1900));$meta=mv_story_webm_inspect($audioTempPath);check($meta&&$meta['duration']===null&&abs($meta['last_timestamp']-1.9)<0.000001,'WebM absent duration metadata uses bounded timestamps');mv_story_validate_container($audioTempPath,'webm',false);
+$putAudio($webm('V_VP8',32000,1900));denies(fn()=>mv_story_validate_container($audioTempPath,'webm',false),400,'WebM overlength declared duration denied');
+$putAudio($webm('V_VP8',2000,32000));check(mv_story_webm_inspect($audioTempPath)===null,'WebM late block cannot bypass short metadata');
+$putAudio($webm('V_VP8',2000,1900,2));check(mv_story_webm_inspect($audioTempPath)===null,'WebM unknown block track denied');
+$putAudio($webm('V_MPEG4/ISO/AVC',2000,1900));check(mv_story_webm_inspect($audioTempPath)===null,'WebM unsupported codec denied');
+$putAudio(substr($webm('V_VP8',2000,1900),0,-1));check(mv_story_webm_inspect($audioTempPath)===null,'WebM truncated element denied');
+$putAudio($webmHeader.hex2bin('18538067ff').$webmInfo(2000).$webmTrack('V_VP8').$webmCluster(1900));check(mv_story_webm_inspect($audioTempPath)!==null,'WebM unknown-length segment with finite clusters allowed');
 fclose($audioTemp);
 mv_auth_guard('login','POST','1','same-origin');mv_auth_guard('me','GET','','');
 denies(fn()=>mv_auth_guard('logout','GET','','same-origin'),405,'GET logout denied');
