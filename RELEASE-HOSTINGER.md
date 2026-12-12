@@ -150,3 +150,5 @@ Story maintenance 6.7c.5b.2: keep `tools/story-maintenance.php` outside public_h
 Release audit 6.7c.6a: `posts-release.php --check` and `--migrate` now require legacy v3–v15 markers and Story schema/index/cascade readiness. `--preflight` still checks legacy base only. Disable resumable Story uploads, freeze writes, bootstrap additive legacy migration in isolated staging before Posts CLI migration, then run read-only check; CLI does not run legacy migration itself. Do not deploy until CI/staging passes.
 
 Security audit 6.7c.6b.1: verify account-bound active media URLs and legacy direct URL compatibility, cross-account mismatch, private/blocked music trend exclusion, self-like denial, desired-state retry and concurrent Story deletion/view. No schema change. CI remains release blocker.
+
+Story upload hardening 6.7c.6b.2a: staging must verify real nonfragmented iPhone MOV/MP4, Android MP4, M4A, malformed containers, overlength video and older supported formats. Structural metadata checks are not codec decoding or malware scanning; fragmented movies rejected. WebM and non-BMFF audio deep inspection pending. No schema change; do not deploy while CI red.

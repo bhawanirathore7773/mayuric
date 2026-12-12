@@ -439,6 +439,60 @@ function mv_stream_media($path,$mime){
  header('Content-Length: '.($end-$start+1));fseek($f,$start);$left=$end-$start+1;
  while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
 }
+// Bounded ISO BMFF / QuickTime structural inspection, not a codec decoder.
+function mv_story_bmff_inspect($path){
+ $f=@fopen($path,'rb');if(!$f)return null;
+ try{
+  $stat=fstat($f);$size=$stat['size']??0;if($size<16||$size>45000000)return null;
+  $budget=8192;
+  $read=function($at,$length)use($f,$size){if($at<0||$length<1||$at>$size-$length||fseek($f,$at)!==0)return null;$b=fread($f,$length);return is_string($b)&&strlen($b)===$length?$b:null;};
+  $uint64=function($b){$v=unpack('Nhi/Nlo',$b);if($v['hi']>0x1fffff)return null;return $v['hi']*4294967296+$v['lo'];};
+  $boxes=function($start,$end)use($read,$uint64,&$budget){
+   $out=[];$at=$start;while($at<$end){
+    if(--$budget<0||$end-$at<8)return null;$b=$read($at,8);if($b===null)return null;$v=unpack('Nsize/a4type',$b);$n=$v['size'];$head=8;
+    if($n===1){$b=$read($at+8,8);if($b===null)return null;$n=$uint64($b);$head=16;}
+    elseif($n===0)$n=$end-$at;
+    if($n===null||$n<$head||$n>$end-$at)return null;
+    $out[]=['type'=>$v['type'],'start'=>$at+$head,'end'=>$at+$n];$at+=$n;
+   }return $out;
+  };
+  $duration=function($box)use($read,$uint64){
+   $len=$box['end']-$box['start'];if($len<20)return null;$b=$read($box['start'],min(32,$len));if($b===null)return null;$version=ord($b[0]);
+   if($version===0){$v=unpack('Nscale/Nduration',substr($b,12,8));$ticks=$v['duration'];}
+   elseif($version===1&&strlen($b)>=32){$v=unpack('Nscale',substr($b,20,4));$ticks=$uint64(substr($b,24,8));}
+   else return null;
+   if(!$v['scale']||$ticks===null||$ticks<=0)return null;return $ticks/$v['scale'];
+  };
+  $root=$boxes(0,$size);if($root===null)return null;$moov=null;$mdat=false;
+  foreach($root as $box){if($box['type']==='moof')return null;if($box['type']==='moov'){if($moov!==null)return null;$moov=$box;}if($box['type']==='mdat'&&$box['end']>$box['start'])$mdat=true;}
+  if($moov===null||!$mdat)return null;$movie=$boxes($moov['start'],$moov['end']);if($movie===null)return null;
+  $movieDuration=null;$trackMax=0;$tracks=['vide'=>0,'soun'=>0];
+  foreach($movie as $box){
+   if($box['type']==='mvex')return null;
+   if($box['type']==='mvhd'){if($movieDuration!==null)return null;$movieDuration=$duration($box);if($movieDuration===null)return null;}
+   if($box['type']!=='trak')continue;
+   $track=$boxes($box['start'],$box['end']);if($track===null)return null;$mdia=null;
+   foreach($track as $child)if($child['type']==='mdia'){if($mdia!==null)return null;$mdia=$child;}
+   if($mdia===null)return null;$media=$boxes($mdia['start'],$mdia['end']);if($media===null)return null;$handler=null;$trackDuration=null;$minf=false;
+   foreach($media as $child){
+    if($child['type']==='hdlr'){if($handler!==null||$child['end']-$child['start']<12)return null;$b=$read($child['start']+8,4);if($b===null)return null;$handler=$b;}
+    elseif($child['type']==='mdhd'){if($trackDuration!==null)return null;$trackDuration=$duration($child);if($trackDuration===null)return null;}
+    elseif($child['type']==='minf')$minf=true;
+   }
+   if($handler===null||$trackDuration===null||!$minf)return null;
+   if(isset($tracks[$handler])){$tracks[$handler]++;$trackMax=max($trackMax,$trackDuration);}
+  }
+  if($movieDuration===null||!($tracks['vide']+$tracks['soun']))return null;
+  return ['duration'=>max($movieDuration,$trackMax),'video'=>$tracks['vide'],'audio'=>$tracks['soun']];
+ }finally{fclose($f);}
+}
+function mv_story_validate_bmff($path,$ext,$audio){
+ if(!in_array($ext,['mp4','mov','m4v','m4a'],true))return;
+ $info=mv_story_bmff_inspect($path);
+ if(!$info||($audio?($info['audio']<1||$info['video']>0):$info['video']<1))err('Invalid or unsupported media container',400);
+ if(!$audio&&$info['duration']>31)err('Story video can be up to 30 seconds',400);
+ if($audio&&$info['duration']>86400)err('Audio duration exceeds limit',400);
+}
 function mv_story_upload_extension($mime,$audio){
  foreach($audio?['mp3','m4a','aac','ogg','wav']:['mp4','mov','webm','m4v'] as $ext)if(in_array($mime,mv_story_mime($ext,$audio),true))return $ext;return '';
 }

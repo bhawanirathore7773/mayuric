@@ -426,7 +426,8 @@ case 's_publish_status':
  if($post)err('GET required',405);rl('storypublishstatus:'.$uid,60,60);$attempt=mv_story_publish_attempt($_GET['attempt']??null);out(['version'=>1,'receipt'=>mv_story_publish_receipt($uid,$attempt)]);
 case 's_post':
  if(!$post)err('POST required',405);$attempt=null;if(array_key_exists('attempt',$_POST)){$attempt=mv_story_publish_attempt($_POST['attempt']);rl('storypublishstatus:'.$uid,60,60);$receipt=mv_story_publish_receipt($uid,$attempt);if($receipt)out($receipt);mv_story_publish_new_attempt($attempt);}rl('sp:'.$uid,20,3600);$audience=$_POST['audience']??'legacy';if(!in_array($audience,['legacy','public','close'],true))err('Invalid story audience');$aud=$audience==='close'?1:($audience==='public'?2:0);
- $kind=in_array($_POST['kind']??'',['img','vid','txt'],true)?$_POST['kind']:'txt';
+ $kind=$_POST['kind']??'txt';if(!in_array($kind,['img','vid','txt'],true))err('Invalid Story type');
+ foreach(['text','bg','music','mt'] as $field)if(isset($_POST[$field])&&!is_string($_POST[$field]))err('Invalid Story field');
  $text=mb_substr(trim((string)($_POST['text']??'')),0,300);$bg=min(11,max(0,(int)($_POST['bg']??0)));
  $dir=__DIR__.'/uploads/stories';
  if(!is_dir($dir)){@mkdir($dir,0755,true);file_put_contents($dir.'/.htaccess',"Options -Indexes\n<FilesMatch \"\\.(php|phtml|phar)$\">\nRequire all denied\n</FilesMatch>\n");}
@@ -439,18 +440,18 @@ case 's_post':
  if($kind==='img'){
   [$path,$mime]=mv_story_input_path($f,$mediaStage,10000000);$im=mv_decode_image_path($path,$mime);
   $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1920/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
-  $o=imagecreatetruecolor($nw,$nh);imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
-  $file=bin2hex(random_bytes(16)).'.jpg';if(!imagejpeg($o,$dir.'/'.$file,84))err('Could not save image',500);
+  $o=imagecreatetruecolor($nw,$nh);if(!$o||!imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih))err('Could not resize image',500);imagedestroy($im);
+  $file=bin2hex(random_bytes(16)).'.jpg';if(!imagejpeg($o,$dir.'/'.$file,84))err('Could not save image',500);imagedestroy($o);
  }elseif($kind==='vid'){
   [$path,$mime]=mv_story_input_path($f,$mediaStage,45000000);
   $ext=$mediaStage!==null?mv_story_upload_extension($mime,false):strtolower(pathinfo($f['name'],PATHINFO_EXTENSION));if(!in_array($ext,['mp4','mov','webm','m4v'],true))err('Use an MP4, MOV or WebM video');
-  if(!in_array($mime,mv_story_mime($ext,false),true))err('Video format does not match file');
+  if(!in_array($mime,mv_story_mime($ext,false),true))err('Video format does not match file');mv_story_validate_bmff($path,$ext,false);
   $file=bin2hex(random_bytes(16)).'.'.$ext;if(!mv_story_input_save($f,$mediaStage,$dir.'/'.$file))err('Could not save video',500);
  }elseif($text==='')err('Write something or add a photo');
  $music=(string)($_POST['music']??'');$mt=mb_substr(trim((string)($_POST['mt']??'')),0,60);$a=$_FILES['audio']??null;
  if($audioStage!==null||($a&&($a['error']??UPLOAD_ERR_NO_FILE)!==UPLOAD_ERR_NO_FILE)){
   [$path,$mime]=mv_story_input_path($a,$audioStage,6000000);
-  $ext=$audioStage!==null?mv_story_upload_extension($mime,true):strtolower(pathinfo($a['name'],PATHINFO_EXTENSION));if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');
+  $ext=$audioStage!==null?mv_story_upload_extension($mime,true):strtolower(pathinfo($a['name'],PATHINFO_EXTENSION));if(!in_array($mime,mv_story_mime($ext,true),true))err('Unsupported audio format');mv_story_validate_bmff($path,$ext,true);
   $an='a'.bin2hex(random_bytes(12)).'.'.$ext;if(!mv_story_input_save($a,$audioStage,$dir.'/'.$an))err('Could not save audio',500);$music='u:'.$an;
  }elseif(!preg_match('/^(v|l):[A-Za-z0-9_.\-]{1,60}$/',$music))$music=null;
  $layout=null;if(isset($_POST['layout'])){if(!is_string($_POST['layout'])||strlen($_POST['layout'])>16000)err('Invalid story layout');$layout=json_encode(story_layout_clean(json_decode($_POST['layout'],true)),JSON_THROW_ON_ERROR);}

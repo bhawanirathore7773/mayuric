@@ -233,6 +233,20 @@ check(mv_media_range('bytes=2-4',10)===[2,4]&&mv_media_range('bytes=-3',10)===[7
 check(mv_image_dimensions(1000,1000,64000000)&&!mv_image_dimensions(20000,1000,640000000)&&!mv_image_dimensions(1000,1000,1000000),'image pixel and memory bounds');
 denies(fn()=>mv_upload_check(['error'=>UPLOAD_ERR_OK,'tmp_name'=>__FILE__],10000000),400,'non-HTTP upload rejected');
 check(in_array('video/quicktime',mv_story_mime('mov',false),true)&&!in_array('text/html',mv_story_mime('mp4',false),true),'story MIME extension allowlist');
+// Synthetic box fixtures test metadata bounds only; not decodable media.
+$storyBox=fn($type,$body)=>pack('N',8+strlen($body)).$type.$body;
+$storyDuration=fn($seconds)=>str_repeat("\0",12).pack('NN',1000,$seconds*1000);
+$storyTrack=fn($type,$seconds)=>$storyBox('trak',$storyBox('mdia',$storyBox('mdhd',$storyDuration($seconds)).$storyBox('hdlr',str_repeat("\0",8).$type).$storyBox('minf','')));
+$storyMovie=fn($type,$movieSeconds,$trackSeconds)=>$storyBox('ftyp','isom').$storyBox('moov',$storyBox('mvhd',$storyDuration($movieSeconds)).$storyTrack($type,$trackSeconds)).$storyBox('mdat','synthetic bytes');
+$storyTemp=tmpfile();$storyTempPath=stream_get_meta_data($storyTemp)['uri'];
+$putStory=fn($bytes)=>file_put_contents($storyTempPath,$bytes);
+$putStory($storyMovie('vide',20,20));check(mv_story_bmff_inspect($storyTempPath)===['duration'=>20,'video'=>1,'audio'=>0]||mv_story_bmff_inspect($storyTempPath)===['duration'=>20.0,'video'=>1,'audio'=>0],'bounded video metadata inspection');mv_story_validate_bmff($storyTempPath,'mp4',false);
+denies(fn()=>mv_story_validate_bmff($storyTempPath,'m4a',true),400,'video track rejected as audio');
+$putStory($storyMovie('vide',20,60));denies(fn()=>mv_story_validate_bmff($storyTempPath,'mov',false),400,'long track cannot bypass short movie header');
+$putStory($storyMovie('soun',90,90));mv_story_validate_bmff($storyTempPath,'m4a',true);denies(fn()=>mv_story_validate_bmff($storyTempPath,'mp4',false),400,'audio-only rejected as video');
+$putStory($storyMovie('vide',20,20).$storyBox('moof',''));check(mv_story_bmff_inspect($storyTempPath)===null,'fragmented media rejected');
+$putStory(pack('N',999999).'moov'.'short');check(mv_story_bmff_inspect($storyTempPath)===null,'box exceeding file boundary rejected');
+$putStory(str_repeat($storyBox('free',''),8200));check(mv_story_bmff_inspect($storyTempPath)===null,'box traversal budget enforced');fclose($storyTemp);
 mv_auth_guard('login','POST','1','same-origin');mv_auth_guard('me','GET','','');
 denies(fn()=>mv_auth_guard('logout','GET','','same-origin'),405,'GET logout denied');
 denies(fn()=>mv_auth_guard('login','GET','','same-origin'),405,'GET login denied');
