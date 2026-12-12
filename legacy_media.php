@@ -231,9 +231,10 @@ function mv_story_highlight_delete($uid,$id,$version){
 }
 function mv_story_highlight_detach_locked($sid){
  // Removing a private archive receipt revokes its public highlight membership too.
+ $affected=q('SELECT highlight_id FROM mv_story_highlight_items WHERE story_id=? ORDER BY highlight_id',[$sid])->fetchAll(PDO::FETCH_COLUMN);
  q('UPDATE mv_story_highlights h JOIN mv_story_highlight_items hi ON hi.highlight_id=h.id SET h.version=REPLACE(UUID(),"-","") WHERE hi.story_id=?',[$sid]);
  q('DELETE FROM mv_story_highlight_items WHERE story_id=?',[$sid]);
- q('DELETE c FROM mv_story_highlight_covers c WHERE NOT EXISTS(SELECT 1 FROM mv_story_highlight_items hi WHERE hi.highlight_id=c.highlight_id)');
+ foreach($affected as $id)q('DELETE FROM mv_story_highlight_covers WHERE highlight_id=? AND NOT EXISTS(SELECT 1 FROM mv_story_highlight_items WHERE highlight_id=?)',[$id,$id]);
 }
 // Call only after authorizing the story itself; do not expose unverified layout keys.
 function mv_story_mention_names($uid,$sid){
@@ -294,14 +295,56 @@ function mv_story_path($name){
 }
 // Serialize expiry cleanup with archive saves via the story row. Revoke DB
 // access and enqueue cleanup atomically before unlinking bytes. A missing row never authorizes a file.
-function mv_story_delete_locked($sid,$owner){
- $row=mv_db_transaction(function()use($sid,$owner){
-  $s=q('SELECT id,user_id,file,music,exp FROM stories WHERE id=? FOR UPDATE',[$sid])->fetch();if(!$s||($owner!==null&&(int)$s['user_id']!==(int)$owner))return null;
-  if($owner===null&&(!q('SELECT 1 FROM stories WHERE id=? AND exp<UNIX_TIMESTAMP()-600',[$sid])->fetchColumn()||q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP() FOR UPDATE',[$sid,$s['user_id']])->fetchColumn()))return null;
+// Shared row deletion requires a caller-owned transaction and locked Story row.
+function mv_story_delete_row_locked($s){
+ global $db;if(!$db->inTransaction())throw new LogicException('Story deletion requires transaction');$sid=(int)$s['id'];
   mv_story_highlight_detach_locked($sid);q('DELETE FROM mv_story_archive WHERE story_id=?',[$sid]);q('DELETE FROM story_close_recipients WHERE story_id=?',[$sid]);q('DELETE FROM story_mentions WHERE story_id=?',[$sid]);q('DELETE FROM story_views WHERE story_id=?',[$sid]);
   try{q('DELETE FROM story_layout WHERE story_id=?',[$sid]);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
   foreach([$s['file'],strpos((string)$s['music'],'u:')===0?substr($s['music'],2):null] as $name){if(mv_story_name($name))q('INSERT INTO mv_story_gc(name,next_try) VALUES(?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE next_try=LEAST(next_try,VALUES(next_try))',[$name]);}
+  q("DELETE FROM notifs WHERE type='smention' AND actor=? AND data=?",[$s['user_id'],(string)$sid]);
   q('DELETE FROM stories WHERE id=?',[$sid]);return $s;
+}
+function mv_story_delete_locked($sid,$owner){
+ return mv_db_transaction(function()use($sid,$owner){
+  $s=q('SELECT id,user_id,file,music,exp FROM stories WHERE id=? FOR UPDATE',[$sid])->fetch();if(!$s||($owner!==null&&(int)$s['user_id']!==(int)$owner))return null;
+  if($owner===null&&(!q('SELECT 1 FROM stories WHERE id=? AND exp<UNIX_TIMESTAMP()-600',[$sid])->fetchColumn()||q('SELECT 1 FROM mv_story_archive WHERE story_id=? AND user_id=? AND retain_until>UNIX_TIMESTAMP() FOR UPDATE',[$sid,$s['user_id']])->fetchColumn()))return null;
+  return mv_story_delete_row_locked($s);
+ });
+}
+function mv_story_cleanup_batch($limit=50){
+ $limit=max(1,min(50,(int)$limit));$removed=0;
+ foreach(q('SELECT s.id FROM stories s WHERE s.exp<UNIX_TIMESTAMP()-600 AND NOT EXISTS(SELECT 1 FROM mv_story_archive r WHERE r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP()) ORDER BY s.exp,s.id LIMIT '.$limit)->fetchAll() as $row)if(mv_story_delete_locked((int)$row['id'],null))$removed++;
+ mv_story_gc(10);mv_story_upload_prune(5);
+ $receipts=q('DELETE FROM mv_story_publish_receipts WHERE created<UNIX_TIMESTAMP()-604800 ORDER BY created LIMIT 100')->rowCount();
+ $views=q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000 ORDER BY t LIMIT 500')->rowCount();
+ return ['expired_stories'=>$removed,'expired_receipts'=>$receipts,'old_views'=>$views,'gc_pending'=>(int)q('SELECT COUNT(*) FROM mv_story_gc')->fetchColumn()];
+}
+// Only for externally deleted, frozen, never-reused identities. No account deletion API.
+function mv_story_deleted_guard($target,$lock=false){
+ if(PHP_SAPI!=='cli'||!is_int($target)||$target<1)throw new RuntimeException('Invalid deleted-account cleanup context');
+ if(q('SELECT 1 FROM users WHERE id=?'.($lock?' FOR UPDATE':''),[$target])->fetchColumn())throw new RuntimeException('Account still exists; no changes made');
+}
+function mv_story_deleted_preview($target){
+ mv_story_deleted_guard($target);$counts=[];
+ foreach(['stories','mv_story_archive','mv_story_highlights','mv_story_uploads','mv_story_publish_receipts','story_mentions','story_close_recipients'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
+ $counts['story_views']=(int)q('SELECT COUNT(*) FROM story_views WHERE user_id=? OR owner=?',[$target,$target])->fetchColumn();
+ $counts['story_close_friends']=(int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=? OR peer_id=?',[$target,$target])->fetchColumn();
+ return ['user_id'=>$target,'direct_rows'=>$counts,'estimate'=>true,'other_legacy_data_not_in_scope'=>true];
+}
+function mv_story_deleted_batch($target,$limit=50){
+ mv_story_deleted_guard($target);$limit=max(1,min(50,(int)$limit));
+ return mv_db_transaction(function()use($target,$limit){
+  mv_story_deleted_guard($target,true);
+  $rows=q('SELECT id,user_id,file,music,exp FROM stories WHERE user_id=? ORDER BY id LIMIT '.$limit.' FOR UPDATE',[$target])->fetchAll();
+  foreach($rows as $s)mv_story_delete_row_locked($s);
+  if(q('SELECT 1 FROM stories WHERE user_id=? LIMIT 1',[$target])->fetchColumn())return ['deleted_stories'=>count($rows),'complete'=>false];
+  // FK cascades remove owned cover bytes, membership and staged chunk bytes.
+  foreach(['mv_story_archive','mv_story_highlights','mv_story_uploads','mv_story_publish_receipts','story_mentions','story_close_recipients'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
+  q('DELETE FROM story_views WHERE user_id=? OR owner=?',[$target,$target]);
+  q('DELETE FROM story_close_friends WHERE user_id=? OR peer_id=?',[$target,$target]);
+  q("DELETE FROM notifs WHERE type='smention' AND (user_id=? OR actor=?)",[$target,$target]);
+  q('DELETE FROM settings WHERE k=?',[mv_story_archive_auto_key($target)]);
+  return ['deleted_stories'=>count($rows),'complete'=>true];
  });
 }
 // Queue and story deletion commit together. Only server-generated media names are eligible.

@@ -144,3 +144,5 @@ Client resumable integration: enable `mv_story_up` only in disposable staging af
 Story interaction 6.7c.5a: verify private/blocked mention identity suppression and sticker navigation on both active Stories and Highlights; manual multi-finger handoff, pointer cancellation, extra finger promotion and touch interaction on actual devices. No schema change; keep gated features disabled pending verification.
 
 Active Story lifecycle 6.7c.5b.1: staging verify fresh slide authorization, foreground revalidation, current view/like polling, deleted/blocked/private access, route/auth cleanup and slow networks. Polling is not push-based realtime. No schema change.
+
+Story maintenance 6.7c.5b.2: keep `tools/story-maintenance.php` outside public_html, set MV_APP_DIR and exact MV_EXPECT_DB. Rehearse `--run-cleanup 1` on disposable DB, and `--deleted-preview USER_ID` before `--deleted-apply USER_ID --confirm-frozen-deleted-account`; repeat explicitly until complete then run queued GC. Never apply to an existing account or recycle user IDs. Back up before approved production operations. No cron installed. Separate Posts and other legacy data cleanup still required.

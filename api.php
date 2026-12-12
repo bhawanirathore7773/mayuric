@@ -478,10 +478,7 @@ case 's_post':
  $commitUncertain=false;$stored=$result['new'];foreach([$mediaStage,$audioStage] as $stage)if($stage!==null&&is_resource($stage['handle']))fclose($stage['handle']);finish($result['receipt']);set_time_limit(25);foreach($result['push'] as $w){try{push_to($w);}catch(Throwable $e){}}exit;
 case 's_tray':
  if(mt_rand(1,12)===1){
-  foreach(q('SELECT s.id FROM stories s WHERE s.exp<UNIX_TIMESTAMP()-600 AND NOT EXISTS(SELECT 1 FROM mv_story_archive r WHERE r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP()) LIMIT 50')->fetchAll() as $o)mv_story_delete_locked((int)$o['id'],null);
-  mv_story_gc(10);mv_story_upload_prune(5);
-  q('DELETE FROM mv_story_publish_receipts WHERE created<UNIX_TIMESTAMP()-604800 ORDER BY created LIMIT 100');
-  q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
+  mv_story_cleanup_batch(50);}
  $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE '.mv_story_visible($uid).' AND (s.user_id=:b OR s.audience=1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=:c AND f.followee_id=s.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=:d)) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid])->fetchAll();
  $aff=[];
  foreach(q('SELECT IF(sender_id=?,receiver_id,sender_id) p,COUNT(*) c FROM messages WHERE (sender_id=? OR receiver_id=?) AND created_at>NOW()-INTERVAL 30 DAY GROUP BY p',[$uid,$uid,$uid])->fetchAll() as $r)$aff[(int)$r['p']]=(int)$r['c'];
