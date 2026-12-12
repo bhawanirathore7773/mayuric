@@ -166,3 +166,5 @@ Active Story stability fix: deploy matching index only as part of the approved b
 Upload recovery phase 3: verify direct-upload post_max_size/upload_max_filesize behavior and HTML proxy 413/429 responses, chunk request cap, expired reservation reclaim and owner isolation in staging. No schema change. Do not deploy while CI remains failed.
 
 Stability 4a: staging test account switch while queued or compressing images, logout/login while sync pending, rapid retry taps, route changes and slow sync. Direct-message network ambiguity and group/voice flows remain separate acceptance work. No schema change; no production deployment.
+
+Stability 4b: test delayed notification list/sync responses during mark-read, failed acknowledgement, overlapping mark-read operations, account switch and background/foreground Alerts. No migration or deployment; complete browser verification still required.

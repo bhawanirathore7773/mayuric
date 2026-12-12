@@ -819,19 +819,30 @@ function vdrag(ui){ // drag the small self-view anywhere; tap it to swap big/sma
 // ================= alerts, privacy, blocks, message requests =================
 const fl=r=>r===2?L.on:r===1?'Requested':L.add;
 const rtm=t=>{const d=Date.now()/1000-t;return d<60?'now':d<3600?Math.floor(d/60)+'m':d<86400?Math.floor(d/3600)+'h':d<604800?Math.floor(d/86400)+'d':Math.floor(d/604800)+'w'};
-let notifs=[],newIds=new Set(),mt=null,gc=0,alertLoadSeq=0;
+let notifs=[],newIds=new Set(),mt=null,gc=0,alertLoadSeq=0,alertRevision=0,alertPending=0,alertAckQueue=Promise.resolve();
+function alertSnapshotCurrent(revision,currentRevision,pending){return revision===currentRevision&&pending===0}
 function alertWatermark(rows){let max='0';for(const row of rows){const id=String(row.id??'');if(/^[1-9][0-9]{0,18}$/.test(id)&&(id.length>max.length||id.length===max.length&&id>max))max=id}return max==='0'?null:max}
-function alertThrough(id,max){const s=String(id);return s.length<max.length||s.length===max.length&&s<=max}
-async function acknowledgeAlerts(through,explicit=false){if(!through||!me)return;const account=me.id,stamp=authGeneration;const result=await api('notif_read',{through});if(account!==me?.id||stamp!==authGeneration)return;for(const n of notifs)if(alertThrough(n.id,through)){n.r=1;if(explicit){n.new=0;newIds.delete(n.id)}}if(Number.isFinite(Number(result.nu)))nu=Number(result.nu);renderNav();if(lm==='alerts')drawAlerts()}
+function alertThrough(id,max){const s=String(id);return /^[1-9][0-9]{0,18}$/.test(s)&&typeof max==='string'&&/^[1-9][0-9]{0,18}$/.test(max)&&(s.length<max.length||s.length===max.length&&s<=max)}
+function acknowledgeAlerts(id,explicit=false,single=false){
+ if(!id||!me)return Promise.resolve();id=String(id);if(!alertThrough(id,id))return Promise.resolve();
+ const account=me.id,stamp=authGeneration,current=()=>account===me?.id&&stamp===authGeneration;
+ alertPending++;alertRevision++;clearTimeout(mt);
+ const work=async()=>{if(!current())return;const result=await api('notif_read',single?{id}:{through:id});if(!current())return;
+  for(const n of notifs)if(single?String(n.id)===id:alertThrough(n.id,id)){n.r=1;if(explicit){n.new=0;newIds.delete(n.id)}}
+  if(Number.isFinite(Number(result.nu)))nu=Number(result.nu);renderNav();if(lm==='alerts')drawAlerts();
+ };
+ const task=alertAckQueue.then(work).finally(()=>{alertPending--;alertRevision++});
+ alertAckQueue=task.catch(()=>{});return task;
+}
 
 const mrb=()=>mr?'<a class="mrq" href="#/reqs"><span>📨 Message requests</span><i>'+mr+'</i></a>':'';
 async function loadAlerts(){
- const ticket=rt,account=me?.id,seq=++alertLoadSeq;clearTimeout(mt);const restore=()=>{const s=history.state?.mpAlertReturn;if(s?.account===me?.id&&location.hash==='#/alerts')$('#list').scrollTop=Math.max(0,Number(s.scroll)||0)};
+ const ticket=rt,account=me?.id,stamp=authGeneration,seq=++alertLoadSeq,revision=alertRevision;clearTimeout(mt);if(alertPending)return;const restore=()=>{const s=history.state?.mpAlertReturn;if(s?.account===me?.id&&location.hash==='#/alerts')$('#list').scrollTop=Math.max(0,Number(s.scroll)||0)};
  if(notifs.length)drawAlerts();else $('#list').innerHTML='<div class="ah"><h2>Alerts</h2></div>'+sk(5);
- try{const rows=await api('notifs');if(ticket!==rt||seq!==alertLoadSeq||account!==me?.id||lm!=='alerts')return;notifs=rows}catch(e){if(ticket===rt)return toast(e.message)}
+ try{const rows=await api('notifs');if(ticket!==rt||seq!==alertLoadSeq||account!==me?.id||stamp!==authGeneration||lm!=='alerts'||!alertSnapshotCurrent(revision,alertRevision,alertPending))return;notifs=rows}catch(e){if(ticket===rt&&seq===alertLoadSeq&&account===me?.id&&stamp===authGeneration)return toast(e.message)}
  notifs.forEach(n=>{if(!n.r)newIds.add(n.id);n.new=newIds.has(n.id)});
  drawAlerts();restore();
- if(notifs.some(n=>!n.r)){const through=alertWatermark(notifs);mt=setTimeout(()=>{if(ticket!==rt||seq!==alertLoadSeq||account!==me?.id||lm!=='alerts'||document.hidden)return;acknowledgeAlerts(through).catch(()=>{})},2500)}}
+ if(notifs.some(n=>!n.r)){const through=alertWatermark(notifs);mt=setTimeout(()=>{if(ticket!==rt||seq!==alertLoadSeq||account!==me?.id||stamp!==authGeneration||lm!=='alerts'||document.hidden||!alertSnapshotCurrent(revision,alertRevision,alertPending))return;acknowledgeAlerts(through).catch(()=>{})},2500)}}
 function drawAlerts(){
  if(lm!=='alerts')return;
  const sg=JSON.stringify(notifs.map(n=>[n.id,n.type,n.r,n.new,n.rel,n.mpOthers,n.comment_id,n.post_thumb_pos,n.avatar,n.username]));if(sg===alSig)return;alSig=sg;
@@ -902,7 +913,7 @@ document.addEventListener('click',async e=>{
   else if(b=t.closest('[data-bk]')){if(b.classList.contains('mo'))userSheet(+b.dataset.bk,b.dataset.nm||'this account');else blockSheet(+b.dataset.bk,b.dataset.nm||'this account')}
   else if(b=t.closest('[data-ub]')){await api('unblock',{id:+b.dataset.ub});toast('Unblocked');if(peer&&peer.id==b.dataset.ub){peer.can='ok';openChat(peer.tk)}else route()}
   else if(t.closest('[data-list-tab]')){e.preventDefault();const link=t.closest('[data-list-tab]');if(location.hash!==link.hash)location.replace(link.hash)}else if(t.closest('[data-hb]')){e.preventDefault();if(history.length>1)history.back();else location.replace(t.closest('[data-hb]').hash||'#/home')}
-  else if(b=t.closest('.nrow')){if(t.closest('button,a'))return;const n=notifs.find(x=>x.id==b.dataset.n);if(n&&!n.r){n.r=1;api('notif_read',{id:n.id}).catch(()=>{})}if(b.dataset.u)location.hash='#/u/'+b.dataset.u}
+  else if(b=t.closest('.nrow')){if(t.closest('button,a'))return;const n=notifs.find(x=>x.id==b.dataset.n);if(n&&!n.r)acknowledgeAlerts(n.id,true,true).catch(()=>{});if(b.dataset.u)location.hash='#/u/'+b.dataset.u}
  }catch(x){toast(x.message)}});
 // ================= viewer, settings, older messages, smooth actions =================
 const fdate=t=>new Date(t*1000).toLocaleString([],{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
@@ -1773,7 +1784,7 @@ function directPollCurrent(ticket,latest,account,currentAccount,generation,curre
 async function poll(){
  clearTimeout(pt);if(!me)return;const account=me.id,generation=authGeneration;if(directPollFlight&&directPollFlight.account===account&&directPollFlight.generation===generation)return;const ticket=++directPollSequence,controller=new AbortController();directPollFlight?.controller.abort();directPollFlight={account,generation,controller};const current=()=>directPollCurrent(ticket,directPollSequence,account,me?.id,generation,authGeneration);const timeout=setTimeout(()=>controller.abort(),15000);tyNow=0;
  try{
-  const pollRoute=rt;const r=await api('sync&since='+lastId+(chatPrivateRoute?'&private=1':'')+(peer&&!document.hidden?'&open='+peer.id+'&u='+(updAt-1)+'&lo='+((msgs.find(x=>x.id)||{}).id||0):'')+(document.hidden?'&bg=1':''),null,null,controller.signal);
+  const pollRoute=rt,notificationRevision=alertRevision;const r=await api('sync&since='+lastId+(chatPrivateRoute?'&private=1':'')+(peer&&!document.hidden?'&open='+peer.id+'&u='+(updAt-1)+'&lo='+((msgs.find(x=>x.id)||{}).id||0):'')+(document.hidden?'&bg=1':''),null,null,controller.signal);
   if(!current()||pollRoute!==rt)throw Error('Route changed');if(r.locked_expired){msgs=[];inbox=[];location.hash='#/home';throw Error('Chat lock expired')}
    if(r.call&&!cs&&!doneIds.has(r.call.id))incoming(r.call);
   if(r.gcall&&!gcl&&!cs&&!gdis.has(r.gcall.id))gIncoming(r.gcall);
@@ -1781,7 +1792,7 @@ async function poll(){
    if(peer){const n=r.msgs.filter(m=>m.s==peer.id&&!msgs.some(x=>x.id==m.id));if(n.length){setTyping(false);msgs.push(...n);drawMsgs();const fm=n.filter(m=>FXR.test(m.body)).pop();if(fm&&!document.hidden){const z=FXR.exec(fm.body);fx(z[1],me.name,!!z[2])}}}
    if(lm==='inbox')loadInbox()}
   if(unread!==r.unread){unread=r.unread;renderNav()}
-  if(r.nu!==undefined&&r.nu!==nu){nu=r.nu;renderNav();if(lm==='alerts')loadAlerts()}
+  if(alertSnapshotCurrent(notificationRevision,alertRevision,alertPending)&&r.nu!==undefined&&r.nu!==nu){nu=r.nu;renderNav();if(lm==='alerts')loadAlerts()}
   if(r.mr!==undefined&&r.mr!==mr){mr=r.mr;inbSig='';if(lm==='inbox')drawInbox();else if(lm==='reqs')loadReqs()}
   if(Array.isArray(r.typers)){const ids=typingIds=new Set(r.typers.map(Number));let changed=false;for(const c of inbox){const t=!c.g&&ids.has(+c.id);if(!!c.typing!==t){c.typing=t;changed=true}}if(changed&&lm==='inbox')drawInbox()}
   if(Array.isArray(r.receipts)&&lm==='inbox'){let changed=false;for(const x of r.receipts){const c=inbox.find(z=>!z.g&&+z.id===+x.peer);if(c&&+c.sender_id===+me.id&&+c.mid<=+x.seen_id&&!+c.rd){c.rd=1;c.rts=x.seen_t;changed=true}}if(changed)drawInbox()}
@@ -1789,7 +1800,7 @@ async function poll(){
   if(r.seen!==undefined&&(r.seen!==seen||r.seen_t!==seenT)){seen=r.seen;seenT=r.seen_t;drawMsgs()}if(r.online!==undefined)status(r.online,r.ago);tyNow=r.typing?1:0;setTyping(!!r.typing);gateChk()}
  }catch{}finally{clearTimeout(timeout);if(directPollFlight?.controller===controller)directPollFlight=null;if(current())pt=setTimeout(poll,document.hidden?8000:peer?((tyNow||waitSeen())?650:1000):2000)}}
 addEventListener('hashchange',()=>{if(me){route();window.MVPosts?.restoreCommentReturn()}});
-document.addEventListener('visibilitychange',()=>{if(!me)return;if(document.hidden){voiceCancel();closeGifDock(false);if(chatPrivateRoute){msgs=[];inbox=[];peer=null;$('#pane').replaceChildren();$('#list').replaceChildren();fetch('api.php?a=chat_relock',{method:'POST',headers:{'X-Req':1,'Content-Type':'application/json'},body:'{}',keepalive:true}).catch(()=>{});location.hash='#/home'}}if(document.hidden)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{});else poll()});addEventListener('pagehide',()=>{if(me)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{})});
+document.addEventListener('visibilitychange',()=>{if(!me)return;if(document.hidden){voiceCancel();closeGifDock(false);if(chatPrivateRoute){msgs=[];inbox=[];peer=null;$('#pane').replaceChildren();$('#list').replaceChildren();fetch('api.php?a=chat_relock',{method:'POST',headers:{'X-Req':1,'Content-Type':'application/json'},body:'{}',keepalive:true}).catch(()=>{});location.hash='#/home'}}if(document.hidden)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{});else{if(lm==='alerts')loadAlerts();poll()}});addEventListener('pagehide',()=>{if(me)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{})});
 const vv=window.visualViewport,R=document.documentElement.style;
 function fit(k){const height=vv?vv.height:innerHeight;if(!gifDockOpen&&!gifReturnDispose&&!document.documentElement.classList.contains('kb'))fullViewport=Math.max(fullViewport,height,innerHeight);if(fullViewport-height>100&&!gifDockOpen)lastKeyboardHeight=fullViewport-height;R.setProperty('--vh',height+'px');R.setProperty('--top',(vv?vv.offsetTop:0)+'px');if(k){const M=$('#ms');if(M)M.scrollTop=M.scrollHeight}}
 if(vv){vv.addEventListener('resize',()=>fit(1));vv.addEventListener('scroll',()=>fit())}addEventListener('resize',()=>fit(1));fit();
