@@ -19,7 +19,7 @@ const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13','v14') AND v='1'")->fetchColumn()===12;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13','v14','v15') AND v='1'")->fetchColumn()===13;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -55,7 +55,10 @@ function mig(){ // additive legacy migration; commit markers only after success
  q('CREATE TABLE IF NOT EXISTS mv_story_highlight_covers(highlight_id BIGINT UNSIGNED PRIMARY KEY,jpeg MEDIUMBLOB NOT NULL,FOREIGN KEY(highlight_id) REFERENCES mv_story_highlights(id) ON DELETE CASCADE) ENGINE=InnoDB');
  q(STORY_LAYOUT);
  q('CREATE TABLE IF NOT EXISTS mv_story_publish_receipts(user_id BIGINT UNSIGNED NOT NULL,attempt VARCHAR(43) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,story_id BIGINT UNSIGNED NOT NULL,archive_status VARCHAR(8) CHARACTER SET ascii NOT NULL,created BIGINT UNSIGNED NOT NULL,PRIMARY KEY(user_id,attempt),KEY expiry(created)) ENGINE=InnoDB');
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1'),('v14','1') ON DUPLICATE KEY UPDATE v='1'");
+ q('CREATE TABLE IF NOT EXISTS mv_story_uploads(id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,attempt VARCHAR(43) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,slot VARCHAR(5) CHARACTER SET ascii NOT NULL,kind VARCHAR(4) CHARACTER SET ascii NOT NULL,total INT UNSIGNED NOT NULL,digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,received INT UNSIGNED NOT NULL DEFAULT 0,expires BIGINT UNSIGNED NOT NULL,UNIQUE KEY owner_attempt(user_id,attempt,slot),KEY expires_idx(expires,id)) ENGINE=InnoDB');
+ q('CREATE TABLE IF NOT EXISTS mv_story_upload_chunks(upload_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,part INT UNSIGNED NOT NULL,digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,bytes MEDIUMBLOB NOT NULL,PRIMARY KEY(upload_id,part),FOREIGN KEY(upload_id) REFERENCES mv_story_uploads(id) ON DELETE CASCADE) ENGINE=InnoDB');
+ q("INSERT IGNORE INTO settings(k,v) VALUES('mv_story_up_lock','1')");
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1'),('v14','1'),('v15','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -406,6 +409,16 @@ case 's_cf_list':
  if($post)err('GET required',405);out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
 case 's_cf_set':
  if(!$post)err('POST required',405);rl('storycf:'.$uid,60,60);$un=$in['username']??null;if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');$peer=q('SELECT id FROM users WHERE username=?',[$un])->fetchColumn();if(!$peer||(int)$peer===$uid||is_blocked($uid,(int)$peer))err('Account unavailable',404);mv_db_transaction(function()use($uid,$peer,$in){q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);if(!empty($in['on'])){if((int)q('SELECT COUNT(*) FROM story_close_friends WHERE user_id=?',[$uid])->fetchColumn()>=100&&!q('SELECT 1 FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer])->fetchColumn())err('Close Friends limit reached');q('INSERT IGNORE INTO story_close_friends VALUES(?,?)',[$uid,$peer]);}else{q('DELETE FROM story_close_friends WHERE user_id=? AND peer_id=?',[$uid,$peer]);q('DELETE sr FROM story_close_recipients sr JOIN stories s ON s.id=sr.story_id WHERE s.user_id=? AND sr.user_id=?',[$uid,$peer]);}});out(['version'=>1,'items'=>mv_story_cf_list($uid)]);
+case 's_upload_config':
+ if($post)err('GET required',405);out(['enabled'=>mv_story_upload_enabled(),'version'=>1,'chunk_bytes'=>524288,'publication_ready'=>false]);
+case 's_upload_init':
+ if(!$post)err('POST required',405);mv_story_upload_guard();rl('storyupinit:'.$uid,12,60);out(mv_story_upload_init($uid,$in));
+case 's_upload_chunk':
+ if(!$post)err('POST required',405);mv_story_upload_guard();rl('storyupchunk:'.$uid,180,60);out(mv_story_upload_chunk($uid,$in));
+case 's_upload_status':
+ if($post)err('GET required',405);mv_story_upload_guard();rl('storyupstatus:'.$uid,60,60);out(mv_story_upload_status($uid,$_GET['id']??null));
+case 's_upload_cancel':
+ if(!$post)err('POST required',405);mv_story_upload_guard();rl('storyupcancel:'.$uid,20,60);mv_story_upload_cancel($uid,$in['id']??null);out(['ok'=>1]);
 case 's_publish_status':
  if($post)err('GET required',405);rl('storypublishstatus:'.$uid,60,60);$attempt=mv_story_publish_attempt($_GET['attempt']??null);out(['version'=>1,'receipt'=>mv_story_publish_receipt($uid,$attempt)]);
 case 's_post':
@@ -459,7 +472,7 @@ case 's_post':
 case 's_tray':
  if(mt_rand(1,12)===1){
   foreach(q('SELECT s.id FROM stories s WHERE s.exp<UNIX_TIMESTAMP()-600 AND NOT EXISTS(SELECT 1 FROM mv_story_archive r WHERE r.story_id=s.id AND r.user_id=s.user_id AND r.retain_until>UNIX_TIMESTAMP()) LIMIT 50')->fetchAll() as $o)mv_story_delete_locked((int)$o['id'],null);
-  mv_story_gc(10);
+  mv_story_gc(10);mv_story_upload_prune(5);
   q('DELETE FROM mv_story_publish_receipts WHERE created<UNIX_TIMESTAMP()-604800 ORDER BY created LIMIT 100');
   q('DELETE FROM story_views WHERE t<UNIX_TIMESTAMP()-2592000');}
  $rows=q('SELECT u.id,u.username,u.name,u.avatar,COUNT(*) n,MAX(s.created) latest,SUM(NOT EXISTS(SELECT 1 FROM story_views v WHERE v.story_id=s.id AND v.user_id=:a)) unseen FROM stories s JOIN users u ON u.id=s.user_id WHERE '.mv_story_visible($uid).' AND (s.user_id=:b OR s.audience=1 OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=:c AND f.followee_id=s.user_id AND f.status=1) OR EXISTS(SELECT 1 FROM story_mentions sm WHERE sm.story_id=s.id AND sm.user_id=:d)) GROUP BY u.id,u.username,u.name,u.avatar',['a'=>$uid,'b'=>$uid,'c'=>$uid,'d'=>$uid])->fetchAll();

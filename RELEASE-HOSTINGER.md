@@ -134,3 +134,5 @@ Story optimization 6.7c.4a: validate playback recovery on throttled mobile conne
 Legacy v14 Story publish recovery: keep receipts in DB backup/restore and deploy matching index/API/helper atomically. Device clock must be within allowed timestamp window. Verify lost response and concurrent same-attempt upload, layout/mention atomicity, progress, account switching and retained receipt after Story deletion on disposable staging. No production deployment.
 
 Story draft recovery: test opt-in save/restart, pending same-attempt recovery, concurrent tabs, quota failures, logout/account switching, and discard on iOS/Android. Local IndexedDB is not encrypted, sync is device-only, and users should not opt in on shared browsers. No production configuration change or schema migration.
+
+Legacy v15 resumable transport: leave `mv_story_up` absent/0 in production. Staging only; database chunks are private and capped but can increase DB/binlog/backup size. Verify MySQL packet limits, resource budgets and expired/cancel cascade. Do not treat transport completion as publication; whole-file verification and normal media validation integration required. No production deployment.

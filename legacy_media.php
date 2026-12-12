@@ -28,6 +28,59 @@ function mv_story_publish_new_attempt($attempt,$now=null){
 function mv_story_publish_record_locked($uid,$attempt,$sid,$archive){
  q('INSERT INTO mv_story_publish_receipts(user_id,attempt,story_id,archive_status,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$attempt,$sid,$archive]);
 }
+// Staging-only transport foundation. No staged bytes have a public media route.
+function mv_story_upload_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_story_up'")->fetchColumn()==='1';}
+function mv_story_upload_guard(){if(!mv_story_upload_enabled())err('Resumable Story uploads unavailable',503);}
+function mv_story_upload_token($raw){if(!is_string($raw)||!preg_match('/^[a-f0-9]{32}$/D',$raw))err('Invalid upload ID',400);return $raw;}
+function mv_story_upload_digest($raw){if(!is_string($raw)||!preg_match('/^[a-f0-9]{64}$/D',$raw))err('Invalid upload digest',400);return $raw;}
+function mv_story_upload_number($raw,$min,$max){if(!is_int($raw)||$raw<$min||$raw>$max)err('Invalid upload size or offset',400);return $raw;}
+function mv_story_upload_state($row){return ['id'=>$row['id'],'attempt'=>$row['attempt'],'slot'=>$row['slot'],'kind'=>$row['kind'],'total'=>(int)$row['total'],'received'=>(int)$row['received'],'expires'=>(int)$row['expires'],'complete'=>(int)$row['received']===(int)$row['total'],'chunk_bytes'=>524288];}
+function mv_story_upload_init($uid,$in){
+ mv_story_upload_guard();$attempt=mv_story_publish_attempt($in['attempt']??null);mv_story_publish_new_attempt($attempt);
+ $slot=$in['slot']??null;$kind=$in['kind']??null;
+ if($slot==='audio'&&$kind==='aud')$max=6000000;elseif($slot==='media'&&$kind==='img')$max=10000000;elseif($slot==='media'&&$kind==='vid')$max=45000000;else err('Invalid upload slot',400);
+ $total=mv_story_upload_number($in['total']??null,1,$max);$digest=mv_story_upload_digest($in['digest']??null);
+ return mv_db_transaction(function()use($uid,$attempt,$slot,$kind,$total,$digest){
+  mv_lock_accounts($uid);
+  // Serialize reservations globally. Count reserved bytes, not only uploaded bytes.
+  if(!q("SELECT k FROM settings WHERE k='mv_story_up_lock' FOR UPDATE")->fetchColumn())err('Upload storage unavailable',503);
+  $row=q('SELECT * FROM mv_story_uploads WHERE user_id=? AND attempt=? AND slot=? FOR UPDATE',[$uid,$attempt,$slot])->fetch();
+  if($row){if((int)$row['expires']<=time())err('Upload expired',410);if($row['kind']!==$kind||(int)$row['total']!==$total||!hash_equals($row['digest'],$digest))err('Upload metadata changed',409);return mv_story_upload_state($row);}
+  if(mv_story_publish_receipt($uid,$attempt,true))err('Story already published',409);
+  $usage=q('SELECT COUNT(*) n,COALESCE(SUM(total),0) bytes FROM mv_story_uploads WHERE user_id=?',[$uid])->fetch();
+  if((int)$usage['n']>=2||(int)$usage['bytes']+$total>51000000)err('Cancel an existing upload before starting another',409);
+  if((int)q('SELECT COALESCE(SUM(total),0) FROM mv_story_uploads')->fetchColumn()+$total>512000000)err('Upload storage busy',503);
+  $id=bin2hex(random_bytes(16));$expires=(int)substr($attempt,0,10)+86400;
+  q('INSERT INTO mv_story_uploads(id,user_id,attempt,slot,kind,total,digest,expires) VALUES(?,?,?,?,?,?,?,?)',[$id,$uid,$attempt,$slot,$kind,$total,$digest,$expires]);
+  return mv_story_upload_state(['id'=>$id,'attempt'=>$attempt,'slot'=>$slot,'kind'=>$kind,'total'=>$total,'received'=>0,'expires'=>$expires]);
+ });
+}
+function mv_story_upload_owned($uid,$id,$lock=false){
+ $row=q('SELECT * FROM mv_story_uploads WHERE id=? AND user_id=?'.($lock?' FOR UPDATE':''),[$id,$uid])->fetch();
+ if(!$row)err('Upload not found',404);if((int)$row['expires']<=time())err('Upload expired',410);return $row;
+}
+function mv_story_upload_status($uid,$raw){mv_story_upload_guard();return mv_story_upload_state(mv_story_upload_owned($uid,mv_story_upload_token($raw)));}
+function mv_story_upload_chunk($uid,$in){
+ mv_story_upload_guard();$id=mv_story_upload_token($in['id']??null);$offset=mv_story_upload_number($in['offset']??null,0,45000000);
+ if($offset%524288!==0)err('Invalid chunk boundary',400);
+ $digest=mv_story_upload_digest($in['digest']??null);$encoded=$in['bytes']??null;
+ if(!is_string($encoded)||strlen($encoded)>699052)err('Invalid chunk size',400);
+ $bytes=base64_decode($encoded,true);if($bytes===false||strlen($bytes)<1||strlen($bytes)>524288||!hash_equals($digest,hash('sha256',$bytes)))err('Chunk integrity check failed',400);
+ return mv_db_transaction(function()use($uid,$id,$offset,$digest,$bytes){
+  mv_lock_accounts($uid);$row=mv_story_upload_owned($uid,$id,true);$total=(int)$row['total'];$received=(int)$row['received'];
+  if($offset>=$total||strlen($bytes)!==min(524288,$total-$offset))err('Invalid chunk length',400);
+  $part=intdiv($offset,524288);
+  if($offset<$received){$old=q('SELECT digest FROM mv_story_upload_chunks WHERE upload_id=? AND part=?',[$id,$part])->fetchColumn();if(!$old||!hash_equals($old,$digest))err('Chunk differs from committed data',409);return mv_story_upload_state($row);}
+  if($offset!==$received)err('Chunk out of order; check upload status',409);
+  q('INSERT INTO mv_story_upload_chunks(upload_id,part,digest,bytes) VALUES(?,?,?,?)',[$id,$part,$digest,$bytes]);
+  $row['received']=$received+strlen($bytes);q('UPDATE mv_story_uploads SET received=? WHERE id=?',[$row['received'],$id]);return mv_story_upload_state($row);
+ });
+}
+function mv_story_upload_cancel($uid,$raw){
+ mv_story_upload_guard();$id=mv_story_upload_token($raw);
+ mv_db_transaction(function()use($uid,$id){mv_lock_accounts($uid);q('DELETE FROM mv_story_uploads WHERE id=? AND user_id=?',[$id,$uid]);});
+}
+function mv_story_upload_prune($limit=5){$limit=max(1,min(10,(int)$limit));q('DELETE FROM mv_story_uploads WHERE expires<=UNIX_TIMESTAMP() ORDER BY expires,id LIMIT '.$limit);}
 function mv_story_archive_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_story_archive'")->fetchColumn()==='1';}
 // The legacy account ID is INT UNSIGNED; the per-user key fits settings.k.
 function mv_story_archive_auto_key($uid){return 'msa:'.(int)$uid;}
