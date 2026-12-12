@@ -160,3 +160,5 @@ Audio security 6.7c.6b.2b.2: verify real MPEG Layer III CBR/VBR, ID3 tags, Opus 
 WebM hardening 6.7c.6b.2b.3: rehearse real browser-recorded WebM VP8/VP9/AV1, audio tracks, duration-less captures, malformed data, and direct/resumable uploads. Unknown-size clusters and laced video blocks are not supported. Structural checks do not substitute for decoder validation; keep production unchanged until CI and staging pass.
 
 Bug-fix release: transfer API, legacy helper and index together. Attempt-key Close Friends publication requires current confirmation; old clients refresh before retry. Preserve installed music/tracks.json and licensed music files (repository catalog empty); do not overwrite with empty catalog. Staging must test same-account re-login draft recovery, explicit logout cleanup, changed Close Friends retry and low-network Highlight playback. No migration.
+
+Active Story stability fix: deploy matching index only as part of the approved bundle; staging check sheet/reply/hold/background pause and resumed media, slow or failed video, rapid slide navigation and delayed like/poll responses. No schema change; CI remains a release gate.
