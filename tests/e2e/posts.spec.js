@@ -442,3 +442,31 @@ test('owner profile exposes creator dashboard and quote tab',async({page})=>{
  await uiLogin(page);const ctx=page.context(),created=await (await req(ctx,'p_create',{data:post('Dashboard fixture '+attempt())})).json();
  await page.goto('/#/me');await expect(page.getByRole('button',{name:'Quotes',exact:true})).toBeVisible();await page.getByRole('button',{name:'Creator dashboard',exact:true}).click();const sheet=page.getByRole('dialog',{name:'Creator dashboard'});await expect(sheet).toContainText('Current totals for your available posts');await expect(sheet.locator('.mp-creator-row[href="#/p/'+created.pk+'"]')).toBeVisible();await sheet.getByRole('button',{name:'Dismiss sheet'}).click();await expect(sheet).toHaveCount(0);await page.getByRole('button',{name:'Quotes',exact:true}).click();await expect(page.locator('.mp-profile-grid-body')).not.toContainText('Dashboard fixture');
 });
+
+test('public Reel opt-in private cache and conditional Range reauthorize before response',async({browser,page})=>{
+ const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');
+ const fixture=mode=>execFileSync('php',[path.join(__dirname,'fixture.php'),mode]);const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-reel-cache-'));let creator,pk;
+ try{
+  fixture('reels-enable');fixture('reel-cache-disable');await uiLogin(page);const viewer=page.context();creator=await account(browser,'e2e_outsider');
+  const id=(await (await req(viewer,'me')).json()).me.id,creatorId=(await (await req(creator,'me')).json()).me.id;
+  const filename=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=64x64:r=10:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',filename]);
+  const bytes=fs.readFileSync(filename),poster=await png(page);
+  const upload=await (await req(creator,'p_up',{multipart:{media:{name:'clip.mp4',mimeType:'video/mp4',buffer:bytes},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json();
+  pk=(await (await req(creator,'p_create',{data:post('Conditional media fixture',{media:[{token:upload.token}]})})).json()).pk;
+  const params={pk,pos:0,v:'feed',account:id};
+  expect((await req(viewer,'p_media',{params})).headers()['cache-control']).toBe('private, no-store');
+  fixture('reel-cache-enable');const full=await req(viewer,'p_media',{params}),tag=full.headers().etag,actual=await full.body();
+  expect(full.headers()['cache-control']).toBe('private, max-age=120');expect(tag).toMatch(/^"[0-9a-f]{64}"$/);expect(full.headers().vary.toLowerCase()).toContain('cookie');
+  expect((await req(viewer,'p_media',{params,headers:{'If-None-Match':tag},status:304})).headers().etag).toBe(tag);
+  const part=await req(viewer,'p_media',{params,headers:{Range:'bytes=0-9','If-Range':tag},status:206});expect(await part.body()).toEqual(actual.subarray(0,10));
+  expect((await req(viewer,'p_media',{params,headers:{Range:'bytes=0-9','If-Range':'"other"'}})).status()).toBe(200);
+  expect((await req(viewer,'p_media',{params,headers:{Range:'bytes=999999999-'},status:416})).headers()['cache-control']).toBe('private, no-store');
+  const otherTag=(await req(creator,'p_media',{params:{...params,account:creatorId}})).headers().etag;expect(otherTag).not.toBe(tag);
+  await req(creator,'p_media',{params,status:404,headers:{'If-None-Match':tag}});
+  expect((await req(viewer,'p_media',{params:{pk,pos:0,v:'feed'}})).headers()['cache-control']).toBe('private, no-store');
+  await req(creator,'p_edit',{data:{pk,audience:3}});
+  await req(viewer,'p_media',{params,status:404,headers:{'If-None-Match':tag}});
+  const privateResponse=await req(creator,'p_media',{params:{...params,account:creatorId},headers:{'If-None-Match':otherTag}});
+  expect(privateResponse.headers()['cache-control']).toBe('private, no-store');expect(privateResponse.headers().etag).toBeUndefined();
+ }finally{try{if(pk&&creator)await req(creator,'p_del',{data:{pk}})}finally{fixture('reel-cache-disable');fixture('reels-disable');await creator?.close();fs.rmSync(tmp,{recursive:true,force:true})}}
+});

@@ -17,6 +17,7 @@ if(($argv[1]??'')==='rollback-session'){
  $un='roll_'.bin2hex(random_bytes(6));$token=bin2hex(random_bytes(32));$db->beginTransaction();try{$s=$db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)');$s->execute([$un,'Rollback fixture',password_hash(bin2hex(random_bytes(24)),PASSWORD_DEFAULT)]);$uid=(int)$db->lastInsertId();$s=$db->prepare('INSERT INTO tokens(h,user_id,exp) VALUES(?,?,UNIX_TIMESTAMP()+3600)');$s->execute([hash('sha256',$token),$uid]);$db->commit();echo $un.' '.$token.PHP_EOL;}catch(Throwable $e){$db->rollBack();throw $e;}exit;
 }
 if(in_array($argv[1]??'',['nested-enable','nested-disable'],true)){$s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_nested_comments',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$argv[1]==='nested-enable'?'1':'0']);exit;}
+if(in_array($argv[1]??'',['reel-cache-enable','reel-cache-disable'],true)){$s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_reel_media_cache_enabled',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$argv[1]==='reel-cache-enable'?'1':'0']);exit;}
 if(in_array($argv[1]??'',['reels-enable','reels-disable'],true)){$s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_reels_enabled',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$argv[1]==='reels-enable'?'1':'0']);exit;}
 if(in_array($argv[1]??'',['enable','disable'],true)){
  $value=$argv[1]==='enable'?'1':'0';
