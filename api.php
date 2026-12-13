@@ -81,6 +81,12 @@ function live_call_allowed($peer){global $uid;return !is_blocked($uid,(int)$peer
 function cur_call(){
  global $uid;if(mt_rand(1,8)===1)call_sweep();
  try{return q('SELECT c.id,c.caller fr,u.name,u.username,u.avatar,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch()?:null;}catch(Throwable $e){return null;}}
+// Two independent directions: 0=none, 1=pending, 2=accepted.
+function mv_follow_state($viewer,$other){
+ $out=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=?',[$viewer,$other])->fetchColumn();
+ $in=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=?',[$other,$viewer])->fetchColumn();
+ return ['rel'=>$out===false?0:(int)$out+1,'incoming_rel'=>$in===false?0:(int)$in+1];
+}
 function connected($a,$b){return (bool)q('SELECT 1 FROM follows WHERE status=1 AND ((follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)) LIMIT 1',[$a,$b,$b,$a])->fetch();}
 function is_blocked($a,$b){return (bool)q('SELECT 1 FROM blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?) LIMIT 1',[$a,$b,$b,$a])->fetch();}
 function notify($to,$type,$actor=0,$data=''){
@@ -259,11 +265,10 @@ case 'profile':
  $tid=(int)$u['id'];
  if(q('SELECT 1 FROM blocks WHERE blocker=? AND blocked=?',[$tid,$uid])->fetch())err('User not found',404);
  $u['blocked']=(int)(bool)q('SELECT 1 FROM blocks WHERE blocker=? AND blocked=?',[$uid,$tid])->fetch();
- $st=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$tid])->fetchColumn();
- $u['rel']=$st===false?0:(int)$st+1;
+ $u=array_merge($u,mv_follow_state($uid,$tid));
  $u['followers']=(int)q('SELECT COUNT(*) FROM follows WHERE followee_id=? AND status=1',[$tid])->fetchColumn();
  $u['following']=(int)q('SELECT COUNT(*) FROM follows WHERE follower_id=? AND status=1',[$tid])->fetchColumn();
- $u['req_in']=(int)(bool)q('SELECT 1 FROM follows WHERE follower_id=? AND followee_id=? AND status=0',[$tid,$uid])->fetch();
+ $u['req_in']=(int)($u['incoming_rel']===1);
  $u['priv']=(int)$u['priv'];$pr=presence($tid);$u['online']=$pr['online'];$u['ago']=$pr['ago'];
  $u['can_view']=(int)($tid===$uid||!$u['priv']||$u['rel']===2);
  $u['gate']=$tid===$uid?'ok':msg_gate($tid);
@@ -273,7 +278,7 @@ case 'search':
  rl('q:'.$uid,40,10);
  $s=p_search_term($_GET['q']??'');if($s==='')out([]);
  $e=addcslashes($s,'%_\\');
- out(q('SELECT '.U.',priv,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=users.id),0) rel FROM users WHERE id<>? AND (username LIKE ? OR name LIKE ?) AND id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY (username LIKE ?) DESC,username LIMIT 20',[$uid,$uid,"%$e%","%$e%",$uid,$uid,"$e%"])->fetchAll());
+ out(q('SELECT '.U.',priv,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=users.id),0) rel,COALESCE((SELECT status+1 FROM follows WHERE follower_id=users.id AND followee_id=?),0) incoming_rel FROM users WHERE id<>? AND (username LIKE ? OR name LIKE ?) AND id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY (username LIKE ?) DESC,username LIMIT 20',[$uid,$uid,$uid,"%$e%","%$e%",$uid,$uid,"$e%"])->fetchAll());
 case 'follow':
  if(!$post)err('POST required',405);rl('f:'.$uid,30,60);$t=(int)($in['id']??0);
  if($t===$uid||$t<1)err("You can't do that",403);
@@ -289,7 +294,7 @@ case 'follow':
   notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
   return ['rel'=>$pv?1:2,'push'=>true];
  });
- if($result['push']){finish(['rel'=>$result['rel']]);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;}out(['rel'=>$result['rel']]);
+ $state=mv_follow_state($uid,$t);if($result['push']){finish($state);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;}out($state);
 case 'freq_ok':
  if(!$post)err('POST required',405);$peerId=(int)($in['id']??0);
  $accepted=mv_db_transaction(function()use($uid,$peerId){
@@ -297,10 +302,10 @@ case 'freq_ok':
   if(!q('UPDATE follows SET status=1 WHERE follower_id=? AND followee_id=? AND status=0',[$peerId,$uid])->rowCount())return false;
   q('UPDATE notifs SET type="follow" WHERE user_id=? AND actor=? AND type="freq"',[$uid,$peerId]);notify($peerId,'faccept',$uid);milestone($uid);return true;
  });
- if($accepted){finish(['ok'=>1]);set_time_limit(20);try{push_to($peerId);}catch(Throwable $e){}exit;}out(['ok'=>1]);
+ $state=mv_follow_state($uid,$peerId);$state['ok']=1;if($accepted){finish($state);set_time_limit(20);try{push_to($peerId);}catch(Throwable $e){}exit;}out($state);
 case 'freq_no':
  if(!$post)err('POST required',405);$peerId=(int)($in['id']??0);
- mv_db_transaction(function()use($uid,$peerId){mv_lock_accounts($uid,$peerId);q('DELETE FROM follows WHERE follower_id=? AND followee_id=? AND status=0',[$peerId,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="freq"',[$uid,$peerId]);});out(['ok'=>1]);
+ mv_db_transaction(function()use($uid,$peerId){mv_lock_accounts($uid,$peerId);q('DELETE FROM follows WHERE follower_id=? AND followee_id=? AND status=0',[$peerId,$uid]);q('DELETE FROM notifs WHERE user_id=? AND actor=? AND type="freq"',[$uid,$peerId]);});out(array_merge(['ok'=>1],mv_follow_state($uid,$peerId)));
 case 'set_priv':
  if(!$post)err('POST required',405);$p=(int)!empty($in['priv']);
  mv_db_transaction(function()use($uid,$p){mv_lock_accounts($uid);q('UPDATE users SET priv=? WHERE id=?',[$p,$uid]);if(!$p){q('UPDATE follows SET status=1 WHERE followee_id=? AND status=0',[$uid]);q('UPDATE notifs SET type="follow" WHERE user_id=? AND type="freq"',[$uid]);milestone($uid);}});out(['ok'=>1,'priv'=>$p]);
@@ -310,7 +315,7 @@ case 'conn':
  $tid=(int)$u['id'];$st=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=?',[$uid,$tid])->fetchColumn();
  if(!($tid===$uid||!(int)$u['priv']||($st!==false&&(int)$st===1)))err('This account is private',403);
  $fo=(($_GET['t']??'')==='following');
- out(q('SELECT x.id,x.username,x.name,x.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=x.id),0) rel FROM follows f JOIN users x ON x.id='.($fo?'f.followee_id':'f.follower_id').' WHERE '.($fo?'f.follower_id':'f.followee_id').'=? AND f.status=1 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND x.id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY x.username',[$uid,$tid,$uid,$uid])->fetchAll());
+ out(q('SELECT x.id,x.username,x.name,x.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=x.id),0) rel,COALESCE((SELECT status+1 FROM follows WHERE follower_id=x.id AND followee_id=?),0) incoming_rel FROM follows f JOIN users x ON x.id='.($fo?'f.followee_id':'f.follower_id').' WHERE '.($fo?'f.follower_id':'f.followee_id').'=? AND f.status=1 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND x.id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY x.username',[$uid,$uid,$tid,$uid,$uid])->fetchAll());
 case 'block':
  if(!$post)err('POST required',405);$b=(int)($in['id']??0);if($b===$uid||$b<1)err('Invalid user');
  mv_db_transaction(function()use($uid,$b){mv_lock_accounts($uid,$b);
@@ -331,7 +336,7 @@ case 'notifs':
  // insertion identifiers; the newest eligible id represents each group.
  $groups='SELECT recent.id,1 actors FROM (SELECT n.id FROM notifs n WHERE n.user_id=? AND n.type<>"plike"'.$gate.' ORDER BY n.created DESC,n.id DESC LIMIT 80) recent
  UNION ALL SELECT MAX(n.id) id,COUNT(DISTINCT n.actor) actors FROM notifs n WHERE n.user_id=? AND n.type="plike"'.$gate.' GROUP BY n.data,(n.read_at IS NOT NULL)';
- $rows=q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,gg.name gname,gg.img gimg,GREATEST(g.actors-1,0) mpOthers FROM ('.$groups.') g JOIN notifs n ON n.id=g.id LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=? ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid,$uid,$uid])->fetchAll();
+ $rows=q('SELECT n.id,n.type,n.actor,n.data,n.created t,n.read_at r,u.username,u.name,u.avatar,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=n.actor),0) rel,COALESCE((SELECT status+1 FROM follows WHERE follower_id=n.actor AND followee_id=?),0) incoming_rel,gg.name gname,gg.img gimg,GREATEST(g.actors-1,0) mpOthers FROM ('.$groups.') g JOIN notifs n ON n.id=g.id LEFT JOIN users u ON u.id=n.actor LEFT JOIN cgroups gg ON n.type="ginv" AND gg.id=CAST(n.data AS UNSIGNED) WHERE n.user_id=? ORDER BY n.created DESC,n.id DESC LIMIT 80',[$uid,$uid,$uid,$uid,$uid])->fetchAll();
  if(p_enabled()){
    // Exact comment events carry post/id; legacy rows have only the post key.
    // Normalize the wire contract after the visibility gate has checked the event.
