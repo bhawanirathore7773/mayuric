@@ -367,6 +367,7 @@ d.addEventListener('keydown',e=>{
 
 // Count plausible continuous media progress, including natural loop boundaries.
 // Explicit slider seeks clear the sample anchor before changing currentTime.
+// REELS BEGIN: viewer, watch signals and insights (shared Posts closure)
 function reelWatchDelta(previous,current,elapsed,duration){
  if(![previous,current,elapsed,duration].every(Number.isFinite)||duration<.25||previous<0||current<0||previous>duration+.1||current>duration+.1||elapsed<=0||elapsed>2000)return 0;
  let moved=current-previous;
@@ -479,6 +480,7 @@ function reelsView(pane,stamp,cfg){
  function visibility(){if(d.hidden)pagehide();else if(!entries.length)load();sync(!d.hidden)}function scroll(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;sync()})}scroller.addEventListener('scroll',scroll,{passive:true});d.addEventListener('visibilitychange',visibility);
  async function load(){if(!alive()||busy||done||d.hidden)return;busy=true;try{if(mode==='ranked'&&!started){const session=await write('p_reels_start',{});if(!alive())return;cursor=session.cursor;watchGeneration=Number(session.generation);started=true}const r=await get(mode==='ranked'?'p_reels':'p_reels_recent',cursor?{cursor}:{});if(!alive())return;for(const p of r.items)append(p);cursor=r.cursor;if(!cursor&&mode==='ranked'){mode='recent';done=false}else done=!cursor;state.hidden=entries.length>0;if(done&&!entries.length)state.textContent='No public reels yet';queueMicrotask(()=>{if(!alive())return;sync();if(!done&&entries.length<3)load()})}catch(e){if(alive()){state.hidden=false;state.replaceChildren(node('span','','Could not load reels. '),btn('Retry',()=>{state.textContent='Loading reels…';load()}));console.warn(e)}}finally{busy=false}}load()
 }
+// REELS END: viewer, watch signals and insights
 function createMenu(){
  if(!me||!cfg?.enabled||Q('#scomp')||(location.hash||'#/home')!=='#/home')return;
  sheet('Create',m=>{
@@ -948,6 +950,7 @@ function videoEditor(sl,host,onSave){
 }
 
 
+// REELS BEGIN: timeline editor (shared Posts composer closure)
 function reelTimeline(model,host,config,account,currentAccount,onSave,onApply){
  const edit=model.reelEdit||(model.reelEdit={clips:[],music:null,musicName:'',original:1,musicGain:.5,musicStart:0,dirty:false});const panel=node('div','mp-editor mp-reel-editor'),preview=node('video'),audio=node('audio'),list=node('div','mp-reel-timeline'),status=node('p','mp-muted'),message=node('p','mp-muted'),files=node('input'),camera=node('input'),music=node('input');let urls=[],closed=false,busy=false,controller=null,selected=0,capture=null,sequence=false,clipURL=null,musicURL=null,drag=null;edit.musicStart=Number(edit.musicStart)||0;const filters=['original','warm','cool','mono','vivid','soft'],looks={original:'none',warm:'sepia(.25) saturate(1.15)',cool:'hue-rotate(10deg) saturate(.9)',mono:'grayscale(1)',vivid:'saturate(1.35) contrast(1.08)',soft:'contrast(.9) brightness(1.03) saturate(.85)'};const effects=['cut','fade'];
  preview.controls=true;preview.playsInline=true;preview.preload='metadata';audio.controls=false;audio.hidden=true;status.setAttribute('role','status');message.setAttribute('role','alert');files.type=camera.type=music.type='file';files.multiple=true;files.accept=camera.accept=reelVideoAccept;camera.setAttribute('capture','environment');music.accept='audio/mpeg,audio/mp4,audio/wav,audio/x-m4a';files.hidden=camera.hidden=music.hidden=true;files.setAttribute('aria-label','Timeline clips');camera.setAttribute('aria-label','Capture clip');music.setAttribute('aria-label','Timeline music file');
@@ -1006,6 +1009,7 @@ function reelTimeline(model,host,config,account,currentAccount,onSave,onApply){
 }
 
 
+// REELS END: timeline editor
 function reelCaptionEditor(sl,host,config,account,currentAccount,onSave,onApply){
  const panel=node('div','mp-editor mp-caption-editor'),wrap=node('div','mp-caption-preview'),video=node('video'),overlay=node('div','mp-caption-overlay'),rows=node('div','mp-caption-cues'),state=node('p','mp-muted');let closed=false,busy=false,controller=null,duration=0;
  const source=sl.original||sl.blob,url=URL.createObjectURL(source);video.src=url;video.controls=true;video.playsInline=true;video.preload='metadata';overlay.hidden=true;wrap.append(video,overlay);state.setAttribute('role','status');
