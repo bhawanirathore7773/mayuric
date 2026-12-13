@@ -172,3 +172,12 @@ Stability 4b: test delayed notification list/sync responses during mark-read, fa
 Stability 5a requires additive legacy V16 (two nullable message columns and unique sender/client_key index). Back up database, freeze writes, assess index build time/storage and rehearse authenticated bootstrap on isolated staging before release check. Older clients without attempt keys continue to work; only updated queued text/GIF/effect sends use retry keys. No automatic production migration performed; do not deploy while CI red.
 
 Stability 5a.1: corrected CI-only V16 fixture initialization; no new production files or migration beyond existing V16. Repeat the disposable database smoke suite before adding photo/voice retry behavior. CI logs remain unavailable.
+
+## Reels V2 Phase 0 — read-only hosting capability report
+
+Install `tools/reel-capabilities.php` alongside the existing CLI tools **outside every public document root**. Use the approved staging application path and exact expected DB name; it loads the existing protected config, never writes settings or runs migrations, and queries the database inside a read-only transaction that is rolled back. It prints only allowlisted capability values (no DB name, username, password, configured executable path, or exception details). No cron is required for this one-off report.
+
+    /usr/bin/env MV_APP_DIR=/absolute/staging/public_html MV_EXPECT_DB=approved_db /usr/bin/php /absolute/private/tools/reel-capabilities.php
+    /usr/bin/env MV_APP_DIR=/absolute/staging/public_html MV_EXPECT_DB=approved_db /usr/bin/php /absolute/private/tools/reel-capabilities.php --json
+
+Use `--local-only --json` without config or a database for PHP CLI/extension/limit/PATH inspection. A local-only report has null tier and DB flags. Full report distinguishes executables on PATH from configured absolute executable files. Effective Tier B requires the actual configured renderer predicate plus executable files; otherwise use Tier A. A binary check is not a transcoding or codec smoke test. Even with Tier B capability, Reels, variants, captions and ASR remain separately gated by current configuration and DB flags. A nonzero exit is an incomplete or failed report; do not interpret null as false. Report the actual CLI environment and confirm web-SAPI PHP limits, process restrictions and executable access independently. Do not expose this tool as a web endpoint. If SSH is unavailable, an approved operator can run it once with a private CLI cron job and then remove that job, keeping output protected.
