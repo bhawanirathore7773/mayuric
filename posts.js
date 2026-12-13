@@ -14,7 +14,7 @@ async function postRequest(a,p){
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),25000);options.signal=controller.signal;
  let response,data;try{response=await fetch('api.php?a='+a,options);data=await response.json()}catch(e){if(!same())throw Error('Account changed');throw Error('No connection. Check your internet.')}finally{clearTimeout(timeout)}
  if(!same())throw Error('Account changed');
- if(!response.ok){if(response.status===401||(response.status===409&&data.error==='Account changed. Refresh and try again.')){window.MVPosts?.logout({preservePending:response.status===401});me=null;location.reload()}throw Object.assign(Error(data.error||'Something went wrong'),{status:response.status})}
+ if(!response.ok){if(response.status===401||(response.status===409&&data.error==='Account changed. Refresh and try again.')){window.MVPosts?.logout({preservePending:response.status===401});me=null;location.reload()}throw Object.assign(Error(data.error||'Something went wrong'),{status:response.status,code:typeof data.code==='string'?data.code:undefined})}
  return data;
 }
 const get=(a,p={})=>postRequest(a+Object.entries(p).map(([k,v])=>'&'+encodeURIComponent(k)+'='+encodeURIComponent(v)).join(''));
@@ -399,9 +399,23 @@ function reelBufferPlan(index,current,weak,hidden,ready){
  return 'none';
 }
 
+async function reelLoadWithRetry(task,restart,alive,delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+ let retries=0,restarted=false;
+ while(alive()){
+  try{return await task()}
+  catch(e){
+   if(!alive())return null;
+   if(e?.status===404&&e.code==='stale_feed'&&!restarted){restarted=true;restart();continue}
+   if(retries>=2||[400,401,403,404,409].includes(e?.status))throw e;
+   await delay(400*2**retries++);
+  }
+ }
+ return null;
+}
+
 function reelsView(pane,stamp,cfg){
- d.body.dataset.postRoute='reels';const root=node('section','mp-reels'),header=node('header','mp-reels-head'),title=node('h2','','Reels'),reload=btn('↻',()=>{reelDispose?.();reelsView(pane,stamp,cfg)},'mp-icon');reload.setAttribute('aria-label','Refresh reels');const reset=btn('⋯',resetRecommendations,'mp-icon');reset.setAttribute('aria-label','Reels recommendation settings');const actions=node('div','mp-actions'),quality=btn('Auto',qualityMenu,'mp-reel-quality');quality.setAttribute('aria-label','Reel video quality');actions.append(quality,reset,reload);header.append(title,actions);const scroller=node('div','mp-reel-scroll'),state=node('p','mp-reel-state','Loading reels…');root.append(header,scroller,state);pane.replaceChildren(root);if(!cfg?.reels){state.textContent='Reels are not enabled yet';return}
- let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto';const watchAccount=me?.id,watchAccountGeneration=accountGeneration;const entries=[],seen=new Set(),connection=navigator.connection;const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash==='#/reels'&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
+ d.body.dataset.postRoute='reels';const root=node('section','mp-reels'),header=node('header','mp-reels-head'),title=node('h2','','Reels'),reload=btn('↻',()=>{reelDispose?.();reelsView(pane,stamp,cfg)},'mp-icon');reload.setAttribute('aria-label','Refresh reels');const reset=btn('⋯',resetRecommendations,'mp-icon');reset.setAttribute('aria-label','Reels recommendation settings');const actions=node('div','mp-actions'),quality=btn('Auto',qualityMenu,'mp-reel-quality');quality.setAttribute('aria-label','Reel video quality');actions.append(quality,reset,reload);header.append(title,actions);const scroller=node('div','mp-reel-scroll'),state=node('p','mp-reel-state','Loading reels…');state.setAttribute('role','status');root.append(header,scroller,state);pane.replaceChildren(root);if(!cfg?.reels){state.textContent='Reels are not enabled yet';return}
+ let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto',loadBlocked=false;const watchAccount=me?.id,watchAccountGeneration=accountGeneration;const entries=[],seen=new Set(),connection=navigator.connection;const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash==='#/reels'&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
  reelDispose=()=>{for(const x of entries)flushWatch(x,true);closed=true;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)releaseBuffer(x);if(active&&root.contains(active))active=null};
 
 
@@ -475,10 +489,25 @@ function reelsView(pane,stamp,cfg){
   const x=entries[current];if(d.hidden){maintainBuffers();return}
   if(dialog)x.video.pause();else if(changed||force||!x.loaded&&!x.pending&&x.retry.hidden){if(changed||!x.authorized)activate(x,true);else playActive(x)}
   maintainBuffers();if(changed){clearTimeout(viewTimer);viewTimer=setTimeout(()=>{if(alive()&&!d.hidden&&entries[current]===x&&!x.video.paused)record(x.p.pk)},1700)}
-  compact();if(current>=entries.length-3&&!done)load()
+  compact();if(current>=entries.length-3&&!done&&!loadBlocked)load()
  }
  function visibility(){if(d.hidden)pagehide();else if(!entries.length)load();sync(!d.hidden)}function scroll(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;sync()})}scroller.addEventListener('scroll',scroll,{passive:true});d.addEventListener('visibilitychange',visibility);
- async function load(){if(!alive()||busy||done||d.hidden)return;busy=true;try{if(mode==='ranked'&&!started){const session=await write('p_reels_start',{});if(!alive())return;cursor=session.cursor;watchGeneration=Number(session.generation);started=true}const r=await get(mode==='ranked'?'p_reels':'p_reels_recent',cursor?{cursor}:{});if(!alive())return;for(const p of r.items)append(p);cursor=r.cursor;if(!cursor&&mode==='ranked'){mode='recent';done=false}else done=!cursor;state.hidden=entries.length>0;if(done&&!entries.length)state.textContent='No public reels yet';queueMicrotask(()=>{if(!alive())return;sync();if(!done&&entries.length<3)load()})}catch(e){if(alive()){state.hidden=false;state.replaceChildren(node('span','','Could not load reels. '),btn('Retry',()=>{state.textContent='Loading reels…';load()}));console.warn(e)}}finally{busy=false}}load()
+ async function load(){if(!alive()||busy||done||d.hidden||loadBlocked)return;busy=true;
+  try{
+   const r=await reelLoadWithRetry(async()=>{
+    if(mode==='ranked'&&!started){const session=await write('p_reels_start',{});if(!alive()||d.hidden)return null;
+     const nextGeneration=Number(session.generation);if(watchGeneration!==null&&nextGeneration!==watchGeneration)for(const x of entries)if(x.watch)x.watch.invalid=true;
+     cursor=session.cursor;watchGeneration=nextGeneration;started=true;
+    }
+    return get(mode==='ranked'?'p_reels':'p_reels_recent',cursor?{cursor}:{})
+   },()=>{if(mode==='ranked'){started=false;cursor=null}},()=>alive()&&!d.hidden);
+   if(!r||!alive()||d.hidden)return;
+   for(const p of r.items)append(p);cursor=r.cursor;if(!cursor&&mode==='ranked'){mode='recent';done=false}else done=!cursor;
+   state.classList.remove('mp-reel-load-error');state.hidden=entries.length>0;if(done&&!entries.length)state.textContent='No public reels yet';
+   queueMicrotask(()=>{if(!alive())return;sync();if(!done&&entries.length<3)load()})
+  }catch(e){if(alive()){loadBlocked=true;state.hidden=false;state.classList.toggle('mp-reel-load-error',entries.length>0);state.replaceChildren(node('span','','Could not load more. '),btn('Retry',()=>{loadBlocked=false;state.classList.remove('mp-reel-load-error');state.textContent='Loading reels…';state.hidden=entries.length>0;load()}));console.warn(e)}}
+  finally{busy=false}
+ }load()
 }
 // REELS END: viewer, watch signals and insights
 function createMenu(){

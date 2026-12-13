@@ -12,6 +12,10 @@ if(in_array($argv[1]??'',['story-marker-remove','story-marker-restore','story-in
   case 'story-index-restore':$db->exec('ALTER TABLE mv_story_publish_receipts ADD INDEX expiry(created)');break;
  }exit;
 }
+if(($argv[1]??'')==='reel-age-cursor'){
+ $token=$argv[2]??'';if(!preg_match('/^[a-f0-9]{32}$/D',$token))throw new RuntimeException('Invalid discovery token');
+ $s=$db->prepare('UPDATE mv_post_discovery SET created=UNIX_TIMESTAMP()-1801 WHERE token=?');$s->execute([$token]);if($s->rowCount()!==1)throw new RuntimeException('Missing disposable discovery session');exit;
+}
 if(($argv[1]??'')==='rollback-session'){
  // Dedicated disposable identity; do not reset or weaken production rate limits.
  $un='roll_'.bin2hex(random_bytes(6));$token=bin2hex(random_bytes(32));$db->beginTransaction();try{$s=$db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)');$s->execute([$un,'Rollback fixture',password_hash(bin2hex(random_bytes(24)),PASSWORD_DEFAULT)]);$uid=(int)$db->lastInsertId();$s=$db->prepare('INSERT INTO tokens(h,user_id,exp) VALUES(?,?,UNIX_TIMESTAMP()+3600)');$s->execute([hash('sha256',$token),$uid]);$db->commit();echo $un.' '.$token.PHP_EOL;}catch(Throwable $e){$db->rollBack();throw $e;}exit;

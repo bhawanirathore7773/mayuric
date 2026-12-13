@@ -842,7 +842,7 @@ function p_discover_start($uid,$reels=false) {
 }
 function p_discover_page($uid,$reels=false) {
  $cursor=$_GET['cursor']??'';if(!is_string($cursor)||!preg_match('/^([a-f0-9]{32}):(\d{1,3})$/D',$cursor,$m)||(int)$m[2]>120)err('Refresh For You',400);
- $s=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$m[1],$uid])->fetchColumn();if($s===false)err('Refresh For You',404);
+ $s=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$m[1],$uid])->fetchColumn();if($s===false){if($reels)out(['error'=>'Refresh For You','code'=>'stale_feed'],404);err('Refresh For You',404);}
  $ranked=json_decode($s,true,512,JSON_THROW_ON_ERROR);$start=(int)$m[2];$remaining=array_slice($ranked,$start);if(!$remaining)out(['items'=>[],'cursor'=>null,'now'=>time()]);
  $u=(int)$uid;$rows=[];$i=$start;$unseen=$reels?p_reel_unseen($u,p_reel_epoch($u)):' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')';
  // Revalidate only the next small window; continue through revoked/seen items

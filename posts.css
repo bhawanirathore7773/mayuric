@@ -266,3 +266,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Toasts inside the native dialog top layer; picker errors persist in the composer footer. */
 .mp-dialog-toast{position:absolute;z-index:100;top:calc(64px + env(safe-area-inset-top));left:12px;right:12px;margin:auto;max-width:520px;box-sizing:border-box;padding:12px 16px;border-radius:12px;background:#242735;color:#fff;border:1px solid #52576b;box-shadow:0 4px 16px #0005;overflow-wrap:anywhere;pointer-events:none}.mp-composer-footer .mp-import-error{color:#ff8088;background:#4b202b;padding:10px 12px;border-radius:10px;overflow-wrap:anywhere;font-weight:600;margin:4px 0}
+
+/* Reel feed recovery: keep playback and swipe area visible during a failed page load. */
+.mp-reel-state.mp-reel-load-error{top:auto;bottom:max(8px,env(safe-area-inset-bottom));left:8px;right:68px;z-index:6;margin:0;padding:8px;border-radius:12px;background:#111e;color:#fff;font-size:13px}.mp-reel-load-error button{min-height:44px;color:#fff}.mp-reel-load-error button:focus-visible{outline:2px solid #fff;outline-offset:2px}
