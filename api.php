@@ -410,7 +410,7 @@ case 's_archive_media':
  if($post)err('GET required',405);if(isset($_GET['account'])&&$_GET['account']!==(string)$uid)err('Not found',404);rl('storymedia:'.$uid,360,60);mv_story_archive_stream($_GET['f']??null,$uid);
 case 's_archive_list':
  if($post)err('GET required',405);if(!mv_story_archive_enabled())err('Archive unavailable',503);rl('storyarchive:'.$uid,30,60);
- out(['auto'=>mv_story_archive_auto($uid),'items'=>q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.created,s.exp,s.audience,r.retain_until FROM mv_story_archive r JOIN stories s ON s.id=r.story_id AND s.user_id=r.user_id WHERE r.user_id=? AND r.retain_until>UNIX_TIMESTAMP() ORDER BY s.created DESC,s.id DESC LIMIT 100',[$uid])->fetchAll())]);
+ out(['auto'=>mv_story_archive_auto($uid),'items'=>q('SELECT s.id,s.kind,s.file,s.text,s.bg,s.created,s.exp,s.audience,r.retain_until FROM mv_story_archive r JOIN stories s ON s.id=r.story_id AND s.user_id=r.user_id WHERE r.user_id=? AND r.retain_until>UNIX_TIMESTAMP() ORDER BY s.created DESC,s.id DESC LIMIT 100',[$uid])->fetchAll()]);
 case 's_archive_set':
  if(!$post)err('POST required',405);if(!mv_story_archive_enabled())err('Archive unavailable',503);rl('storyarchiveset:'.$uid,30,60);
  $sid=p_comment_id($in['id']??0);if(!is_bool($in['on']??null))err('Invalid archive choice');$on=$in['on'];
