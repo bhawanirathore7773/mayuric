@@ -876,7 +876,7 @@ function vdrag(ui){ // drag the small self-view anywhere; tap it to swap big/sma
 // ================= alerts, privacy, blocks, message requests =================
 function fl(rel,incoming=0){return Number(rel)===2?'Following':Number(rel)===1?'Requested':Number(incoming)===2?'Follow back':'Follow'}
 function followControl(u,cls='fb'){
- const id=Number(u.id??u.actor),rel=Number(u.rel)||0,incoming=Number(u.incoming_rel)||0;
+ const id=Number(u.actor??u.id),rel=Number(u.rel)||0,incoming=Number(u.incoming_rel)||0;
  if(!Number.isSafeInteger(id)||id<1)return '';
  if(incoming===1)return `<div class="mv-follow-request"><button type="button" class="fb" data-ok="${id}">Accept</button><button type="button" class="fb on" data-no="${id}" aria-label="Decline follow request">Decline</button></div>`;
  return `<button type="button" class="${cls}${rel?(cls==='btn'?' ghost':' on'):''}" data-f="${id}" data-rel="${rel}" data-incoming="${incoming}">${fl(rel,incoming)}</button>`;
