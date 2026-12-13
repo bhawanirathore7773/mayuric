@@ -875,6 +875,42 @@ function p_home_restore($uid){
  $ph=implode(',',array_fill(0,count($keys),'?'));$rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.$where,$keys)->fetchAll();$by=array_column($rows,null,'pk');$ordered=[];foreach($keys as $key)if(isset($by[$key]))$ordered[]=$by[$key];
  out(['items'=>p_cards($ordered,$uid)]);
 }
+// Optional Reel-only fallback. Disjoint time bands share a frozen session anchor.
+function p_reel_widen_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_feed_widen'")->fetchColumn()==='1';}
+function p_reel_stage_bounds($stage,$anchor){
+ switch($stage){
+  case 'recent':return [max(0,$anchor-604800),$anchor+1];
+  case 'older14':return [max(0,$anchor-1209600),max(0,$anchor-604800)];
+  case 'older30':return [max(0,$anchor-2592000),max(0,$anchor-1209600)];
+  case 'all':return [0,max(0,$anchor-2592000)];
+  case 'rewatch':return [0,$anchor+1];
+  default:return null;
+ }
+}
+function p_reel_fallback($uid){
+ if(!p_reel_widen_enabled())err('Reel feed widening is unavailable',503);
+ rl('reelfallback:'.$uid,90,60);
+ $now=time();$raw=$_GET['anchor']??(string)$now;
+ if(!is_string($raw)||!preg_match('/^[1-9][0-9]{0,9}$/D',$raw)||($anchor=(int)$raw)>$now)err('Invalid reel feed anchor');
+ $stage=$_GET['stage']??'';$bounds=p_reel_stage_bounds($stage,$anchor);
+ if($bounds===null)err('Invalid reel feed stage');
+ $cursor=$_GET['cursor']??'';if(!is_string($cursor)||($cursor!==''&&!preg_match('/^[0-9]{1,10}:[A-Za-z0-9]{11}$/D',$cursor)))err('Invalid reel feed cursor');
+ [$t,$id]=p_cursor($cursor);$u=(int)$uid;$generation=p_reel_epoch($u);
+ $where=p_discovery_public_where($u).p_reel_filter();
+ // A reset starts a new recommendation generation. Within it, older unseen
+ // means no meaningful watch recorded, including short completed clips.
+ $watch="rw.user_id=$u AND rw.post_id=p.id AND rw.generation=$generation";
+ if($stage==='rewatch'){
+  $where.=" AND EXISTS(SELECT 1 FROM mv_post_reel_watches rw WHERE $watch AND rw.watch_ms>=rw.duration_ms*.8 AND rw.updated<=UNIX_TIMESTAMP()-259200)"
+     ." AND NOT EXISTS(SELECT 1 FROM mv_post_reel_watches rw WHERE $watch AND rw.watch_ms>0 AND rw.updated>UNIX_TIMESTAMP()-259200)";
+ }else{
+  $where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_reel_watches rw WHERE $watch AND (rw.watch_ms>=1000 OR rw.watch_ms>=rw.duration_ms*.8))";
+ }
+ $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND p.publish_at>=? AND p.publish_at<? AND (p.publish_at<? OR (p.publish_at=? AND p.id<?)) ORDER BY p.publish_at DESC,p.id DESC LIMIT 13',[$bounds[0],$bounds[1],$t,$t,$id])->fetchAll();
+ $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['publish_at'].':'.$last['pk']:null;
+ foreach($rows as &$row)$row['reel_rewatch']=$stage==='rewatch';unset($row);
+ out(['items'=>p_cards($rows,$u),'cursor'=>$next,'anchor'=>$anchor,'stage'=>$stage,'now'=>$now]);
+}
 function p_feed($a,$uid){out(p_feed_page($a,$uid));}
 function p_search_term($raw){
  if(!is_string($raw)||strlen($raw)>480||!mb_check_encoding($raw,'UTF-8'))err('Invalid search');
@@ -1150,7 +1186,7 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if(in_array($a,['p_reel_watch_start','p_reel_watch','p_reel_reset','p_reel_insights'],true))p_reel_watch_actions($a,$in,$uid);
  if($a==='p_reel_render'||$a==='p_reel_import')p_reel_render($uid,$a==='p_reel_import');
@@ -1186,7 +1222,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_wellbeing_get')out(p_wellbeing($uid)+['voice_comments'=>(bool)q('SELECT enabled FROM mv_post_voice_policy WHERE user_id=?',[$uid])->fetchColumn()]);
  if($a==='p_prompt')out(['prompt'=>p_wellbeing($uid)['prompts']?p_daily_prompt():null]);
  if($a==='p_memories')p_memories($uid);
- if(in_array($a,['p_reels','p_reels_recent','p_reels_start'],true)){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if($a==='p_reels_start')p_discover_start($uid,true);if($a==='p_reels')p_discover_page($uid,true);p_feed($a,$uid);}
+ if(in_array($a,['p_reels','p_reels_recent','p_reels_start'],true)){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if($a==='p_reels_start')p_discover_start($uid,true);if($a==='p_reels')p_discover_page($uid,true);if(isset($_GET['stage']))p_reel_fallback($uid);p_feed($a,$uid);}
  if($a==='p_for_you')p_discover_page($uid);
  if(in_array($a,['p_chunk_status','p_draft_get','p_draft_media'],true)){if($a==='p_chunk_status')p_upload_actions($a,$in,$uid);else p_draft_actions($a,$in,$uid);}
  if($a==='p_places'){$term=p_text($_GET['q']??'',60);if(mb_strlen($term)<2)out(['items'=>[]]);rl('postplaces:'.$uid,60,60);$rows=q('SELECT p.place,COUNT(*) c FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE a.priv=0 AND p.audience=0 AND p.sensitive=0 AND p.place<>\'\' AND LOCATE(?,p.place)>0 AND '.p_vis($uid).' GROUP BY p.place ORDER BY c DESC,p.place LIMIT 8',[$term])->fetchAll();out(['items'=>array_column($rows,'place')]);}

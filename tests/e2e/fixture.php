@@ -12,6 +12,17 @@ if(in_array($argv[1]??'',['story-marker-remove','story-marker-restore','story-in
   case 'story-index-restore':$db->exec('ALTER TABLE mv_story_publish_receipts ADD INDEX expiry(created)');break;
  }exit;
 }
+if(in_array($argv[1]??'',['reel-widen-enable','reel-widen-disable'],true)){
+ $s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_reel_feed_widen',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$argv[1]==='reel-widen-enable'?'1':'0']);exit;
+}
+if(($argv[1]??'')==='reel-widen-age'){
+ $pk=$argv[2]??'';$days=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!in_array($days,['10','20','45'],true))throw new RuntimeException('Invalid disposable age');
+ $s=$db->prepare('UPDATE mv_posts SET publish_at=UNIX_TIMESTAMP()-?,created=UNIX_TIMESTAMP()-? WHERE pk=?');$s->execute([(int)$days*86400,(int)$days*86400,$pk]);if($s->rowCount()!==1)throw new RuntimeException('Missing fixture reel');exit;
+}
+if(($argv[1]??'')==='reel-widen-watch'){
+ $pk=$argv[2]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new RuntimeException('Invalid fixture reel');
+ $s=$db->prepare("INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) SELECT ?,u.id,p.id,COALESCE(e.generation,0),1000,900,UNIX_TIMESTAMP()-345600,UNIX_TIMESTAMP()-345600 FROM mv_posts p JOIN users u ON u.username='e2e_owner' LEFT JOIN mv_post_reel_epochs e ON e.user_id=u.id WHERE p.pk=?");$s->execute([bin2hex(random_bytes(16)),$pk]);if($s->rowCount()!==1)throw new RuntimeException('Missing fixture reel or user');exit;
+}
 if(($argv[1]??'')==='reel-age-cursor'){
  $token=$argv[2]??'';if(!preg_match('/^[a-f0-9]{32}$/D',$token))throw new RuntimeException('Invalid discovery token');
  $s=$db->prepare('UPDATE mv_post_discovery SET created=UNIX_TIMESTAMP()-1801 WHERE token=?');$s->execute([$token]);if($s->rowCount()!==1)throw new RuntimeException('Missing disposable discovery session');exit;

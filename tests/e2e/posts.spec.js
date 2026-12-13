@@ -442,3 +442,19 @@ test('owner profile exposes creator dashboard and quote tab',async({page})=>{
  await uiLogin(page);const ctx=page.context(),created=await (await req(ctx,'p_create',{data:post('Dashboard fixture '+attempt())})).json();
  await page.goto('/#/me');await expect(page.getByRole('button',{name:'Quotes',exact:true})).toBeVisible();await page.getByRole('button',{name:'Creator dashboard',exact:true}).click();const sheet=page.getByRole('dialog',{name:'Creator dashboard'});await expect(sheet).toContainText('Current totals for your available posts');await expect(sheet.locator('.mp-creator-row[href="#/p/'+created.pk+'"]')).toBeVisible();await sheet.getByRole('button',{name:'Dismiss sheet'}).click();await expect(sheet).toHaveCount(0);await page.getByRole('button',{name:'Quotes',exact:true}).click();await expect(page.locator('.mp-profile-grid-body')).not.toContainText('Dashboard fixture');
 });
+
+test('Reel fallback uses disjoint age bands, labels aged rewatches and denies private reels',async({page,browser})=>{
+ const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');const fixture=(...args)=>execFileSync('php',[path.join(__dirname,'fixture.php'),...args]);const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-reel-widen-'));let creator;const keys=[];
+ try{
+  fixture('reels-enable');fixture('reel-widen-enable');await uiLogin(page);const ctx=page.context();creator=await account(browser,'e2e_outsider');
+  const file=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=green:s=64x64:r=10:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);const poster=await png(page);
+  async function make(days,audience=0){const upload=await (await req(creator,'p_up',{multipart:{media:{name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(file)},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json();const pk=(await (await req(creator,'p_create',{data:post('Widen fixture '+days,{audience,media:[{token:upload.token}]})})).json()).pk;keys.push(pk);fixture('reel-widen-age',pk,String(days));return pk}
+  const ten=await make(10),twenty=await make(20),old=await make(45),watched=await make(10),secret=await make(10,3);fixture('reel-widen-watch',watched);
+  let anchor;async function stage(name){let cursor,items=[],pages=0;do{const r=await (await req(ctx,'p_reels_recent',{params:{stage:name,...(anchor?{anchor}:{}),...(cursor?{cursor}:{})}})).json();anchor=r.anchor;expect(r.stage).toBe(name);items.push(...r.items);cursor=r.cursor;expect(++pages).toBeLessThan(50)}while(cursor);return items}
+  const a=await stage('older14'),b=await stage('older30'),c=await stage('all'),d=await stage('rewatch');
+  expect(a.map(x=>x.pk)).toContain(ten);expect(a.map(x=>x.pk)).not.toContain(watched);expect(a.map(x=>x.pk)).not.toContain(secret);expect(b.map(x=>x.pk)).toContain(twenty);expect(c.map(x=>x.pk)).toContain(old);expect(d.find(x=>x.pk===watched)?.reel_rewatch).toBe(true);
+  const all=[...a,...b,...c,...d].map(x=>x.pk);expect(new Set(all).size).toBe(all.length);expect(all).not.toContain(secret);
+  await req(ctx,'p_reels_recent',{params:{stage:'invalid'},status:400});await req(ctx,'p_reels_recent',{params:{stage:'recent',cursor:'bad'},status:400});
+  fixture('reel-widen-disable');await req(ctx,'p_reels_recent',{params:{stage:'recent'},status:503});
+ }finally{try{for(const pk of keys)await req(creator,'p_del',{data:{pk}})}finally{fixture('reel-widen-disable');fixture('reels-disable');await creator?.close();fs.rmSync(tmp,{recursive:true,force:true})}}
+});
