@@ -961,27 +961,64 @@ function p_reel_make_variants($pk){
  }finally{if($db->inTransaction())$db->rollBack();if($temp!==null&&is_file($temp))@unlink($temp);flock($lock,LOCK_UN);fclose($lock);}
 }
 
+// Opt-in short-lived browser caching of account-bound public video only.
+function p_reel_cache_ttl($enabled,$raw){
+ if((string)$enabled!=='1')return 0;
+ if($raw===false||$raw===null)return 120;
+ if(!is_string($raw)||!preg_match('/^(?:0|[1-9][0-9]{0,2})$/D',$raw))return 0;
+ return min(120,(int)$raw);
+}
+function p_reel_media_etag($file,$len,$uid){
+ // Hash exact bytes from the already authorized open handle, bounded by upload limit.
+ if($len<1||$len>24000000||!rewind($file))return null;
+ $ctx=hash_init('sha256');hash_update($ctx,'mayuric-reel-v1:'.(int)$uid.':');
+ $n=hash_update_stream($ctx,$file,$len);
+ return $n===$len?'"'.hash_final($ctx).'"':null;
+}
+function p_reel_none_match($header,$etag){
+ if($etag===null||!is_string($header)||strlen($header)>2048)return false;
+ foreach(explode(',',$header) as $item){$item=trim($item);if($item==='*'||$item===$etag||$item==='W/'.$etag)return true;}
+ return false;
+}
+function p_reel_byte_range($range,$ifRange,$etag,$len){
+ if($range===''||($ifRange!==''&&($etag===null||$ifRange!==$etag)))return [200,0,$len-1];
+ if(!is_string($range)||strlen($range)>80||!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$m)||($m[1]===''&&$m[2]===''))return [416,0,0];
+ if($m[1]===''){$start=max(0,$len-(int)$m[2]);$end=$len-1;}
+ else{$start=(int)$m[1];$end=$m[2]===''?$len-1:min($len-1,(int)$m[2]);}
+ return $start>$end||$start>=$len?[416,0,0]:[206,$start,$end];
+}
 function p_media($uid) {
     $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';p_media_account($uid);
     if(!is_string($quality)||!in_array($quality,['original','low','medium'],true))err("This post isn't available",404);
     if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||$pos===false||$pos===null||$pos<0||$pos>9||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
-    // Visibility and file selection share a single SQL snapshot.
-    $m=q('SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.p_vis($uid),[$pk,$pos])->fetch();
+    if($quality!=='original'&&($v!=='feed'||$pos!==0||!p_reel_variants_enabled()||!p_reels_enabled()))err("This post isn't available",404);
+    $bound=isset($_GET['account'])&&$_GET['account']===(string)$uid;
+    $cacheCandidate=$bound&&$v==='feed'&&$pos===0;
+    // Resolve visibility and public Reel eligibility together, using the unique post key and slide index.
+    $public='a.priv=0 AND p.audience=0 AND p.sensitive=0'.p_reel_filter();
+    $select='m.kind,m.file,m.thumb,m.fullfile';
+    if($cacheCandidate)$select.=',CASE WHEN '.$public.' AND NOT EXISTS(SELECT 1 FROM mv_post_hidden h WHERE h.user_id='.(int)$uid.' AND h.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_mutes mu WHERE mu.user_id='.(int)$uid.' AND mu.peer_id=p.user_id) AND NOT EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND EXISTS(SELECT 1 FROM mv_post_mutes cm WHERE cm.user_id='.(int)$uid.' AND cm.peer_id=cu.id)) THEN 1 ELSE 0 END cache_eligible';
+    $m=q('SELECT '.$select.' FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.p_vis($uid).($quality!=='original'?' AND '.$public:''),[$pk,$pos])->fetch();
     if(!$m)err("This post isn't available",404);
     $name=$m[['feed'=>'file','thumb'=>'thumb','full'=>'fullfile'][$v]];$path=p_path($name);
-    if($quality!=='original'){
-      if($v!=='feed'||$pos!==0||(int)$m['kind']!==1||!p_reel_variants_enabled()||!p_reels_enabled())err("This post isn't available",404);
-      // Reauthorize the same file and current public Reel eligibility; never accept a file name from the request.
-      $authorized=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter(),[$pk])->fetchColumn();
-      if($authorized!==$name||!($path=p_reel_variant_available($name,$quality)))err("This post isn't available",404);
-    }
+    if($quality!=='original'&&((int)$m['kind']!==1||!($path=p_reel_variant_available($name,$quality))))err("This post isn't available",404);
     $f=@fopen($path,'rb');if(!$f)err("This post isn't available",404);
     $stat=fstat($f);$len=$stat['size']??0;if($len<1||($stat['mode']&0170000)!==0100000){fclose($f);err("This post isn't available",404);}
-    $start=0;$end=$len-1;$range=$_SERVER['HTTP_RANGE']??'';
-    if($range!==''){if(!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&$x[2]==='')){header("Content-Range: bytes */$len");http_response_code(416);exit;}
-      if($x[1]===''){$start=max(0,$len-(int)$x[2]);}else{$start=(int)$x[1];if($x[2]!=='')$end=min($end,(int)$x[2]);}
-      if($start>$end||$start>=$len){header("Content-Range: bytes */$len");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$len");}
-    $ext=pathinfo($name,PATHINFO_EXTENSION);header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));
+    $ttl=0;$etag=null;
+    if($cacheCandidate&&(int)($m['cache_eligible']??0)===1&&(int)$m['kind']===1&&str_ends_with($name,'.mp4')){
+      $flags=q("SELECT k,v FROM settings WHERE k IN ('mv_reel_media_cache_enabled','mv_reel_media_cache_seconds','mv_reels_enabled','mv_posts_enabled','mv_posts_v17')")->fetchAll(PDO::FETCH_KEY_PAIR);
+      if(($flags['mv_reels_enabled']??'0')==='1'&&($flags['mv_posts_enabled']??'0')==='1'&&($flags['mv_posts_v17']??'0')==='1')$ttl=p_reel_cache_ttl($flags['mv_reel_media_cache_enabled']??null,$flags['mv_reel_media_cache_seconds']??null);
+      if($ttl>0){$etag=p_reel_media_etag($f,$len,$uid);if($etag===null)$ttl=0;}
+    }
+    // No conditional response or cached headers until authorization and file validation succeed.
+    $notModified=p_reel_none_match($_SERVER['HTTP_IF_NONE_MATCH']??'',$etag);
+    if($notModified){header('Cache-Control: private, max-age='.$ttl);header('Vary: Cookie',false);header('ETag: '.$etag);header('Accept-Ranges: bytes');header('X-Content-Type-Options: nosniff');http_response_code(304);fclose($f);exit;}
+    [$status,$start,$end]=p_reel_byte_range($_SERVER['HTTP_RANGE']??'',$_SERVER['HTTP_IF_RANGE']??'',$etag,$len);
+    if($status===416){header('Content-Range: bytes */'.$len);header('Cache-Control: private, no-store');http_response_code(416);fclose($f);exit;}
+    if($status===206){http_response_code(206);header("Content-Range: bytes $start-$end/$len");}
+    $ext=pathinfo($name,PATHINFO_EXTENSION);header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));
+    if($ttl>0){header('Cache-Control: private, max-age='.$ttl);header('Vary: Cookie',false);header('ETag: '.$etag);}else header('Cache-Control: private, no-store');
+    header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));
     fseek($f,$start);$left=$end-$start+1;while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
 }
 

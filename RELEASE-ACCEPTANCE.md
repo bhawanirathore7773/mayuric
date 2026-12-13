@@ -331,3 +331,9 @@ Additive legacy V16 adds nullable client_key/client_digest and a unique sender/k
 
 ### Stability phase 5a.1 — Repair V16 regression fixture setup
 Audit found the newly added direct-text retry smoke assertions were executed before the messages table and chat privacy tables were created. Move the complete fixture after their setup, set the authenticated test sender explicitly for each account, and add a locked-chat replay denial assertion. No production behavior or schema change. Six source-order/fixture consistency checks passed; full disposable MySQL execution remains unverified. CI 48940773505 failed for all six jobs without steps; static job logs return 404 BlobNotFound. This confirmed fixture bug is one independent test failure, not proof of the cause of all CI failures. Keep release blocked until actual tests pass.
+
+## Reels V2 Phase 2 — independent media patch (incomplete draft)
+
+Phase 1 branch and required reels.js, mv_post_reel_meta and batched watch queue were absent at baseline 28800d7; Phase 0 draft PR #4 was unmerged with red CI. No player split, pool, virtualization, preload engine, faststart rewrite, poster metadata, QoE telemetry or accelerated server delivery has been implemented here. Do not treat this as Phase 2 completion.
+
+Source review: posts.js:19 binds media URLs to the account; api.php:248 closes the session before Posts dispatch at 255; posts.php:964 previously streamed through PHP and repeated the public variant authorization lookup. The patch consolidates that lookup, adds opt-in short-lived public-Reel cache with byte-derived account-bound ETags, conditional GET/Range handling and unit/HTTP regressions. No schema or config change. Cache flag defaults off; see runbook for privacy revocation window and hashing cost. All tests must run successfully, SQL EXPLAIN/throughput and real-device swipe metrics must be measured, and dependencies must land before acceptance. No production deploy.
