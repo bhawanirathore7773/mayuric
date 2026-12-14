@@ -537,6 +537,15 @@ test('Reel playback stress: measured preloaded frame, 200 selections, retry and 
   const token=(await (await req(owner,'p_up',{multipart:{media:{name:'source.mp4',mimeType:'video/mp4',buffer:bytes},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json()).token;
   source=(await (await req(owner,'p_create',{data:post('Reel stress source',{media:[{token,alt:'Stress source'}]})})).json()).pk;
   networkFixture('seed-reel-stress',prefix,source);
+  // Track route-owned listeners only; WeakMap does not retain detached targets.
+  await page.evaluate(()=>{
+   const proto=EventTarget.prototype,add=proto.addEventListener,remove=proto.removeEventListener,tracked=new WeakMap(),counts={route:0,video:0};
+   const bucket=(target,fn)=>target?.classList?.contains('mp-reel-video')?'video':(target===window||target===document||target===navigator.connection)&&['resizeReels','visibility','pagehide','networkChange'].includes(fn?.name)?'route':null;
+   const capture=o=>typeof o==='boolean'?o:!!o?.capture;
+   proto.addEventListener=function(type,fn,opts){const result=add.call(this,type,fn,opts),kind=bucket(this,fn);if(kind&&fn){let items=tracked.get(this);if(!items){items=[];tracked.set(this,items)}if(!items.some(x=>x.type===type&&x.fn===fn&&x.capture===capture(opts))){items.push({type,fn,capture:capture(opts),kind});counts[kind]++}}return result};
+   proto.removeEventListener=function(type,fn,opts){const result=remove.call(this,type,fn,opts),items=tracked.get(this);if(items){const i=items.findIndex(x=>x.type===type&&x.fn===fn&&x.capture===capture(opts));if(i>=0){counts[items[i].kind]--;items.splice(i,1)}}return result};
+   window.__mvPerf={counts,restore(){proto.addEventListener=add;proto.removeEventListener=remove}};
+  });
   await page.goto('/#/reels/R'+prefix+'0000');
   await expect(page.locator('.mp-reel').first()).toHaveAttribute('data-pk','R'+prefix+'0000');
   const scroll=page.locator('.mp-reel-scroll');
@@ -547,7 +556,12 @@ test('Reel playback stress: measured preloaded frame, 200 selections, retry and 
   const slow=await page.evaluate(async()=>{const start=performance.now();const r=await fetch('api.php?a=p_config',{cache:'no-store'});await r.json();return {ms:performance.now()-start,status:r.status}});
   expect(slow.status).toBe(200);expect(slow.ms).toBeGreaterThanOrEqual(100);
   await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
-  let maxVideos=0,maxCards=0;const warm=[],cold=[];const started=Date.now();
+  await cdp.send('HeapProfiler.collectGarbage');
+  const heapBefore=await cdp.send('Runtime.getHeapUsage'),domBefore=await cdp.send('Memory.getDOMCounters');
+  await page.evaluate(()=>{
+   const probe=window.__mvPerf;probe.tasks=[];probe.supported=PerformanceObserver.supportedEntryTypes.includes('longtask');if(probe.supported){probe.observer=new PerformanceObserver(list=>{for(const task of list.getEntries())probe.tasks.push(task.duration)});probe.observer.observe({type:'longtask'})}
+  });
+  let maxVideos=0,maxCards=0,maxNodes=0,maxVideoListeners=0;const warm=[],cold=[];const started=Date.now();
   // Repeated forward/backward selections cover both eviction and reuse.
   for(let i=0;i<200;i++){
    const index=(Math.floor(i/7)%2===0?i%7+1:7-i%7-1);
@@ -559,19 +573,29 @@ test('Reel playback stress: measured preloaded frame, 200 selections, retry and 
      function tick(){
       const card=[...el.children].find(x=>x.dataset.pk===pk),v=card?.querySelector('video'),elapsed=performance.now()-start;
       if(card?.classList.contains('mp-reel-frame-ready')&&v&&v.readyState>=2&&!v.paused&&Math.abs(card.getBoundingClientRect().top-el.getBoundingClientRect().top)<5){
-       resolve({ms:elapsed,preloaded,videos:el.querySelectorAll('video').length,cards:el.querySelectorAll('.mp-reel:not(.mp-reel-end)').length});return
+       resolve({ms:elapsed,preloaded,videos:el.querySelectorAll('video').length,cards:el.querySelectorAll('.mp-reel:not(.mp-reel-end)').length,nodes:el.querySelectorAll('*').length,videoListeners:window.__mvPerf.counts.video});return
       }
       if(elapsed>8000){reject(Error('Reel selection timeout '+JSON.stringify({pk,ready:v?.readyState,paused:v?.paused,elapsed})));return}requestAnimationFrame(tick)
      }tick()
     })
    },index);
    maxVideos=Math.max(maxVideos,m.videos);maxCards=Math.max(maxCards,m.cards);(m.preloaded?warm:cold).push(m.ms);
-   expect(m.videos).toBeLessThanOrEqual(4);expect(m.cards).toBeLessThanOrEqual(7);
+   maxNodes=Math.max(maxNodes,m.nodes);maxVideoListeners=Math.max(maxVideoListeners,m.videoListeners);expect(m.videos).toBeLessThanOrEqual(4);expect(m.cards).toBeLessThanOrEqual(7);
    // Real shared read/media limits remain enabled; spread the stress workload.
    await page.waitForTimeout(400)
   }
   const percentile=(a,p)=>a.length?Math.round([...a].sort((x,y)=>x-y)[Math.ceil(a.length*p)-1]*10)/10:null;
   console.log('REEL_BENCH '+JSON.stringify({selections:200,elapsedMs:Date.now()-started,maxVideos,maxCards,preloadedSamples:warm.length,preloadedP50:percentile(warm,.5),preloadedP95:percentile(warm,.95),coldSamples:cold.length,coldP95:percentile(cold,.95),slowRequestMs:slow.ms}));
+  const taskReport=await page.evaluate(()=>{const p=window.__mvPerf;if(p.observer){for(const task of p.observer.takeRecords())p.tasks.push(task.duration);p.observer.disconnect()}return {supported:p.supported,tasks:p.tasks,routeListeners:p.counts.route}});
+  await cdp.send('HeapProfiler.collectGarbage');
+  const heapAfter=await cdp.send('Runtime.getHeapUsage'),domAfter=await cdp.send('Memory.getDOMCounters');
+  const heapGrowth=heapAfter.usedSize-heapBefore.usedSize;
+  console.log('REEL_FRONTEND_BENCH '+JSON.stringify({selections:200,heapBefore:heapBefore.usedSize,heapAfter:heapAfter.usedSize,heapGrowth,domBefore,domAfter,maxNodes,maxVideoListeners,routeListeners:taskReport.routeListeners,longTaskSupported:taskReport.supported,longTasks:taskReport.tasks.length,longTaskTotalMs:taskReport.tasks.reduce((a,b)=>a+b,0),longTaskP95Ms:percentile(taskReport.tasks,.95)}));
+  expect(taskReport.supported).toBe(true);expect(taskReport.routeListeners).toBeGreaterThanOrEqual(3);
+  expect(maxNodes,'mounted Reel subtree nodes').toBeLessThanOrEqual(1200);
+  expect(maxVideoListeners,'seven explicit pointer/context listeners per pooled video').toBeLessThanOrEqual(28);
+  expect(heapGrowth,'post-GC JS heap growth after 200 selections').toBeLessThan(16*1024*1024);
+  if(taskReport.tasks.length)expect(percentile(taskReport.tasks,.95),'long-task p95 budget on CI runner').toBeLessThan(300);
   expect(warm.length,'real preloaded selections must be observed').toBeGreaterThan(0);
   expect(percentile(warm,.95),'preloaded first-frame p95 target').toBeLessThan(200);
   // Kill only one real Reel media URL; all auth/source requests stay real.
@@ -586,7 +610,11 @@ test('Reel playback stress: measured preloaded frame, 200 selections, retry and 
   expect(await page.locator('.mp-reel-video').count()).toBeLessThanOrEqual(4);
   await page.unroute('**/api.php?**',abortMedia);routeInstalled=false;
   await page.goto('/#/home');await expect(page.locator('.mp-reel-video')).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>({...window.__mvPerf.counts}))).toEqual({route:0,video:0});
+  await cdp.send('HeapProfiler.collectGarbage');console.log('REEL_FRONTEND_EXIT '+JSON.stringify({heap:await cdp.send('Runtime.getHeapUsage'),dom:await cdp.send('Memory.getDOMCounters')}));
+  await page.evaluate(()=>window.__mvPerf.restore());
  }finally{
+  await page.evaluate(()=>{window.__mvPerf?.observer?.disconnect();window.__mvPerf?.restore()}).catch(()=>{});
   if(routeInstalled)await page.unroute('**/api.php?**').catch(()=>{});
   if(cdp){await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1}).catch(()=>{});await cdp.detach().catch(()=>{})}
   await page.goto('/#/home').catch(()=>{});networkFixture('clear-reel-stress',prefix);

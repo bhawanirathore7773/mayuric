@@ -41,6 +41,7 @@ jobs:
           node tests/client-security.js
           node tests/publish-client.js
           node tests/posts-ui.js
+          node tests/reels-asset-budget.js
           bash tests/reel-capabilities.sh
           php tests/reel-meta-unit.php
           php tools/reel-ranker-eval.php --self-test
@@ -67,8 +68,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-        with:
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Check PHP extensions
         run: |
           php -r 'foreach(["PDO","pdo_mysql","mbstring"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
