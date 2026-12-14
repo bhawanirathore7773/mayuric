@@ -1003,7 +1003,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   virtualize(current);const x=entries[current];if(changed)quality.title='Current quality: '+reelQualityLabel(x.loaded);if(d.hidden){maintainBuffers();return}if(!acquireBuffer(x))return;
   if(reelSheetBlocks(dialog,x.video)){x.cancelGesture?.();x.video.pause()}else if(!x.failedPlayback&&(changed||force||!x.loaded&&!x.pending&&x.retry.hidden)){if(changed||!x.authorized)activate(x,true);else playActive(x)}
   maintainBuffers();if(changed){clearTimeout(viewTimer);viewTimer=setTimeout(()=>{if(alive()&&!d.hidden&&entries[current]===x&&x.video&&!x.video.paused)record(x.p.pk)},1700)}
-  compact();if(current>=entries.length-3&&!done&&!loadBlocked)load()
+  compact();if(current>=entries.length-(cfg.reel_session_adapt?4:3)&&!done&&!loadBlocked){if(cfg.reel_session_adapt){flushWatch(entries[current],true);flushReelEvents()}load()}
  }
  function visibility(){if(d.hidden)pagehide();else if(!entries.length)load();sync(!d.hidden)}function scroll(){if(!slideObserver&&!frame)frame=requestAnimationFrame(()=>{frame=0;sync()})}scroller.addEventListener('scroll',scroll,{passive:true});d.addEventListener('visibilitychange',visibility);
  function unavailableLink(){if(!alive())return;loadBlocked=true;initialDone=true;state.hidden=false;state.replaceChildren(node('span','','This reel is unavailable. '),btn('Browse Reels',()=>{try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}if(routeHash!=='#/reels')location.hash='#/reels';else{reelDispose?.();reelsView(pane,stamp,cfg,true)}}));}
