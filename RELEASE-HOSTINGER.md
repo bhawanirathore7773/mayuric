@@ -272,3 +272,5 @@ Phase 5.4 verification: posts.js V143 and index.html, CSS V77 unchanged; no migr
 Phase 5.4 verification follow-up: posts.js V144 and index.html; no schema change or added dependencies. Verify new CI, edited output and real devices before deploying.
 
 Phase 5.5: posts.js V145 and index.html. No schema change or new dependency. Verify caption suggestions, tag persistence, public/private guards, cover, remix and supported post-publish collaboration workflow before deploying.
+
+Phase 5.5 lifecycle follow-up: posts.js V146 and index.html; no schema changes or deployment.
