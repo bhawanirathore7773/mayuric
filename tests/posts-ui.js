@@ -165,12 +165,13 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
 }
 
 {
- const {reelSheetOwns,reelSheetBlocks}=new Function('A',section('function reelSheetOwns(','function notifyReelSheet(')+';return {reelSheetOwns,reelSheetBlocks}')((_,m)=>m.media||[]);
+ const {reelSheetOwns,reelSheetBlocks,reelSheetResumeAllowed}=new Function('A',section('function reelSheetOwns(','function notifyReelSheet(')+';return {reelSheetOwns,reelSheetBlocks,reelSheetResumeAllowed}')((_,m)=>m.media||[]);
  const video={},other={};let current=true;const sheet={_mpReelPlayback:{video,valid:()=>current},media:[]};
  assert.equal(reelSheetBlocks(null,video),false);assert.equal(reelSheetOwns(sheet,video),true);assert.equal(reelSheetBlocks(sheet,video),false);
  assert.equal(reelSheetBlocks(sheet,other),true);assert.equal(reelSheetBlocks({},video),true);
  sheet.media=[{paused:false,ended:false}];assert.equal(reelSheetBlocks(sheet,video),true);sheet.media[0].paused=true;assert.equal(reelSheetBlocks(sheet,video),false);
  sheet._mpReelRecording={};assert.equal(reelSheetBlocks(sheet,video),true);sheet._mpReelRecording=null;current=false;assert.equal(reelSheetBlocks(sheet,video),true);
+ current=true;video.paused=true;let manual=false;const x={video,authorized:true,pausedByUser:()=>manual};assert.equal(reelSheetResumeAllowed(sheet,x,false),true);manual=true;assert.equal(reelSheetResumeAllowed(sheet,x,false),false);manual=false;assert.equal(reelSheetResumeAllowed(sheet,x,true),false);sheet._mpReelRecording={};assert.equal(reelSheetResumeAllowed(sheet,x,false),false);sheet._mpReelRecording=null;video.error={code:3};assert.equal(reelSheetResumeAllowed(sheet,x,false),false);delete video.error;x.authorized=false;assert.equal(reelSheetResumeAllowed(sheet,x,false),false);
  console.log('PASS Reel-owned sheet policy, different video, voice playback, microphone and expired account/route')
 }
 
