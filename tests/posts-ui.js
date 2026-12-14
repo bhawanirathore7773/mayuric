@@ -415,3 +415,9 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const clips=Array.from({length:5},()=>({start:0,end:2,speed:1}));assert(!reelEditSplit(clips,0,1));assert.equal(clips.length,5);
  console.log('PASS Phase 5.8 edit slider boundaries, overlay bounds and five-clip limit');
 }
+
+
+const csvCell=new Function(section('function reelCsvCell(','function reelInsights(')+';return reelCsvCell')();
+for(const value of ['=1+1','+SUM(A1)','-1+2','@SUM(A1)','  =1','\t@A1','\r=1'])assert.equal(csvCell(value),'"\''+value+'"');
+assert.equal(csvCell('a,"b"'),'"a,""b"""');assert.equal(csvCell(20),'"20"');
+console.log('PASS CSV formula prefixes and quoted field escaping');
