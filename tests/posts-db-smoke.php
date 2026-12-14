@@ -783,6 +783,14 @@ $save=['pk'=>$tabKeys[971],'on'=>true];action(970,'p_save',$save);action(970,'p_
 action(970,'p_hide',['pk'=>$tabKeys[971],'reel_feedback'=>'not_interested']);
 $eventCounts=array_column(q('SELECT event_type,COUNT(*) n FROM mv_post_reel_events WHERE user_id=970 GROUP BY event_type')->fetchAll(),'n','event_type');
 foreach(['impression','like','unlike','share','comment','save','not_interested'] as $type)check((int)($eventCounts[$type]??0)===1,'Committed Reel event once: '.$type);
+// Public Reel story and share operations use distinct idempotency keys and exact session attribution.
+$storyKey=bin2hex(random_bytes(16));$storySession=bin2hex(random_bytes(16));$storyBody=['pk'=>$tabKeys[972],'client_key'=>$storyKey,'reel'=>true,'reel_session'=>$storySession];
+action(970,'p_story',$storyBody);action(970,'p_story',$storyBody);
+check((int)q('SELECT COUNT(*) FROM stories WHERE user_id=? AND text=?',[970,'[[reel:'.$tabKeys[972].']]'])->fetchColumn()===1,'Reel story retry does not duplicate');
+$storyPost=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[972]])->fetchColumn();
+check((int)q("SELECT COUNT(*) FROM mv_post_reel_events WHERE user_id=? AND post_id=? AND session_key=? AND event_type='share'",[970,$storyPost,$storySession])->fetchColumn()===1,'Reel story share attributed once');
+$invalidStory=$storyBody;$invalidStory['client_key']=bin2hex(random_bytes(16));$invalidStory['pk']=$tabKeys[974];action(970,'p_story',$invalidStory,[],404);
+q('DELETE FROM stories WHERE user_id=? AND text=?',[970,'[[reel:'.$tabKeys[972].']]']);
 $soundBatch=$batch;$soundBatch['rows']=[];
 foreach(['mute','unmute','audio_open'] as $type)$soundBatch['rows'][]=['key'=>bin2hex(random_bytes(16)),'session'=>str_repeat('b',32),'pk'=>$tabKeys[972],'type'=>$type];
 check(action(970,'p_reel_events',$soundBatch)['accepted']===3,'Sound and audio observations accepted through bounded queue');

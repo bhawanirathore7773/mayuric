@@ -230,3 +230,5 @@ Phase 3.11 pass 3: upload inventory includes api.php if eventually approved; JS 
 Phase 4.1: JS 124 and CSS 69 cache bumps, matching posts.php payload. No migration. Run full CI before upload; Phase 3 final release blockers remain open. No deployment.
 
 Phase 4.2: matching posts.js V125, posts.css V70 and index.html cache refs; no migration or production deployment. Validate comments playback, keyboard and reading position on real iOS/Android before release.
+
+Phase 4.3: JS 126 and matching index.html, posts.php. No schema migration. Verify private/public Reel share/story transitions, chat and real-device native sharing before upload. No deployment.
