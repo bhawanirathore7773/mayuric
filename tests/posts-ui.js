@@ -199,3 +199,17 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  assert.equal(slot(scroller,entries,null),1);assert.equal(slot(scroller,entries,card(40)),3);
  console.log('PASS nearest Reel slide uses actual viewport geometry, including end slide')
 }
+
+(async()=>{
+ const {createReelWatchQueue}=new Function(section('function reelWatchRetryDelay(','let reelWatchChannel=')+';return {createReelWatchQueue}')();
+ let clock=6000000,writes=0,calls=0;
+ const queue=createReelWatchQueue({now:()=>clock,persist:()=>writes++,send:async()=>{if(++calls===1)throw Object.assign(Error('rate'),{status:429,retryAfter:'5'});return {ok:1}}});
+ await queue.flush();assert.equal(writes,0);assert.equal(calls,0);
+ assert(queue.enqueue('p_reel_watch',{session:'d'.repeat(32),generation:1,seq:1,watch_ms:250}));
+ await queue.flush();const saved=writes;
+ for(let i=0;i<4;i++){clock+=1000;await queue.flush()}
+ assert.equal(calls,1);assert.equal(writes,saved);assert.equal(queue.size(),1);
+ clock+=1000;await queue.flush();assert.equal(calls,2);assert.equal(queue.size(),0);
+ const drained=writes;await queue.flush();assert.equal(writes,drained);
+ console.log('PASS prompt Reel watch retry polling respects Retry-After without idle storage writes')
+})().catch(e=>{console.error(e);process.exitCode=1});
