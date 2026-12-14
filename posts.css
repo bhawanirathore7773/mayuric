@@ -330,3 +330,5 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Phase 7.1: dedicated public Reel profile grid, independent of the Posts grid. */
 .mp-profile .mp-tile.mp-profile-reel-tile{aspect-ratio:9/16;position:relative}.mp-profile-reel-views{position:absolute;bottom:0;left:0;right:0;padding:8px 5px;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.8));font-size:12px;font-weight:600;text-align:left;pointer-events:none}.mp-profile-reel-tile .mp-mark{z-index:1}
+
+.mp-search-tabs{flex-wrap:wrap}.mp-search-result-list{display:grid;gap:8px;margin:8px 0}.mp-search-result-list>a{text-align:left;overflow-wrap:anywhere}.mp-search-grid .mp-profile-reel-tile,.mp-page .mp-profile-reel-tile{aspect-ratio:9/16}

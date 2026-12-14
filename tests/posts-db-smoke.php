@@ -734,6 +734,15 @@ foreach([971,972,973,974,975] as $author){
  q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,?,?,?)',[$pk,$author,bin2hex(random_bytes(16)),'Reel tab fixture',$now+$author-970,$now+$author-970]);
  $id=$db->lastInsertId();$file=str_repeat('d',32).'.mp4';q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,320,480,?)',[$id,$file,$file,$file,'fixture']);
 }
+$searchIds=[];foreach([972,974] as $author){$pid=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[$author]])->fetchColumn();$searchIds[]=$pid;q("INSERT INTO mv_post_tags(post_id,tag) VALUES(?,'reelsearchfixture')",[$pid]);}
+$results=action(970,'p_reel_search',null,['mode'=>'tag','q'=>'reelsearchfixture']);check(array_column($results['items'],'pk')===[$tabKeys[972]],'Hashtag Reel search excludes private author');
+$results=action(970,'p_reel_search',null,['mode'=>'reels','q'=>'Reel tab fixture']);check(in_array($tabKeys[972],array_column($results['items'],'pk'),true)&&!in_array($tabKeys[974],array_column($results['items'],'pk'),true),'Reel search public only');
+$results=action(970,'p_reel_search',null,['mode'=>'audio','q'=>'tabfollow']);check(in_array('original:'.$tabKeys[972],array_column($results['items'],'id'),true),'Original audio search by creator');
+check(!action(970,'p_reel_search',null,['mode'=>'audio','q'=>'tabprivate'])['items'],'Private audio search excluded');
+check(!action(970,'p_reel_search',null,['mode'=>'accounts','q'=>'%_'])['items'],'Account wildcard treated literally');
+check(in_array('reelsearchfixture',array_column(action(970,'p_reel_search',null,['mode'=>'hashtags','q'=>'reelsearch'])['items'],'tag'),true),'Hashtag prefix search');
+q('INSERT INTO blocks VALUES(972,970)');check(!action(970,'p_reel_search',null,['mode'=>'tag','q'=>'reelsearchfixture'])['items'],'Search block revalidated');q('DELETE FROM blocks WHERE blocker=972 AND blocked=970');
+q("DELETE FROM mv_post_tags WHERE tag='reelsearchfixture'");
 $profileReels=action(970,'p_user',null,['u'=>'tabfollow','kind'=>'reels']);check(array_column($profileReels['items'],'pk')===[$tabKeys[972]],'Profile public Reel grid');check(isset($profileReels['items'][0]['reel_view_count']),'Public Reel grid view count');
 check(!action(970,'p_user',null,['u'=>'tabprivate','kind'=>'reels'])['items'],'Private account Reel grid empty even for follower');
 $creatorPage=action(970,'p_reel_profile',null,['pk'=>$tabKeys[972]]);check(!$creatorPage['items']&&$creatorPage['creator']==='tabfollow','Creator continuation does not mix authors');

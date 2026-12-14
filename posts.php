@@ -1696,9 +1696,51 @@ function p_search_term($raw){
  $term=trim(preg_replace('/[\p{Z}\s]+/u',' ',$raw)??'');if(mb_strlen($term)>80)err('Search up to 80 characters');return $term;
 }
 function p_discovery_public_where($uid){return p_vis($uid).' AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND a.act=1'.p_feed_exclusions('p_explore',$uid);}
-function p_search_trending($uid){
+function p_search_prefix($term){return str_replace(['!','%','_'],['!!','!%','!_'],$term).'%';}
+function p_reel_search($uid){
+ if(!p_reels_enabled())err('Reels unavailable',503);rl('reelsearch:'.$uid,60,60);
+ $term=p_search_term($_GET['q']??'');$mode=$_GET['mode']??'';$cursor=$_GET['cursor']??'';
+ if(!is_string($cursor)||strlen($cursor)>260||!in_array($mode,['reels','tag','hashtags','audio','accounts'],true))err('Invalid search');
+ $where=p_discovery_public_where($uid).p_reel_filter();$args=[];$items=[];$next=null;
+ if($mode==='reels'||$mode==='tag'){
+  if($mode==='tag'){$tag=mb_strtolower(ltrim($term,'#'));if(!preg_match('/^[\p{L}\p{M}\p{N}_]{1,60}$/uD',$tag))err('Invalid hashtag');$where.=' AND EXISTS(SELECT 1 FROM mv_post_tags h WHERE h.post_id=p.id AND h.tag=?)';$args[]=$tag;}
+  else{if(mb_strlen($term)<2)out(['items'=>[],'cursor'=>null,'now'=>time()]);$where.=' AND p.publish_at>=UNIX_TIMESTAMP()-2592000 AND (LOCATE(?,p.caption)>0 OR EXISTS(SELECT 1 FROM mv_post_tags h WHERE h.post_id=p.id AND h.tag=?))';$args[]=$term;$args[]=mb_strtolower(ltrim($term,'#'));}
+  if($cursor!==''&&!preg_match('/^[0-9]{1,10}:[A-Za-z0-9]{11}$/D',$cursor))err('Invalid search cursor');[$at,$id]=p_cursor($cursor);
+  $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND (p.publish_at<? OR (p.publish_at=? AND p.id<?)) ORDER BY p.publish_at DESC,p.id DESC LIMIT 13',array_merge($args,[$at,$at,$id]))->fetchAll();
+  $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);out(['items'=>p_profile_reel_cards($rows,$uid),'cursor'=>$more?$last['publish_at'].':'.$last['pk']:null,'now'=>time()]);
+ }
+ if($mode==='hashtags'){
+  $tag=mb_strtolower(ltrim($term,'#'));if($tag!==''&&!preg_match('/^[\p{L}\p{M}\p{N}_]{1,60}$/uD',$tag))out(['items'=>[],'cursor'=>null]);
+  if($cursor!==''&&!preg_match('/^[\p{L}\p{M}\p{N}_]{1,60}$/uD',$cursor))err('Invalid search cursor');
+  $rows=q("SELECT DISTINCT h.tag FROM mv_post_tags h JOIN mv_posts p ON p.id=h.post_id JOIN users a ON a.id=p.user_id WHERE h.tag LIKE ? ESCAPE '!' AND h.tag>? AND ".$where.' ORDER BY h.tag LIMIT 13',[p_search_prefix($tag),$cursor])->fetchAll();
+  $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);out(['items'=>$rows,'cursor'=>$more?$last['tag']:null]);
+ }
+ if($mode==='accounts'){
+  if($term==='')out(['items'=>[],'cursor'=>null]);if($cursor!==''&&!preg_match('/^[A-Za-z0-9_]{1,20}$/D',$cursor))err('Invalid search cursor');
+  $u=(int)$uid;$like='%'.p_search_prefix($term);
+  $rows=q("SELECT a.username,a.name,a.priv FROM users a WHERE a.act=1 AND a.id<>$u AND a.username>? AND (a.username LIKE ? ESCAPE '!' OR a.name LIKE ? ESCAPE '!') AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=a.id) OR (b.blocked=$u AND b.blocker=a.id)) ORDER BY a.username LIMIT 13",[$cursor,$like,$like])->fetchAll();
+  $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);out(['items'=>$rows,'cursor'=>$more?$last['username']:null]);
+ }
+ // Catalogue is bounded to 500 approved tracks. Original sources are paged
+ // separately in descending publish order and never expose storage paths.
+ if($cursor===''||preg_match('/^c:[0-9]{1,3}$/D',$cursor)){
+  $offset=$cursor===''?0:(int)substr($cursor,2);if($offset>500)err('Invalid search cursor');
+  $tracks=array_values(array_filter(p_music_library(),fn($v)=>$term===''||mb_stripos($v['title'],$term,0,'UTF-8')!==false||mb_stripos($v['artist'],$term,0,'UTF-8')!==false));
+  usort($tracks,fn($a,$b)=>strcmp($a['id'],$b['id']));
+  foreach(array_slice($tracks,$offset,12) as $v)$items[]=['id'=>'catalogue:'.$v['id'],'title'=>$v['title'],'creator'=>$v['artist'],'kind'=>'catalogue'];
+  if(count($items)===12)out(['items'=>$items,'cursor'=>$offset+12<count($tracks)?'c:'.($offset+12):'o:']);
+  $cursor='o:';
+ }
+ if(!preg_match('/^o:(?:[0-9]{1,10}:[A-Za-z0-9]{11})?$/D',$cursor))err('Invalid search cursor');[$at,$id]=p_cursor(substr($cursor,2));$limit=13-count($items);
+ $where.=' AND p.publish_at>=UNIX_TIMESTAMP()-2592000 AND NOT EXISTS(SELECT 1 FROM mv_post_music mu WHERE mu.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_audio_uses x WHERE x.post_id=p.id)';
+ if($term!==''){$where.=" AND (LOCATE(?,CONCAT('Original audio - @',a.username))>0 OR LOCATE(?,a.name)>0)";$args=[$term,$term];}
+ $rows=q('SELECT p.pk,p.publish_at,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND (p.publish_at<? OR (p.publish_at=? AND p.id<?)) ORDER BY p.publish_at DESC,p.id DESC LIMIT '.$limit,array_merge($args,[$at,$at,$id]))->fetchAll();
+ $more=count($rows)===$limit;if($more)array_pop($rows);$last=end($rows);foreach($rows as $v)$items[]=['id'=>'original:'.$v['pk'],'title'=>'Original audio - @'.$v['username'],'creator'=>$v['username'],'kind'=>'original'];
+ out(['items'=>$items,'cursor'=>$more?'o:'.$last['publish_at'].':'.$last['pk']:null]);
+}
+function p_search_trending($uid,$reels=false){
  // Bounded sample, not an all-time global ranking. Aggregate only authorized rows.
- $where=p_discovery_public_where($uid);
+ $where=p_discovery_public_where($uid).($reels?p_reel_filter():'');
  return q('SELECT h.tag,COUNT(*) posts FROM (SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND p.publish_at>UNIX_TIMESTAMP()-604800 ORDER BY p.publish_at DESC,p.id DESC LIMIT 500) recent JOIN mv_post_tags h ON h.post_id=recent.id GROUP BY h.tag ORDER BY posts DESC,h.tag ASC LIMIT 12')->fetchAll();
 }
 function p_feed_page($a,$uid) {
@@ -2098,7 +2140,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_reel_profile','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary','p_reel_algorithm','p_reel_why','p_audio_get','p_audio_saved','p_audio_source','p_audio_catalogue'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_reel_profile','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_reel_search','p_creator_summary','p_reel_algorithm','p_reel_why','p_audio_get','p_audio_saved','p_audio_source','p_audio_catalogue'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -2175,7 +2217,8 @@ function posts_action($a,$in,$post) {
    if($a==='p_col_create'){$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');$old=q('SELECT ck,name FROM mv_post_collections WHERE user_id=? AND name=?',[$uid,$name])->fetch();if($old){$db->commit();out($old);}if((int)q('SELECT COUNT(*) FROM mv_post_collections WHERE user_id=?',[$uid])->fetchColumn()>=100)err('Collection limit reached',409);$ck=p_pk();q('INSERT INTO mv_post_collections(ck,user_id,name,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$ck,$uid,$name]);$db->commit();out(['ck'=>$ck,'name'=>$name]);}
    $c=p_collection($in['collection']??'',$uid);if($a==='p_col_del')q('DELETE FROM mv_post_collections WHERE id=? AND user_id=?',[$c['id'],$uid]);else{$name=p_text($in['name']??'',60);if($name==='')err('Enter a collection name');if(q('SELECT 1 FROM mv_post_collections WHERE user_id=? AND name=? AND id<>?',[$uid,$name,$c['id']])->fetchColumn())err('That collection already exists',409);q('UPDATE mv_post_collections SET name=? WHERE id=? AND user_id=?',[$name,$c['id'],$uid]);}$db->commit();out(['ok'=>1]);
  }
- if($a==='p_search_trending'){rl('searchtrend:'.$uid,12,60);out(['items'=>p_search_trending($uid)]);}
+ if($a==='p_reel_search')p_reel_search($uid);
+ if($a==='p_search_trending'){rl('searchtrend:'.$uid,12,60);out(['items'=>p_search_trending($uid,p_reels_enabled()&&($_GET['kind']??'')==='reels')]);}
  if($a==='p_search_posts')rl('searchposts:'.$uid,30,60);
  if(in_array($a,['p_feed','p_feed_new','p_user','p_saved','p_manage','p_explore','p_tag','p_close_feed','p_tagged','p_search_posts'],true))p_feed($a,$uid);
  if($a==='p_profile_count'){$name=p_text($_GET['u']??'',20);$u=(int)$uid;rl('postprofilecount:'.$uid,60,60);$count=q('SELECT COUNT(*) FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' AND '.p_profile_gate($u).' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))',[$name,$name,$name])->fetchColumn();out(['count'=>(int)$count]);}
