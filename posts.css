@@ -310,3 +310,5 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Phase 4.2: Reel-only comment height; ordinary post sheets retain their sizing. */
 .mp-comment-sheet.mp-reel-comments[open]{height:min(calc(var(--mp-sheet-vh,100dvh)*.65),740px);max-height:var(--mp-sheet-vh,100dvh);top:calc(var(--mp-sheet-top,0px) + var(--mp-sheet-vh,100dvh) - min(calc(var(--mp-sheet-vh,100dvh)*.65),740px))}.mp-comment-sheet.mp-reel-comments.mp-sheet-short[open]{height:var(--mp-sheet-vh,100dvh);top:var(--mp-sheet-top,0px);max-height:var(--mp-sheet-vh,100dvh)}.mp-reel-comments .mp-comment-quick{justify-content:space-between;overflow-x:auto;scrollbar-width:none}.mp-reel-comments .mp-comment-quick .mp-btn{min-width:44px;min-height:44px;padding:4px 6px}.mp-reel-comments>.mp-comments{overflow-anchor:none}.mp-reel-comments .mp-comment-composer{max-height:50%}
+
+.mp-reel-remix{min-height:44px;padding:4px 12px;border:1px solid #ffffffb0;border-radius:9px;color:#fff;background:#0005;font-size:13px;font-weight:650;cursor:pointer}.mp-reel-remix[hidden]{display:none}.mp-reel-remix:disabled{opacity:.6}.mp-remix-source a[hidden],.mp-remix-source button[hidden]{display:none}

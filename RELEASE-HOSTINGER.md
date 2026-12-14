@@ -234,3 +234,5 @@ Phase 4.2: matching posts.js V125, posts.css V70 and index.html cache refs; no m
 Phase 4.3: JS 126 and matching index.html, posts.php. No schema migration. Verify private/public Reel share/story transitions, chat and real-device native sharing before upload. No deployment.
 
 Phase 4.4: JS 127 and matching index.html only runtime changes; schema and CSS unchanged. Validate save long-press and offline replay on devices; outstanding WebKit clock failure blocks release. No deployment.
+
+Phase 4.5: posts.js V128, posts.css V71 and matching index.html. No migration. Verify creator permission changes, draft reference and device navigation; outstanding WebKit playback release blocker. No deployment.

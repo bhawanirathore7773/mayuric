@@ -401,6 +401,20 @@ test('enabled Reels uses public single video, private gate and playback controls
 });
 
 
+test('Reel Remix button attaches authorized source and hides after revocation',async({page,browser})=>{
+ const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');const fixture=mode=>execFileSync('php',[path.join(__dirname,'fixture.php'),mode]);const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-remix-'));let owner;
+ try{fixture('reels-enable');await uiLogin(page);const ctx=page.context();owner=await account(browser,'e2e_follower');const filename=path.join(tmp,'fixture.mp4');execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=s=320x480:r=24:d=2','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',filename]);const poster=await png(page);
+ const upload=async context=>(await (await req(context,'p_up',{multipart:{media:{name:'fixture.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(filename)},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json()).token;
+ const original=await (await req(owner,'p_create',{data:post('Remix permission fixture',{allow_remix:true,media:[{token:await upload(owner),alt:'Source'}]})})).json();
+ await page.reload();await page.goto('/#/reels/'+original.pk);const card=page.locator('.mp-reel[data-pk="'+original.pk+'"]'),remix=card.getByRole('button',{name:'Remix',exact:true});await expect(remix).toBeVisible();await remix.click();
+ const composer=page.locator('.mp-composer-dialog');await expect(composer).toBeVisible();await expect(composer.getByText('Original Reel attached',{exact:true})).toBeVisible();await expect(composer.getByRole('link',{name:/Original Reel by @/})).toHaveAttribute('href','#/reels/'+original.pk);
+ await req(owner,'p_edit',{data:{pk:original.pk,allow_remix:false}});await composer.getByRole('button',{name:'Remove original link',exact:true}).click();await expect(composer.locator('.mp-remix-source')).toHaveCount(0);await composer.getByRole('button',{name:'Close New post',exact:true}).click();await expect(composer).toHaveCount(0);
+ await page.reload();await page.goto('/#/reels/'+original.pk);await expect(card).toBeVisible();await expect(remix).toHaveCount(0);
+ const token=await upload(ctx);await req(ctx,'p_create',{data:post('Denied response',{remix_source:original.pk,media:[{token,alt:'Reply'}]}),status:404});
+ await req(owner,'p_edit',{data:{pk:original.pk,allow_remix:true}});await page.reload();await page.goto('/#/reels/'+original.pk);await expect(remix).toBeVisible();await req(owner,'p_edit',{data:{pk:original.pk,allow_remix:false}});await remix.click();await expect(remix).toHaveCount(0);await expect(composer).toHaveCount(0);
+ }finally{fixture('reels-disable');if(owner)await owner.close();fs.rmSync(tmp,{recursive:true,force:true})}
+});
+
 test('Reel playback stress: measured preloaded frame, 200 selections, retry and skip',async({page,browser},testInfo)=>{
  test.skip(testInfo.project.name!=='chromium','Long media benchmark runs on desktop Chromium');test.setTimeout(300000);
  const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');
