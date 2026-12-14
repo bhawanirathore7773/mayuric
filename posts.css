@@ -294,3 +294,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 .mp-reel-first-frame img[hidden]{display:none!important}
 .mp-reel.mp-reel-frame-ready .mp-reel-first-frame{opacity:0}
 @media(prefers-reduced-motion:reduce){.mp-reel-first-frame{transition:none}}
+/* Lightweight off-window snap anchors; rich cards mounted seven at a time. */
+.mp-reel-placeholder{position:relative;height:100%;min-height:100%;scroll-snap-align:start;scroll-snap-stop:always;background:#17191d;overflow:hidden;pointer-events:none}
+.mp-reel-scroll{overflow-anchor:none}

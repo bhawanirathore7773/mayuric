@@ -275,6 +275,17 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  console.log('PASS four reusable Reel videos across 200 selections, unique ownership and eviction')
 }
 {
+ const {reelVirtualWindow,reelObservedSlot,reelFailureDecision,reelProgressPaintDue}=new Function(section('function reelVirtualWindow(','function reelVisibleSlot(')+';return {reelVirtualWindow,reelObservedSlot,reelFailureDecision,reelProgressPaintDue}')();
+ for(let i=0;i<200;i++){const [a,b]=reelVirtualWindow(200,i);assert.equal(b-a,7);assert.equal(a<=i&&i<b,true)}
+ assert.equal(reelVirtualWindow(3,2).join(','),'0,3');assert.equal(reelVirtualWindow(200,199).join(','),'193,200');
+ const records=[{target:1,isIntersecting:true,intersectionRatio:.59},{target:2,isIntersecting:true,intersectionRatio:.8},{target:3,isIntersecting:true,intersectionRatio:.6}];
+ assert.equal(reelObservedSlot(records,x=>x),2);assert.equal(reelObservedSlot([records[0]],x=>x),null);
+ const state={active:true,hidden:false,blocked:false,manual:false,attempts:0,hasNext:true,consecutive:0};
+ assert.equal(reelFailureDecision(state),'retry');assert.equal(reelFailureDecision({...state,attempts:1}),'skip');assert.equal(reelFailureDecision({...state,attempts:1,consecutive:3}),'stop');assert.equal(reelFailureDecision({...state,attempts:1,hasNext:false}),'stop');assert.equal(reelFailureDecision({...state,manual:true}),'defer');assert.equal(reelFailureDecision({...state,hidden:true}),'defer');
+ assert.equal(reelProgressPaintDue(1000,1100),false);assert.equal(reelProgressPaintDue(1000,1200),true);assert.equal(reelProgressPaintDue(1000,1100,true),true);
+ console.log('PASS seven-card window over 200 selections, observer threshold, bounded recovery and throttled progress')
+}
+{
  const slot=new Function(section('function reelVisibleSlot(','function reelsView(')+';return reelVisibleSlot')();
  const scroller={getBoundingClientRect:()=>({top:40})},card=top=>({getBoundingClientRect:()=>({top})});
  const entries=[{cardEl:card(-400)},{cardEl:card(37)},{cardEl:card(480)}];
