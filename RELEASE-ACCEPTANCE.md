@@ -570,3 +570,5 @@ Phase 5.3 CI 49254361804: checks, static, Firefox, Chromium and Android Chromium
 
 ## Phase 5.4 — local editing increment (CI pending)
 Browser-only split, speed .5–2x (audio pitch changes), ten presets/intensity and colour sliders, timed text/caption/sticker layers (max eight), shared canvas export/preview, and cover time used for exported poster. Existing trim/delete/reorder and original/background audio retained. Tier B rejects local-only draft effects rather than dropping them. Remaining: thumbnail strip, microphone voice-over, rights-cleared catalogue integration (Phase 6), physical device performance and full browser acceptance. JS V141 CSS V76. No deployment.
+
+Phase 5.4 follow-up: bounded four-frame thumbnail strip per clip, cancellable local microphone voice-over with independent gain, audio mixing and account-scoped draft persistence. No rights catalogue until Phase 6. Voice-over records from timeline start; physical-device permissions, preview performance, and end-to-end export verification remain pending. JS V142 CSS V77. No deployment.
