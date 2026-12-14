@@ -427,7 +427,7 @@ function createReelWatchQueue({send,now=Date.now,online=()=>true,same=()=>true,p
  const pending=new Map();let running=false,blockedUntil=0,disposed=false;
  const eventKey=e=>e.action+':'+e.body.session;
  function validEvent(e){
-  const b=e?.body;return !!b&&/^[a-f0-9]{32}$/.test(b.session)&&Number.isInteger(b.generation)&&b.generation>=0&&b.generation<=4294967295&&Number.isFinite(e.created)&&e.created<=now()+1000&&e.created>now()-1800000&&
+  const b=e?.body;return !!b&&typeof b.session==='string'&&/^[a-f0-9]{32}$/.test(b.session)&&Number.isInteger(b.generation)&&b.generation>=0&&b.generation<=4294967295&&Number.isFinite(e.created)&&e.created<=now()+1000&&e.created>now()-1800000&&
    (e.action==='p_reel_watch_start'&&typeof b.pk==='string'&&/^[A-Za-z0-9]{11}$/.test(b.pk)||e.action==='p_reel_watch'&&Number.isInteger(b.seq)&&b.seq>=1&&b.seq<=1000&&Number.isInteger(b.watch_ms)&&b.watch_ms>=0&&b.watch_ms<=600000);
  }
  for(const e of (Array.isArray(initial)?initial:[]).slice(0,256)){if(!validEvent(e))continue;pending.set(eventKey(e),{action:e.action,body:{...e.body},created:e.created,attempt:Math.max(0,Math.min(30,Number(e.attempt)||0)),retryAt:Math.min(now()+1800000,Math.max(0,Number(e.retryAt)||0))})}
@@ -494,9 +494,6 @@ function reelWatchChannelFor(account,generation){
  reelWatchChannel={account,generation,storage,queue,timer:setInterval(()=>{if(!same()){stopReelWatchChannel();return}queue.flush()},10000)};
  return queue;
 }
-window.addEventListener('online',()=>reelWatchChannel?.queue.flush());
-window.addEventListener('pagehide',()=>reelWatchChannel?.queue.flush());
-d.addEventListener('visibilitychange',()=>reelWatchChannel?.queue.flush());
 
 function reelsView(pane,stamp,cfg){
  d.body.dataset.postRoute='reels';const root=node('section','mp-reels'),header=node('header','mp-reels-head'),title=node('h2','','Reels'),reload=btn('↻',()=>{reelDispose?.();reelsView(pane,stamp,cfg)},'mp-icon');reload.setAttribute('aria-label','Refresh reels');const reset=btn('⋯',resetRecommendations,'mp-icon');reset.setAttribute('aria-label','Reels recommendation settings');const actions=node('div','mp-actions'),quality=btn('Auto',qualityMenu,'mp-reel-quality');quality.setAttribute('aria-label','Reel video quality');actions.append(quality,reset,reload);header.append(title,actions);const scroller=node('div','mp-reel-scroll'),state=node('p','mp-reel-state','Loading reels…');state.setAttribute('role','status');root.append(header,scroller,state);pane.replaceChildren(root);if(!cfg?.reels){state.textContent='Reels are not enabled yet';return}
@@ -603,6 +600,9 @@ function reelsView(pane,stamp,cfg){
  }load()
 }
 // REELS END: viewer, watch signals and insights
+window.addEventListener('online',()=>reelWatchChannel?.queue.flush());
+window.addEventListener('pagehide',()=>reelWatchChannel?.queue.flush());
+d.addEventListener('visibilitychange',()=>reelWatchChannel?.queue.flush());
 function createMenu(){
  if(!me||!cfg?.enabled||Q('#scomp')||(location.hash||'#/home')!=='#/home')return;
  sheet('Create',m=>{
