@@ -53,7 +53,7 @@ if(($argv[1]??'')==='reel-widen-watch'){
 if(($argv[1]??'')==='reel-cache-mode'){
  $mode=$argv[2]??'';if(!in_array($mode,['enabled','zero','disabled'],true))throw new RuntimeException('Invalid Reel cache fixture mode');
  $s=$db->prepare("INSERT INTO settings(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)");
- $s->execute(['mv_reel_media_cache_enabled',$mode==='disabled'?'0':'1']);$s->execute(['mv_reel_media_cache_seconds',$mode==='zero'?'0':'120']);exit;
+ $s->execute(['mv_reel_cache_on',$mode==='disabled'?'0':'1']);$s->execute(['mv_reel_cache_ttl',$mode==='zero'?'0':'120']);exit;
 }
 if(in_array($argv[1]??'',['reel-meta-enable','reel-meta-disable'],true)){
  $s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_reel_meta_enabled',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$argv[1]==='reel-meta-enable'?'1':'0']);exit;
@@ -77,6 +77,25 @@ if(in_array($argv[1]??'',['enable','disable'],true)){
  $stmt=$db->prepare("UPDATE settings SET v=? WHERE k='mv_posts_enabled'");$stmt->execute([$value]);
  if($stmt->rowCount()!==1)throw new RuntimeException('Expected feature flag transition');
  exit;
+}
+if(in_array($argv[1]??'',['seed-reel-stress','clear-reel-stress'],true)){
+ $prefix=$argv[2]??'';if(!preg_match('/^[a-f0-9]{6}$/D',$prefix))throw new RuntimeException('Invalid Reel stress prefix');
+ $owner=$db->query("SELECT id FROM users WHERE username='e2e_follower'")->fetchColumn();if(!$owner)throw new RuntimeException('Missing fixture owner');
+ if($argv[1]==='clear-reel-stress'){$s=$db->prepare("DELETE FROM mv_posts WHERE user_id=? AND pk LIKE ? AND caption LIKE 'Reel stress fixture %'");$s->execute([$owner,'R'.$prefix.'%']);exit;}
+ $pk=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new RuntimeException('Invalid fixture source');
+ $s=$db->prepare("SELECT m.file,m.thumb,m.fullfile,m.w,m.h FROM mv_posts p JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND p.user_id=? AND p.caption='Reel stress source' AND p.audience=0 AND m.kind=1");
+ $s->execute([$pk,$owner]);$media=$s->fetch(PDO::FETCH_ASSOC);if(!$media)throw new RuntimeException('Missing stress source');
+ $db->beginTransaction();
+ try{
+  $post=$db->prepare('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,?,?,?)');
+  $copy=$db->prepare('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,?,?,?)');
+  for($i=0;$i<24;$i++){
+   $id='R'.$prefix.sprintf('%04d',$i);$now=time()-1;
+   $post->execute([$id,$owner,bin2hex(random_bytes(16)),'Reel stress fixture '.$prefix.' '.$i,$now,$now]);
+   $copy->execute([$db->lastInsertId(),$media['file'],$media['thumb'],$media['fullfile'],$media['w'],$media['h'],'Reel stress fixture']);
+  }
+  $db->commit();
+ }catch(Throwable $e){$db->rollBack();throw $e;}exit;
 }
 if(in_array($argv[1]??'',['seed-scroll','clear-scroll'],true)){
  $prefix=$argv[2]??'';if(!preg_match('/^[a-f0-9]{6}$/D',$prefix))throw new RuntimeException('Invalid scrolling fixture prefix');

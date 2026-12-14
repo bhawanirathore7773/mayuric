@@ -583,7 +583,7 @@ function p_reel_meta_read($file){
 }
 // Shared-host faststart: bounded, conservative ISO BMFF subset. Unknown
 // top-level layouts and offset-bearing extensions are left untouched.
-function p_reel_faststart_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_faststart_enabled'")->fetchColumn()==='1';}
+function p_reel_faststart_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_faststart'")->fetchColumn()==='1';}
 function p_faststart_boxes($read,$start,$end,&$budget,$deadline){
  $boxes=[];
  for($at=$start;$at<$end;){
@@ -1265,8 +1265,8 @@ function p_media($uid) {
     // cache validators, including 304 and conditional ranges.
     $ttl=0;$etag=null;
     if($reel&&$v==='feed'&&(int)$m['kind']===1&&pathinfo($name,PATHINFO_EXTENSION)==='mp4'){
-      $settings=q("SELECT k,v FROM settings WHERE k IN ('mv_reel_media_cache_enabled','mv_reel_media_cache_seconds')")->fetchAll(PDO::FETCH_KEY_PAIR);
-      $ttl=p_reel_cache_ttl($settings['mv_reel_media_cache_enabled']??null,$settings['mv_reel_media_cache_seconds']??null);
+      $settings=q("SELECT k,v FROM settings WHERE k IN ('mv_reel_cache_on','mv_reel_cache_ttl')")->fetchAll(PDO::FETCH_KEY_PAIR);
+      $ttl=p_reel_cache_ttl($settings['mv_reel_cache_on']??null,$settings['mv_reel_cache_ttl']??null);
       if($ttl>0)$etag=p_reel_cache_etag($f,$len,$uid,$pk,$quality);
       if($etag===null)$ttl=0;
     }

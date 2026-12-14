@@ -878,7 +878,8 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function recoverPlayback(){
   const x=entries[current];if(!x||!alive())return;
   const v=x.video,now=performance.now();
-  const blocked=d.hidden||!!dialog||x.pausedByUser()||x.pending||!!x.seekIntent;
+  const ownedSheet=!!dialog&&reelSheetOwns(dialog,v)&&!reelSheetBlocks(dialog,v);
+  const blocked=d.hidden||!!dialog&&!ownedSheet||x.pausedByUser()||x.pending||!!x.seekIntent;
   if(blocked){x.failureSince=null;x.failurePosition=null;return}
   if(v&&x.authorized&&v.hasAttribute('src')){
    const position=v.currentTime;
@@ -889,7 +890,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   }
   if(!x.failurePending)return;
   const hasNext=current+1<entries.length;
-  const action=reelFailureDecision({active:true,hidden:d.hidden,blocked:!!dialog,manual:x.pausedByUser(),attempts:x.recoveryAttempts||0,hasNext,consecutive:consecutiveFailures});
+  const action=reelFailureDecision({active:true,hidden:d.hidden,blocked:!!dialog&&(!ownedSheet||(x.recoveryAttempts||0)>=1),manual:x.pausedByUser(),attempts:x.recoveryAttempts||0,hasNext,consecutive:consecutiveFailures});
   if(action==='defer')return;
   if(action==='retry'){
    x.recoveryAttempts=1;x.failurePending=false;const pos=x.seekIntent?.time??x.resumeAt??x.restore?.time??v?.currentTime;

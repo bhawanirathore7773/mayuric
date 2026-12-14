@@ -152,6 +152,9 @@ jobs:
           fi
       - name: Install synthetic video fixture generator
         run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Real MP4 faststart decode equivalence
+        if: matrix.project == 'chromium'
+        run: bash tests/reel-faststart-real.sh
       - name: Start isolated application
         run: |
           set -eu

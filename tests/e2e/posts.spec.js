@@ -387,6 +387,78 @@ test('enabled Reels uses public single video, private gate and playback controls
  await req(other,'p_edit',{data:{pk:visible.pk,audience:3}});await req(ctx,'p_reel_get',{params:{pk:visible.pk},status:404});await page.goto('/#/reels/'+hidden.pk);await expect(page.getByText('This reel is unavailable.',{exact:false})).toBeVisible();await expect(page.locator('.mp-reel-video')).toHaveCount(0);const creator=(await (await req(other,'me')).json()).me.id;await req(other,'p_media',{params:{pk:visible.pk,pos:0,reel:1,account:creator},status:404});await req(other,'p_media',{params:{pk:visible.pk,pos:0,account:creator}});await req(ctx,'p_reel_sources',{params:{pk:visible.pk},status:404});await req(ctx,'p_media',{params:{pk:visible.pk,pos:0,quality:'low'},headers:{Range:'bytes=0-31'},status:404});await req(other,'p_edit',{data:{pk:visible.pk,audience:0}});await page.goto('/#/home');await expect(page.locator('.mp-reel-video')).toHaveCount(0);}finally{fixture('reel-meta-disable');fixture('reels-disable');if(other)await other.close();fs.rmSync(tmp,{recursive:true,force:true})}
 });
 
+
+test('Reel playback stress: measured preloaded frame, 200 selections, retry and skip',async({page,browser},testInfo)=>{
+ test.skip(testInfo.project.name!=='chromium','Long media benchmark runs on desktop Chromium');test.setTimeout(300000);
+ const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-reel-stress-')),prefix=crypto.randomBytes(3).toString('hex');
+ let owner,cdp,source,routeInstalled=false;
+ try{
+  networkFixture('reels-enable');networkFixture('reel-meta-disable');await uiLogin(page);
+  owner=await account(browser,'e2e_follower');const file=path.join(tmp,'source.mp4');
+  execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=s=160x240:r=24:d=3','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);
+  const bytes=fs.readFileSync(file),poster=await png(page);
+  const token=(await (await req(owner,'p_up',{multipart:{media:{name:'source.mp4',mimeType:'video/mp4',buffer:bytes},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json()).token;
+  source=(await (await req(owner,'p_create',{data:post('Reel stress source',{media:[{token,alt:'Stress source'}]})})).json()).pk;
+  networkFixture('seed-reel-stress',prefix,source);
+  await page.goto('/#/reels/R'+prefix+'0000');
+  await expect(page.locator('.mp-reel').first()).toHaveAttribute('data-pk','R'+prefix+'0000');
+  const scroll=page.locator('.mp-reel-scroll');
+  await expect.poll(()=>page.locator('.mp-reel-scroll > [data-pk]').count()).toBeGreaterThanOrEqual(8);
+  await expect.poll(()=>page.locator('.mp-reel').first().locator('video').evaluate(v=>!v.paused&&v.readyState>=2)).toBe(true);
+  cdp=await page.context().newCDPSession(page);await cdp.send('Network.enable');
+  await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:150,downloadThroughput:150000,uploadThroughput:75000,connectionType:'cellular4g'});
+  const slow=await page.evaluate(async()=>{const start=performance.now();const r=await fetch('api.php?a=p_config',{cache:'no-store'});await r.json();return {ms:performance.now()-start,status:r.status}});
+  expect(slow.status).toBe(200);expect(slow.ms).toBeGreaterThanOrEqual(100);
+  await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
+  let maxVideos=0,maxCards=0;const warm=[],cold=[];const started=Date.now();
+  // Repeated forward/backward selections cover both eviction and reuse.
+  for(let i=0;i<200;i++){
+   const index=(Math.floor(i/7)%2===0?i%7+1:7-i%7-1);
+   const m=await scroll.evaluate(async(el,index)=>{
+    const target=[...el.children].filter(x=>x.dataset.pk)[index];if(!target)throw Error('Missing Reel snap anchor');
+    const pk=target.dataset.pk,old=target.querySelector('video'),preloaded=!!old&&old.readyState>=2;
+    const start=performance.now();el.scrollTop+=target.getBoundingClientRect().top-el.getBoundingClientRect().top;
+    return await new Promise((resolve,reject)=>{
+     function tick(){
+      const card=[...el.children].find(x=>x.dataset.pk===pk),v=card?.querySelector('video'),elapsed=performance.now()-start;
+      if(card?.classList.contains('mp-reel-frame-ready')&&v&&v.readyState>=2&&!v.paused&&Math.abs(card.getBoundingClientRect().top-el.getBoundingClientRect().top)<5){
+       resolve({ms:elapsed,preloaded,videos:el.querySelectorAll('video').length,cards:el.querySelectorAll('.mp-reel:not(.mp-reel-end)').length});return
+      }
+      if(elapsed>8000){reject(Error('Reel selection timeout '+JSON.stringify({pk,ready:v?.readyState,paused:v?.paused,elapsed})));return}requestAnimationFrame(tick)
+     }tick()
+    })
+   },index);
+   maxVideos=Math.max(maxVideos,m.videos);maxCards=Math.max(maxCards,m.cards);(m.preloaded?warm:cold).push(m.ms);
+   expect(m.videos).toBeLessThanOrEqual(4);expect(m.cards).toBeLessThanOrEqual(7);
+   // Real shared read/media limits remain enabled; spread the stress workload.
+   await page.waitForTimeout(400)
+  }
+  const percentile=(a,p)=>a.length?Math.round([...a].sort((x,y)=>x-y)[Math.ceil(a.length*p)-1]*10)/10:null;
+  console.log('REEL_BENCH '+JSON.stringify({selections:200,elapsedMs:Date.now()-started,maxVideos,maxCards,preloadedSamples:warm.length,preloadedP50:percentile(warm,.5),preloadedP95:percentile(warm,.95),coldSamples:cold.length,coldP95:percentile(cold,.95),slowRequestMs:slow.ms}));
+  expect(warm.length,'real preloaded selections must be observed').toBeGreaterThan(0);
+  expect(percentile(warm,.95),'preloaded first-frame p95 target').toBeLessThan(200);
+  // Kill only one real Reel media URL; all auth/source requests stay real.
+  const failed=await scroll.evaluate(el=>{const children=[...el.children].filter(x=>x.dataset.pk),at=children.findIndex(x=>Math.abs(x.getBoundingClientRect().top-el.getBoundingClientRect().top)<5);return children[at+1]?.dataset.pk});
+  expect(failed).toBeTruthy();let failures=0;
+  const abortMedia=async route=>{const u=new URL(route.request().url());if(u.searchParams.get('a')==='p_media'&&u.searchParams.get('pk')===failed&&u.searchParams.get('reel')==='1'&&u.searchParams.get('v')!=='thumb'){failures++;await route.abort('failed')}else await route.fallback()};
+  await page.route('**/api.php?**',abortMedia);routeInstalled=true;
+  // Re-open a linked failed Reel so an already-buffered copy cannot mask failure.
+  await page.goto('/#/reels/'+failed);
+  await expect.poll(()=>failures,{timeout:20000}).toBeGreaterThanOrEqual(2);
+  await expect.poll(()=>scroll.evaluate(el=>{const x=[...el.children].find(c=>c.dataset.pk&&Math.abs(c.getBoundingClientRect().top-el.getBoundingClientRect().top)<5);return x?.dataset.pk}),{timeout:25000}).not.toBe(failed);
+  expect(await page.locator('.mp-reel-video').count()).toBeLessThanOrEqual(4);
+  await page.unroute('**/api.php?**',abortMedia);routeInstalled=false;
+  await page.goto('/#/home');await expect(page.locator('.mp-reel-video')).toHaveCount(0);
+ }finally{
+  if(routeInstalled)await page.unroute('**/api.php?**').catch(()=>{});
+  if(cdp){await cdp.send('Network.emulateNetworkConditions',{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1}).catch(()=>{});await cdp.detach().catch(()=>{})}
+  await page.goto('/#/home').catch(()=>{});networkFixture('clear-reel-stress',prefix);
+  if(owner){if(source)await req(owner,'p_delete',{data:{pk:source}}).catch(()=>{});await owner.close()}
+  networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})
+ }
+});
+
 test('advanced Reel renderer validates trim and produces standard mixed MP4',async({page})=>{
  const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');const fixture=mode=>execFileSync('php',[path.join(__dirname,'fixture.php'),mode]);const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-render-'));try{fixture('reels-enable');await uiLogin(page);const ctx=page.context();expect((await (await req(ctx,'p_config')).json()).reel_editor).toBe(true);const clip=path.join(tmp,'clip.mp4'),music=path.join(tmp,'music.mp3');execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=red:s=64x64:r=10:d=2','-c:v','libx264','-pix_fmt','yuv420p','-y',clip]);execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:duration=2','-af','adelay=1000:all=1','-y',music]);const file={name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(clip)},audio={name:'music.mp3',mimeType:'audio/mpeg',buffer:fs.readFileSync(music)};const timeline={clips:[{start:0.25,end:1.25,filter:'mono',transition:'fade'},{start:0.5,end:1.5,filter:'warm',transition:'cut'}],original:0.5,musicGain:0.3,musicStart:1};await req(ctx,'p_reel_render',{multipart:{timeline:JSON.stringify({...timeline,clips:[{start:1,end:0}]}),clip0:file},status:400});await req(ctx,'p_reel_render',{multipart:{timeline:JSON.stringify(timeline),clip0:file,clip1:file,music:audio},headers:{'X-Posts-Account':'99999999'},status:409});const res=await req(ctx,'p_reel_render',{multipart:{timeline:JSON.stringify(timeline),clip0:file,clip1:file,music:audio}});expect(res.headers()['content-type']).toContain('video/mp4');expect(res.headers()['cache-control']).toContain('no-store');const result=path.join(tmp,'result.mp4');fs.writeFileSync(result,await res.body());const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','format=duration:stream=codec_type','-of','json',result]));expect(Number(probe.format.duration)).toBeCloseTo(2,0);expect(probe.streams.map(s=>s.codec_type).sort()).toEqual(['audio','video']);const pcm=execFileSync('ffmpeg',['-v','error','-i',result,'-t','0.3','-vn','-ac','1','-f','s16le','-']);let energy=0;for(let i=0;i+1<pcm.length;i+=2)energy+=pcm.readInt16LE(i)**2;expect(Math.sqrt(energy/(pcm.length/2))).toBeGreaterThan(100);const pixels=execFileSync('ffmpeg',['-v','error','-ss','0.5','-i',result,'-vf','scale=1:1','-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-']);expect(Math.max(...pixels)-Math.min(...pixels)).toBeLessThan(12);await req(ctx,'p_reel_render',{multipart:{timeline:JSON.stringify({...timeline,clips:[{start:0,end:1,filter:'invalid'}]}),clip0:file},status:400});const recorded=path.join(tmp,'recorded.webm');execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=blue:s=64x64:r=15:d=2','-c:v','libvpx','-live','1','-y',recorded]);const webm={name:'recorded.webm',mimeType:'video/webm',buffer:fs.readFileSync(recorded)};const rendered=await req(ctx,'p_reel_render',{multipart:{timeline:JSON.stringify({clips:[{start:0,end:1}],musicStart:0}),clip0:webm}});expect(rendered.headers()['content-type']).toContain('video/mp4');await req(ctx,'p_reel_render',{multipart:{timeline:JSON.stringify({...timeline,musicStart:600}),clip0:file,clip1:file,music:audio},status:422});const poster=await png(page);await req(ctx,'p_up',{multipart:{media:{name:'result.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(result)},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}});}finally{fixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
 });
