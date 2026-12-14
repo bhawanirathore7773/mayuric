@@ -163,3 +163,13 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const storage=new Map(),access=()=>({getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)});assert.equal(reelSoundRead(1,access),false);reelSoundWrite(1,true,access);assert.equal(reelSoundRead(1,access),true);assert.equal(reelSoundRead(2,access),false);reelSoundWrite(1,false,access);assert.equal(reelSoundRead(1,access),false);assert.equal(reelSoundRead(1,()=>{throw Error('denied')}),false);reelSoundWrite(1,true,()=>{throw Error('denied')});
  console.log('PASS Reel single/double tap window, hold resume, manual pause, swipe, cancellation, multitouch and sound preference')
 }
+
+{
+ const {reelSheetOwns,reelSheetBlocks}=new Function('A',section('function reelSheetOwns(','function notifyReelSheet(')+';return {reelSheetOwns,reelSheetBlocks}')((_,m)=>m.media||[]);
+ const video={},other={};let current=true;const sheet={_mpReelPlayback:{video,valid:()=>current},media:[]};
+ assert.equal(reelSheetBlocks(null,video),false);assert.equal(reelSheetOwns(sheet,video),true);assert.equal(reelSheetBlocks(sheet,video),false);
+ assert.equal(reelSheetBlocks(sheet,other),true);assert.equal(reelSheetBlocks({},video),true);
+ sheet.media=[{paused:false,ended:false}];assert.equal(reelSheetBlocks(sheet,video),true);sheet.media[0].paused=true;assert.equal(reelSheetBlocks(sheet,video),false);
+ sheet._mpReelRecording={};assert.equal(reelSheetBlocks(sheet,video),true);sheet._mpReelRecording=null;current=false;assert.equal(reelSheetBlocks(sheet,video),true);
+ console.log('PASS Reel-owned sheet policy, different video, voice playback, microphone and expired account/route')
+}
