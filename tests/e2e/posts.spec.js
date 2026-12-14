@@ -951,3 +951,33 @@ test('Phase 7.3 Explore mosaic opens the same ranked context',async({page,browse
  const tile=grid.locator('a').first();await expect(tile.locator('img')).toHaveAttribute('loading','lazy');expect(await tile.evaluate(el=>{const css=getComputedStyle(el);return [css.gridColumnStart,css.gridColumnEnd].includes('span 2')&&[css.gridRowStart,css.gridRowEnd].includes('span 2')})).toBe(true);const href=await tile.getAttribute('href'),pk=href.split('/')[2],token=href.split('/')[4];const ordered=await grid.locator('a[href*="/explore/"]').evaluateAll(els=>els.map(el=>el.getAttribute('href').split('/')[2]));const continuation=await (await req(ctx,'p_reel_explore',{params:{cursor:token+':0',after:pk}})).json();expect(continuation.items[0].pk).toBe(ordered[1]);await tile.click();await expect(page.locator('.mp-reel[data-pk="'+pk+'"]')).toBeVisible();expect(new URL(page.url()).hash).toBe(href);await expect(page.getByRole('button',{name:'‹ Explore'})).toBeVisible();await expect(page.locator('.mp-reel[data-pk="'+ordered[1]+'"]')).toBeAttached();await expect.poll(()=>page.locator('.mp-reel-video').count()).toBeLessThanOrEqual(4);
  }finally{try{for(const pk of keys)if(actor){await req(actor,'p_del',{data:{pk}});await req(actor,'p_purge',{data:{pk}})}}finally{if(actor)await actor.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}}
 });
+
+test('Phase 7.4 creator caption and cover edit preserves video and owner lifecycle',async({page,browser})=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{execFileSync}=require('node:child_process');
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-reel-edit-'));let pk,other;
+ try{
+  networkFixture('reels-enable');await uiLogin(page);const ctx=page.context();other=await account(browser,'e2e_outsider');
+  const file=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=64x64:r=10:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);
+  const poster=await png(page),video=fs.readFileSync(file);
+  const up=(await (await req(ctx,'p_up',{multipart:{media:{name:'clip.mp4',mimeType:'video/mp4',buffer:video},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json()).token;
+  pk=(await (await req(ctx,'p_create',{data:post('Creator edit '+attempt(),{media:[{token:up}],allow_audio_reuse:false})})).json()).pk;
+  const media=async(who,v='thumb')=>(await req(who,'p_media',{params:{pk,pos:0,v}})).body();
+  const before=await media(other),original=await media(other,'feed');
+  const cover=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=64;c.height=96;const x=c.getContext('2d');x.fillStyle='#ef1532';x.fillRect(0,0,64,96);return c.toDataURL('image/png').split(',')[1]}),'base64');
+  const stage=async(who)=>(await (await req(who,'p_up',{multipart:{media:{name:'cover.png',mimeType:'image/png',buffer:cover}}})).json()).token;
+  const foreign=await stage(other);
+  await req(other,'p_edit',{data:{pk,caption:'unauthorized',cover_token:foreign},status:404});
+  await req(ctx,'p_edit',{data:{pk,caption:'must roll back',cover_token:foreign},status:409});
+  expect((await (await req(ctx,'p_get',{params:{pk}})).json()).caption).not.toBe('must roll back');
+  for(const [action,data] of [['p_pin',{on:true}],['p_archive',{on:true}],['p_del',{}],['p_restore',{}]])await req(other,action,{data:{pk,...data},status:404});
+  await page.goto('/#/reels/'+pk);const reel=page.locator('.mp-reel[data-pk="'+pk+'"]');await expect(reel).toBeVisible();
+  await reel.getByRole('button',{name:'Reel options'}).click();await page.getByRole('button',{name:'Edit caption or cover'}).click();
+  const dialog=page.getByRole('dialog',{name:'Edit reel'});await dialog.getByLabel('Caption',{exact:true}).fill('Updated creator caption');await dialog.locator('input[type=file]').setInputFiles({name:'cover.png',mimeType:'image/png',buffer:cover});await dialog.getByRole('button',{name:'Save changes'}).click();await expect(dialog).toHaveCount(0);
+  const updated=(await (await req(other,'p_get',{params:{pk}})).json());expect(updated.caption).toBe('Updated creator caption');expect(updated.edited_at).toBeTruthy();expect(updated.reel_audio.can_reuse).toBe(false);
+  expect((await media(other)).equals(before)).toBe(false);expect((await media(other,'feed')).equals(original)).toBe(true);
+  await req(ctx,'p_pin',{data:{pk,on:true}});expect((await (await req(ctx,'p_get',{params:{pk}})).json()).pinned_at).toBeTruthy();await req(ctx,'p_pin',{data:{pk,on:false}});
+  await req(ctx,'p_archive',{data:{pk,on:true}});await req(other,'p_reel_get',{params:{pk},status:404});await req(other,'p_media',{params:{pk,pos:0,v:'thumb'},status:404});
+  await req(ctx,'p_restore',{data:{pk}});await req(other,'p_reel_get',{params:{pk}});
+  await req(ctx,'p_del',{data:{pk}});await req(other,'p_reel_get',{params:{pk},status:404});await req(ctx,'p_restore',{data:{pk}});await req(other,'p_reel_get',{params:{pk}});
+ }finally{try{if(pk){await req(page.context(),'p_del',{data:{pk}});await req(page.context(),'p_purge',{data:{pk}})}}finally{if(other)await other.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}}
+});
