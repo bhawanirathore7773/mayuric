@@ -983,7 +983,7 @@ function p_reel_event_rows($in){
  $generation=$in['generation']??null;if(!is_int($generation)||$generation<0||$generation>4294967295)err('Invalid event generation');
  p_key($in['session']??'');$rows=$in['rows']??null;
  if(!is_array($rows)||!array_is_list($rows)||count($rows)<1||count($rows)>20)err('Invalid Reel event batch');
- $types=['impression','view_start','comment_open','share_open','profile_open','audio_open','like','unlike','save','fast_skip','not_interested','hide','report','comment','share','follow_from_reel','mute','unmute'];
+ $types=['impression','view_start','comment_open','share_open','profile_open','audio_open','fast_skip'];
  $seen=[];
  foreach($rows as $r){
   if(!is_array($r)||count($r)!==4||!is_string($r['pk']??null)||!preg_match('/^[A-Za-z0-9]{11}$/D',$r['pk'])||!in_array($r['type']??null,$types,true))err('Invalid Reel event');
@@ -1005,6 +1005,19 @@ function p_reel_events_action($in,$uid){
   q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,1,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE event_key=event_key',[$uid,$r['key'],$ids[$r['pk']],$r['session'],$generation,$r['type']]);$accepted++;
  }
  $db->commit();out(['ok'=>1,'accepted'=>$accepted]);
+}
+
+// Capture public Reel mutations at the authoritative transaction boundary.
+// A client observation cannot impersonate a committed like/comment/share/report.
+function p_reel_mutation_context($uid,$id,$action,$in){
+ if(!in_array($action,['p_react','p_save','p_col_item','p_cmt_add','p_share','p_story','p_hide','p_report'],true)||!p_reels_enabled()||!p_reel_events_enabled())return null;
+ if(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND p.user_id<>? AND '.p_discovery_public_where($uid).p_reel_filter(),[$id,$uid])->fetchColumn())return null;
+ $session=$in['reel_session']??null;if(!is_string($session)||!preg_match('/^[a-f0-9]{32}$/D',$session))$session=bin2hex(random_bytes(16));
+ return ['generation'=>p_reel_epoch($uid),'session'=>$session];
+}
+function p_reel_mutation_event($ctx,$uid,$id,$type){
+ if($ctx===null)return;
+ q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,1,UNIX_TIMESTAMP())',[$uid,bin2hex(random_bytes(16)),$id,$ctx['session'],$ctx['generation'],$type]);
 }
 
 function p_reel_watch_actions($a,$in,$uid){
@@ -1730,22 +1743,22 @@ function posts_action($a,$in,$post) {
  $db->beginTransaction();
  // Serialize comment attempts and collection membership against actor-owned edits/deletion.
  if(in_array($a,['p_cmt_add','p_col_item'],true))mv_lock_accounts($uid);
- $r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;$targets=[];
+ $r=p_available($pk,$uid,true);$id=$r['id'];$to=(int)$r['user_id'];$result=['ok'=>1];$notify=false;$targets=[];$reelContext=p_reel_mutation_context($uid,$id,$a,$in);
  switch($a){
  case 'p_react':
    $emoji=p_enum($in['emoji']??0,6);$old=q('SELECT emoji FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();
-   if($emoji){q('INSERT INTO mv_post_reacts VALUES(?,?,?) ON DUPLICATE KEY UPDATE emoji=VALUES(emoji)',[$id,$uid,$emoji]);if($old===false){q('UPDATE mv_posts SET like_c=like_c+1 WHERE id=?',[$id]);$notify=p_notify($to,'plike',$pk);}}
-   elseif($old!==false){q('DELETE FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid]);q('UPDATE mv_posts SET like_c=GREATEST(CAST(like_c AS SIGNED)-1,0) WHERE id=?',[$id]);}
+   if($emoji){q('INSERT INTO mv_post_reacts VALUES(?,?,?) ON DUPLICATE KEY UPDATE emoji=VALUES(emoji)',[$id,$uid,$emoji]);if($old===false){q('UPDATE mv_posts SET like_c=like_c+1 WHERE id=?',[$id]);$notify=p_notify($to,'plike',$pk);p_reel_mutation_event($reelContext,$uid,$id,'like');}}
+   elseif($old!==false){q('DELETE FROM mv_post_reacts WHERE post_id=? AND user_id=?',[$id,$uid]);q('UPDATE mv_posts SET like_c=GREATEST(CAST(like_c AS SIGNED)-1,0) WHERE id=?',[$id]);p_reel_mutation_event($reelContext,$uid,$id,'unlike');}
    $result=['reaction'=>$emoji,'like_c'=>($r['hide_likes']||p_wellbeing($uid)['hide_counts'])&&$uid!=$to?null:(int)q('SELECT like_c FROM mv_posts WHERE id=?',[$id])->fetchColumn()];break;
  case 'p_save':
-   $on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount():q('DELETE FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->rowCount();if($n)q('UPDATE mv_posts SET save_c=GREATEST(CAST(save_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$id]);$result=['saved'=>$on];break;
+   $on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount():q('DELETE FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->rowCount();if($n)q('UPDATE mv_posts SET save_c=GREATEST(CAST(save_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$id]);if($n&&$on)p_reel_mutation_event($reelContext,$uid,$id,'save');$result=['saved'=>$on];break;
  case 'p_col_item':
-   $c=p_collection($in['collection']??'',$uid,true);if(!empty($in['on'])){if(q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount())q('UPDATE mv_posts SET save_c=save_c+1 WHERE id=?',[$id]);q('INSERT IGNORE INTO mv_post_collection_items VALUES(?,?,?)',[$uid,$c['id'],$id]);}else q('DELETE FROM mv_post_collection_items WHERE user_id=? AND collection_id=? AND post_id=?',[$uid,$c['id'],$id]);$result=['saved'=>(bool)q('SELECT 1 FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->fetchColumn()];break;
- case 'p_hide':q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
+   $c=p_collection($in['collection']??'',$uid,true);if(!empty($in['on'])){if(q('INSERT IGNORE INTO mv_post_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$id])->rowCount()){q('UPDATE mv_posts SET save_c=save_c+1 WHERE id=?',[$id]);p_reel_mutation_event($reelContext,$uid,$id,'save');}q('INSERT IGNORE INTO mv_post_collection_items VALUES(?,?,?)',[$uid,$c['id'],$id]);}else q('DELETE FROM mv_post_collection_items WHERE user_id=? AND collection_id=? AND post_id=?',[$uid,$c['id'],$id]);$result=['saved'=>(bool)q('SELECT 1 FROM mv_post_saves WHERE user_id=? AND post_id=?',[$uid,$id])->fetchColumn()];break;
+ case 'p_hide':if(q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id])->rowCount())p_reel_mutation_event($reelContext,$uid,$id,($in['reel_feedback']??null)==='not_interested'?'not_interested':'hide');break;
  case 'p_story':
-   $attempt=p_key($in['client_key']??'');if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,$attempt])->rowCount()){q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,\'txt\',NULL,?,0,NULL,\'\',UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,'[[post:'.$pk.']]']);q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);}break;
+   $attempt=p_key($in['client_key']??'');if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,$attempt])->rowCount()){q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp) VALUES(?,\'txt\',NULL,?,0,NULL,\'\',UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400)',[$uid,'[[post:'.$pk.']]']);q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);p_reel_mutation_event($reelContext,$uid,$id,'share');}break;
  case 'p_share':
-   if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,p_key($in['client_key']??'')])->rowCount())q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);break;
+   if(q('INSERT IGNORE INTO mv_post_shares VALUES(?,?,?)',[$uid,$id,p_key($in['client_key']??'')])->rowCount()){q('UPDATE mv_posts SET share_c=share_c+1 WHERE id=?',[$id]);p_reel_mutation_event($reelContext,$uid,$id,'share');}break;
  case 'p_poll_vote':
    $pos=p_enum($in['pos']??-1,3);$prior=q('SELECT pos FROM mv_post_votes WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();if($prior!==false){$result=['vote'=>(int)$prior];break;}if(!q('SELECT 1 FROM mv_post_options WHERE post_id=? AND pos=? AND ends>UNIX_TIMESTAMP()',[$id,$pos])->fetchColumn())err('Poll has ended or option unavailable',409);
    if(q('INSERT IGNORE INTO mv_post_votes VALUES(?,?,?)',[$id,$uid,$pos])->rowCount())q('UPDATE mv_post_options SET votes=votes+1 WHERE post_id=? AND pos=?',[$id,$pos]);$result=['vote'=>(int)q('SELECT pos FROM mv_post_votes WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn()];break;
@@ -1757,7 +1770,7 @@ function posts_action($a,$in,$post) {
    $prior=q('SELECT c.post_id,c.parent_id,c.body,EXISTS(SELECT 1 FROM mv_post_voice v WHERE v.comment_id=c.id) voice FROM mv_post_comments c WHERE c.user_id=? AND c.client_key=? FOR UPDATE',[$uid,$key])->fetch();if($prior){if((int)$prior['post_id']!==(int)$id||(int)$prior['parent_id']!==$parent||$prior['body']!==$body||$prior['voice'])err('Comment attempt already used',409);break;}
    p_comment_spam_guard($uid,$id,$body);
    $n=q('INSERT IGNORE INTO mv_post_comments(post_id,user_id,parent_id,client_key,body,created,hidden) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),?)',[$id,$uid,$parent?:null,$key,$body,$hidden])->rowCount();
-   if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$targets=p_reply_notifications($id,$pk,$cid,$parent,$to,$uid);}$targets=array_merge($targets,p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid));}break;
+   if($n){$cid=$db->lastInsertId();if(!$hidden){q('UPDATE mv_posts SET cmt_c=cmt_c+1 WHERE id=?',[$id]);$targets=p_reply_notifications($id,$pk,$cid,$parent,$to,$uid);p_reel_mutation_event($reelContext,$uid,$id,'comment');}$targets=array_merge($targets,p_comment_mentions($id,$pk,$cid,$body,$hidden,$uid));}break;
  case 'p_cmt_edit':case 'p_cmt_del':case 'p_cmt_like':case 'p_cmt_pin':
    $cid=p_comment_id($in['comment']??0);$c=q('SELECT id,user_id,created,hidden,deleted_at,body,parent_id,edited_at,(created>=UNIX_TIMESTAMP()-900) editable_now FROM mv_post_comments WHERE id=? AND post_id=? FOR UPDATE',[$cid,$id])->fetch();
    if($a==='p_cmt_del'&&$c&&$c['deleted_at']&&($uid==$c['user_id']||$uid==$to)&&!is_blocked($uid,$c['user_id']))break;
@@ -1768,7 +1781,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);if(!empty($in['on'])&&($c['parent_id']||$c['hidden']))err('Only visible top-level comments can be pinned',409);if(!empty($in['on']))q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':
    $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=p_comment_id($in['comment']??0,true);if($cid){$author=q('SELECT c.user_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$id])->fetchColumn();if(!$author)err('Comment unavailable',404);if((int)$author===$uid)err('Cannot report your own comment');}
-   if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid)q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);break;
+   if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid){if($fresh)p_reel_mutation_event($reelContext,$uid,$id,'report');q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);}break;
  default:err('Unknown posts action',404);
  }
  if($notify)array_unshift($targets,$to);$db->commit();p_push_many($targets,$result);
