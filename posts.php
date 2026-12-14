@@ -2285,7 +2285,7 @@ function p_reel_data_export($uid,$section,$offset){
   'hidden_reels'=>['SELECT '.$visible.' reel FROM mv_post_hidden x'.$join.' WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.post_id',[$u]],
   'audio_saves'=>["SELECT CASE WHEN x.audio_key LIKE 'original:%' THEN CASE WHEN a.act=1 AND p.sensitive=0 AND ".p_vis($u)." THEN x.audio_key ELSE NULL END ELSE x.audio_key END audio_key,x.created FROM mv_post_audio_saves x LEFT JOIN mv_posts p ON x.audio_key=CONCAT('original:',p.pk) LEFT JOIN users a ON a.id=p.user_id WHERE x.user_id=? ORDER BY x.created,x.audio_key",[$u]],
   'milestones'=>['SELECT p.pk,x.threshold,x.created FROM mv_post_reel_milestones x JOIN mv_posts p ON p.id=x.post_id WHERE p.user_id=? ORDER BY x.created,x.post_id,x.threshold',[$u]],
-  'discovery'=>['SELECT created,JSON_LENGTH(ranked) candidate_count FROM mv_post_discovery WHERE user_id=? ORDER BY created,token',[$u]],
+  'discovery'=>['SELECT created,JSON_LENGTH(IF(JSON_VALID(ranked),ranked,\'[]\')) candidate_count FROM mv_post_discovery WHERE user_id=? ORDER BY created,token',[$u]],
   'reports'=>['SELECT reason,created FROM mv_post_reports WHERE reporter=? ORDER BY created,target_type,target_id',[$u]]
  ];
  if($section==='preferences'){
@@ -2574,8 +2574,10 @@ function p_deleted_account_guard($target){
 // Read-only estimate, never disclose content or file paths.
 function p_deleted_account_preview($target){
  p_deleted_account_guard($target);$counts=[];
- foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_audio_saves','mv_post_wellbeing','mv_post_discovery','mv_post_tag_policy','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
+ foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_audio_saves','mv_post_wellbeing','mv_post_discovery','mv_post_tag_policy','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags','mv_post_hidden','mv_post_prefs','mv_post_voice_policy','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
  foreach(['mv_post_reel_meta','mv_post_reel_stats','mv_post_audio','mv_post_audio_uses','mv_post_reel_milestones'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' x JOIN mv_posts p ON p.id=x.post_id WHERE p.user_id=?',[$target])->fetchColumn();
+ $counts['audio_source_references']=(int)q('SELECT COUNT(*) FROM mv_post_audio_uses x JOIN mv_posts p ON p.id=x.source_id WHERE p.user_id=?',[$target])->fetchColumn();
+ $counts['watch_checkpoints']=(int)q('SELECT COUNT(*) FROM mv_post_reel_stat_watches x JOIN mv_post_reel_watches w ON w.session_key=x.session_key WHERE w.user_id=?',[$target])->fetchColumn();
  $counts['own_preferences']=(int)q('SELECT COUNT(*) FROM settings WHERE k IN (?,?,?)',[p_notif_pref_key($target),p_reel_control_key($target),p_reel_milestone_pref_key($target)])->fetchColumn();
  $counts['owned_media']=(int)q('SELECT COUNT(*) FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id WHERE p.user_id=?',[$target])->fetchColumn();
  $counts['account_reports']=(int)q('SELECT COUNT(*) FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target])->fetchColumn();
@@ -2608,7 +2610,7 @@ function p_deleted_account_cleanup($target){
    if(count($prefs['excluded'])!==$before)q('UPDATE settings SET v=? WHERE k=?',[json_encode($prefs,JSON_THROW_ON_ERROR),$row['k']]);
   }
   // Record affected surviving post IDs before deleting interactions and comments.
-  $affected=q('SELECT DISTINCT post_id FROM (SELECT post_id FROM mv_post_reacts WHERE user_id=? UNION SELECT post_id FROM mv_post_saves WHERE user_id=? UNION SELECT post_id FROM mv_post_views WHERE user_id=? UNION SELECT post_id FROM mv_post_shares WHERE user_id=? UNION SELECT post_id FROM mv_post_votes WHERE user_id=? UNION SELECT post_id FROM mv_post_comments WHERE user_id=?) x',array_fill(0,6,$target))->fetchAll(PDO::FETCH_COLUMN);
+  $affected=q('SELECT DISTINCT post_id FROM (SELECT post_id FROM mv_post_reacts WHERE user_id=? UNION SELECT post_id FROM mv_post_saves WHERE user_id=? UNION SELECT post_id FROM mv_post_views WHERE user_id=? UNION SELECT post_id FROM mv_post_shares WHERE user_id=? UNION SELECT post_id FROM mv_post_votes WHERE user_id=? UNION SELECT post_id FROM mv_post_comments WHERE user_id=? UNION SELECT post_id FROM mv_post_reel_view_counts WHERE user_id=?) x',array_fill(0,7,$target))->fetchAll(PDO::FETCH_COLUMN);
   // Scope moderation and exact-event removal to owned posts and selected subtrees.
   // Audit history remains retained; unrelated orphan cases are not touched.
   foreach(['mv_post_reports','mv_post_review'] as $table){

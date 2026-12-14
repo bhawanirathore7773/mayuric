@@ -1006,6 +1006,13 @@ q('INSERT INTO mv_post_reel_milestones VALUES(?,100,UNIX_TIMESTAMP())',[$ownedEx
 q('INSERT INTO mv_post_wellbeing VALUES(?,1,0,1,15)',[$deletedViewer]);
 q('INSERT INTO settings(k,v) VALUES(?,?)',[p_reel_milestone_pref_key($deletedViewer),'0']);
 $refToken=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$refToken,971,json_encode([['pk'=>$ownedExportPk]])]);
+$ownDiscovery=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$ownDiscovery,$deletedViewer,'[]']);
+$unrelatedDiscovery=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$unrelatedDiscovery,971,'[]']);
+// Both directions of the audio relationship: owned derivative is removed, surviving derivative loses attribution.
+q('INSERT INTO mv_post_audio_uses(post_id,source_id,start_ms) VALUES(?,?,?)',[$ownedExportId,$otherPost,25]);
+$derivativePk='Export97902';q("INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,'Surviving derivative',UNIX_TIMESTAMP(),UNIX_TIMESTAMP())",[$derivativePk,971,bin2hex(random_bytes(16))]);$derivativeId=$db->lastInsertId();
+q('INSERT INTO mv_post_audio_uses(post_id,source_id,start_ms) VALUES(?,?,?)',[$derivativeId,$ownedExportId,50]);
+q('INSERT INTO settings(k,v) VALUES(?,?)',[p_notif_pref_key($deletedViewer),'0']);
 $otherPrefs=p_reel_control_read(971);$refPrefs=$otherPrefs;$refPrefs['excluded'][]=['scope'=>'creator','value'=>(string)$deletedViewer,'label'=>'Deleted fixture','undo'=>bin2hex(random_bytes(16))];p_reel_control_save(971,$refPrefs);
 // Direct retained interaction fixtures, all scoped to the disposable identity.
 q('INSERT INTO mv_post_reacts(post_id,user_id,emoji) VALUES(?,?,1)',[$otherPost,$deletedViewer]);
@@ -1037,7 +1044,13 @@ foreach(['views','audio_saves','milestones','discovery','reports'] as $section)c
 check(!in_array($ownedExportPk,array_column(action(970,'p_reel_data_export',null,['section'=>'reels'])['items'],'pk'),true),'Another account cannot export creator metadata');
 action(970,'p_reel_data_export',null,['section'=>'reels','user_id'=>$deletedViewer],400);
 action(970,'p_reel_data_export',null,['section'=>'invalid'],400);action(970,'p_reel_data_export',null,['section'=>'watches','offset'=>'-1'],400);
-q('DELETE FROM users WHERE id=?',[$deletedViewer]);p_deleted_account_cleanup($deletedViewer);p_deleted_account_cleanup($deletedViewer);
+q('DELETE FROM users WHERE id=?',[$deletedViewer]);$preview=p_deleted_account_preview($deletedViewer);check($preview['direct_rows']['watch_checkpoints']===1&&$preview['direct_rows']['audio_source_references']===1,'Preview inventories watch checkpoints and incoming audio references');p_deleted_account_cleanup($deletedViewer);p_deleted_account_cleanup($deletedViewer);
+check(!q('SELECT 1 FROM mv_post_audio_uses WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned audio usage cascades');
+check(q('SELECT COUNT(*) FROM mv_post_audio_uses WHERE post_id=? AND source_id IS NULL',[$derivativeId])->fetchColumn()==1,'Surviving derivative source reference cleared without deleting derivative');
+check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$ownDiscovery])->fetchColumn(),'Deleted viewer discovery removed');
+check(q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$unrelatedDiscovery])->fetchColumn(),'Unrelated discovery preserved');
+check(!q('SELECT 1 FROM settings WHERE k=?',[p_notif_pref_key($deletedViewer)])->fetchColumn(),'Deleted notification mask removed');
+q('DELETE FROM mv_posts WHERE id=?',[$derivativeId]);
 check(!q('SELECT 1 FROM mv_post_audio_saves WHERE audio_key=?',['original:'.$ownedExportPk])->fetchColumn(),'Deleted source removes other users saved-audio reference');
 check(!q('SELECT 1 FROM mv_post_reel_milestones WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned milestone ledger cascades');
 check(!q('SELECT 1 FROM mv_post_audio WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned original audio cascades');
