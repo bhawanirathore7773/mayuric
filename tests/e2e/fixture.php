@@ -50,6 +50,11 @@ if(($argv[1]??'')==='reel-widen-watch'){
  $pk=$argv[2]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new RuntimeException('Invalid fixture reel');
  $s=$db->prepare("INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) SELECT ?,u.id,p.id,COALESCE(e.generation,0),1000,900,UNIX_TIMESTAMP()-345600,UNIX_TIMESTAMP()-345600 FROM mv_posts p JOIN users u ON u.username='e2e_owner' LEFT JOIN mv_post_reel_epochs e ON e.user_id=u.id WHERE p.pk=?");$s->execute([bin2hex(random_bytes(16)),$pk]);if($s->rowCount()!==1)throw new RuntimeException('Missing fixture reel or user');exit;
 }
+if(($argv[1]??'')==='reel-cache-mode'){
+ $mode=$argv[2]??'';if(!in_array($mode,['enabled','zero','disabled'],true))throw new RuntimeException('Invalid Reel cache fixture mode');
+ $s=$db->prepare("INSERT INTO settings(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)");
+ $s->execute(['mv_reel_media_cache_enabled',$mode==='disabled'?'0':'1']);$s->execute(['mv_reel_media_cache_seconds',$mode==='zero'?'0':'120']);exit;
+}
 if(in_array($argv[1]??'',['reel-meta-enable','reel-meta-disable'],true)){
  $s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_reel_meta_enabled',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$argv[1]==='reel-meta-enable'?'1':'0']);exit;
 }

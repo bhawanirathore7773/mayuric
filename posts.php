@@ -1044,6 +1044,38 @@ function p_reel_make_variants($pk){
  }finally{if($db->inTransaction())$db->rollBack();if($temp!==null&&is_file($temp))@unlink($temp);flock($lock,LOCK_UN);fclose($lock);}
 }
 
+// Opt-in, browser-private Reel cache. Missing TTL defaults to 120s; 0 disables.
+function p_reel_cache_ttl($enabled,$raw=null){
+ if($enabled!=='1')return 0;
+ if($raw===null)return 120;
+ if(!is_string($raw)||!preg_match('/^\d{1,6}$/D',$raw))return 0;
+ return min(120,(int)$raw);
+}
+function p_reel_cache_etag($f,$len,$uid,$pk,$quality){
+ // Hash the actual opened representation, not just timestamps. Bound I/O;
+ // oversized legacy files remain no-store. Rewind before sending any bytes.
+ if($len<1||$len>32000000||!is_resource($f)||fseek($f,0)!==0)return null;
+ $ctx=hash_init('sha256');hash_update($ctx,"mayuric-reel-v1\0".$uid."\0".$pk."\0".$quality."\0");
+ $read=hash_update_stream($ctx,$f,$len);$digest=hash_final($ctx);
+ if(fseek($f,0)!==0||$read!==$len)return null;
+ $stat=fstat($f);if(($stat['size']??null)!==$len)return null;
+ return '"'.$digest.'"';
+}
+function p_reel_cache_not_modified($header,$etag){
+ if(!is_string($header)||strlen($header)>4096||!is_string($etag))return false;
+ $header=trim($header);if($header==='*')return true;
+ // GET If-None-Match uses weak comparison; reject malformed lists.
+ if(!preg_match('/^(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*"(?:[ \t]*,[ \t]*(?:W\/)?"[\x21\x23-\x7e\x80-\xff]*")*$/D',$header))return false;
+ preg_match_all('/(?:W\/)?("[\x21\x23-\x7e\x80-\xff]*")/',$header,$matches);
+ return in_array($etag,$matches[1],true);
+}
+function p_reel_cache_range($range,$ifRange,$etag){
+ if(!is_string($range)||$range==='')return '';
+ // Only a matching strong ETag authorizes a conditional partial response.
+ // Dates, weak validators, or disabled cache fall back to a full response.
+ if($ifRange!==null&&(!is_string($ifRange)||!is_string($etag)||trim($ifRange)!==$etag))return '';
+ return $range;
+}
 function p_media($uid) {
     $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';p_media_account($uid);
     if(!is_string($quality)||!in_array($quality,['original','low','medium'],true))err("This post isn't available",404);
@@ -1063,11 +1095,27 @@ function p_media($uid) {
     }
     $f=@fopen($path,'rb');if(!$f)err("This post isn't available",404);
     $stat=fstat($f);$len=$stat['size']??0;if($len<1||($stat['mode']&0170000)!==0100000){fclose($f);err("This post isn't available",404);}
-    $start=0;$end=$len-1;$range=$_SERVER['HTTP_RANGE']??'';
-    if($range!==''){if(!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&$x[2]==='')){header("Content-Range: bytes */$len");http_response_code(416);exit;}
+    // Authorization, rendition selection and file validation precede ALL
+    // cache validators, including 304 and conditional ranges.
+    $ttl=0;$etag=null;
+    if($reel&&$v==='feed'&&(int)$m['kind']===1&&pathinfo($name,PATHINFO_EXTENSION)==='mp4'){
+      $settings=q("SELECT k,v FROM settings WHERE k IN ('mv_reel_media_cache_enabled','mv_reel_media_cache_seconds')")->fetchAll(PDO::FETCH_KEY_PAIR);
+      $ttl=p_reel_cache_ttl($settings['mv_reel_media_cache_enabled']??null,$settings['mv_reel_media_cache_seconds']??null);
+      if($ttl>0)$etag=p_reel_cache_etag($f,$len,$uid,$pk,$quality);
+      if($etag===null)$ttl=0;
+    }
+    $cache=$ttl>0?'private, max-age='.$ttl:'private, no-store';
+    if($etag!==null&&p_reel_cache_not_modified($_SERVER['HTTP_IF_NONE_MATCH']??null,$etag)){
+      fclose($f);header('Cache-Control: '.$cache);header('Vary: Cookie',false);header('ETag: '.$etag);header('Accept-Ranges: bytes');header_remove('Content-Length');http_response_code(304);exit;
+    }
+    $start=0;$end=$len-1;$range=p_reel_cache_range($_SERVER['HTTP_RANGE']??'',$_SERVER['HTTP_IF_RANGE']??null,$etag);
+    if($range!==''){
+      if(strlen($range)>128||!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&($x[2]===''||(int)$x[2]===0))){fclose($f);header("Content-Range: bytes */$len");header('Cache-Control: private, no-store');http_response_code(416);exit;}
       if($x[1]===''){$start=max(0,$len-(int)$x[2]);}else{$start=(int)$x[1];if($x[2]!=='')$end=min($end,(int)$x[2]);}
-      if($start>$end||$start>=$len){header("Content-Range: bytes */$len");http_response_code(416);exit;}http_response_code(206);header("Content-Range: bytes $start-$end/$len");}
-    $ext=pathinfo($name,PATHINFO_EXTENSION);header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));header('Cache-Control: private, no-store');header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));
+      if($start>$end||$start>=$len){fclose($f);header("Content-Range: bytes */$len");header('Cache-Control: private, no-store');http_response_code(416);exit;}
+      http_response_code(206);header("Content-Range: bytes $start-$end/$len");
+    }
+    $ext=pathinfo($name,PATHINFO_EXTENSION);header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));header('Cache-Control: '.$cache);if($etag!==null){header('ETag: '.$etag);header('Vary: Cookie',false);}header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));
     fseek($f,$start);$left=$end-$start+1;while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
 }
 
