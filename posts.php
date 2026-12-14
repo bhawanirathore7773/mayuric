@@ -988,7 +988,7 @@ function p_discover_where($uid) {
 function p_reel_tabs_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_tabs_on'")->fetchColumn()==='1';}
 function p_reel_rank_where($uid,$reels){
  if($reels&&p_reel_tabs_enabled())return p_discovery_public_where($uid).' AND p.user_id<>'.(int)$uid.p_reel_control_gate($uid);
- return p_discover_where($uid).($reels?p_reel_report_gate():'');
+ return p_discover_where($uid).($reels?p_reel_control_gate($uid):'');
 }
 function p_reel_social_where($uid,$feed){
  $u=(int)$uid;
