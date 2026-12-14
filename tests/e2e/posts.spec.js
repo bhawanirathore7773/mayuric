@@ -332,7 +332,7 @@ test('enabled Reels uses public single video, private gate and playback controls
  // A real playing video must remain active under explicitly allowed sheets.
  for(const [control,title] of [['Comments','Comments'],['Share reel','Share post'],['Reel options','Reel options']]){
   await reel.getByRole('button',{name:control,exact:true}).click();const dialog=page.getByRole('dialog',{name:title,exact:true});await expect(dialog).toBeVisible();
-  const at=await player.evaluate(v=>v.currentTime);await expect.poll(()=>player.evaluate(v=>!v.paused&&Math.abs(v.currentTime-at)>.05)).toBe(true);
+  const at=await player.evaluate(v=>v.currentTime);await expect.poll(()=>player.evaluate((v,start)=>!v.paused&&Math.abs(v.currentTime-start)>.05,at)).toBe(true);
   await dialog.getByRole('button',{name:'Dismiss sheet',exact:true}).click();await expect(dialog).toHaveCount(0);await expect.poll(()=>player.evaluate(v=>v.paused)).toBe(false)
  }
  await reel.getByRole('button',{name:'Pause reel',exact:true}).click();await reel.getByRole('button',{name:'Comments',exact:true}).click();await expect(page.getByRole('dialog',{name:'Comments',exact:true})).toBeVisible();expect(await player.evaluate(v=>v.paused)).toBe(true);await page.getByRole('dialog',{name:'Comments',exact:true}).getByRole('button',{name:'Dismiss sheet',exact:true}).click();await expect(page.getByRole('dialog',{name:'Comments',exact:true})).toHaveCount(0);expect(await player.evaluate(v=>v.paused)).toBe(true);await reel.getByRole('button',{name:'Play reel',exact:true}).click();

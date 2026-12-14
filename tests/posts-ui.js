@@ -173,3 +173,11 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  sheet._mpReelRecording={};assert.equal(reelSheetBlocks(sheet,video),true);sheet._mpReelRecording=null;current=false;assert.equal(reelSheetBlocks(sheet,video),true);
  console.log('PASS Reel-owned sheet policy, different video, voice playback, microphone and expired account/route')
 }
+
+{
+ // Exercise the actual shared sheet lifecycle with a minimal DOM mock.
+ const mock="class Event{constructor(type){this.type=type}};let dialog=null,active=null,pauses=0,cancels=0;const d={activeElement:null,body:{append(){}}};function node(){return {isConnected:true,classList:{add(){},contains(){return false}},listeners:{},setAttribute(){},append(){},addEventListener(n,f){(this.listeners[n]??=[]).push(f)},dispatchEvent(e){for(const f of this.listeners[e.type]||[])f(e)},showModal(){},close(){},remove(){this.isConnected=false}}}const btn=()=>node(),A=()=>[],bindSheetViewport=()=>()=>{},enableSheetDrag=()=>{},stopPostAudio=()=>{};function pause(){pauses++;if(active)active.paused=true;active=null}";
+ const body=section('let sheetSequence=0;','function enableSheetDrag(');
+ new Function('assert',mock+body+";const video={paused:false};active=video;d.activeElement={isConnected:true,focus(){}};const token={video,valid:()=>true,cancelGesture:()=>cancels++};const a=sheet('Comments',()=>{},token);assert.equal(pauses,0);assert.equal(cancels,1);assert.equal(a._mpReelPlayback,token);close();assert.equal(pauses,0);const b=sheet('Share',()=>{},token);const c=sheet('Quality',()=>{});assert.equal(b.isConnected,false);assert.equal(pauses,1);assert.equal(c._mpReelPlayback,undefined);close();assert.equal(pauses,2);")(assert);
+ console.log('PASS actual sheet open/close retains Reel and pauses for unrelated destinations')
+}
