@@ -754,6 +754,14 @@ check(!action(970,'p_user',null,['u'=>'tabprivate','kind'=>'reels'])['items'],'P
 $creatorPage=action(970,'p_reel_profile',null,['pk'=>$tabKeys[972]]);check(!$creatorPage['items']&&$creatorPage['creator']==='tabfollow','Creator continuation does not mix authors');
 action(970,'p_reel_profile',null,['pk'=>$tabKeys[972],'cursor'=>$tabKeys[973]],404);
 action(970,'p_reel_profile',null,['pk'=>$tabKeys[974]],404);
+// Older feed paths must apply the same act gate as public Reel media/link routes.
+// act is the legacy activity-visibility switch, not an account suspension flag.
+q('UPDATE users SET act=0 WHERE id=973');
+check(!in_array($tabKeys[973],array_column(action(970,'p_reels_recent',null,[])['items'],'pk'),true),'Recent Reels applies public activity gate');
+action(970,'p_reel_get',null,['pk'=>$tabKeys[973]],404);
+q("UPDATE settings SET v='0' WHERE k='mv_reel_tabs_on'");
+check(!q('SELECT p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_reel_rank_where(970,true).p_reel_filter(),[$tabKeys[973]])->fetchColumn(),'Legacy ranked Reels applies public activity gate');
+q("UPDATE settings SET v='1' WHERE k='mv_reel_tabs_on'");q('UPDATE users SET act=1 WHERE id=973');
 $following=action(970,'p_reels_recent',null,['feed'=>'following']);check(array_column($following['items'],'pk')===[$tabKeys[972],$tabKeys[971]],'Following public accepted accounts newest first');
 foreach($following['items'] as $item)check((int)$item['reel_creator_id']>=971&&(int)$item['reel_follow_rel']===2,'Reel creator payload and accepted follow state independent of event flag');
 $pendingCard=action(970,'p_reel_get',null,['pk'=>$tabKeys[975]]);check((int)$pendingCard['reel_creator_id']===975&&(int)$pendingCard['reel_follow_rel']===1,'Reel pending follow state preserved');
@@ -871,6 +879,13 @@ check((int)q('SELECT value FROM mv_post_reel_events WHERE user_id=970 AND event_
 $taggedBatch['rows'][0]['key']=bin2hex(random_bytes(16));$taggedBatch['rows'][0]['rank_token']=bin2hex(random_bytes(16));action(970,'p_reel_events',$taggedBatch);
 check((int)q('SELECT value FROM mv_post_reel_events WHERE user_id=970 AND event_key=?',[$taggedBatch['rows'][0]['key']])->fetchColumn()===0,'Unverified impression attribution remains unknown');
 $session=action(970,'p_reels_start',[]);$rankedPage=action(970,'p_reels',null,['cursor'=>$session['cursor']]);foreach($rankedPage['items'] as $item)check(isset($item['rank_token'])&&$item['pk']!==$tabKeys[974],'Ranked page attribution and public gate');
+// Home and Reel snapshots are account scoped AND context scoped.
+$homeSecurityToken=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$homeSecurityToken,970,json_encode([['pk'=>$tabKeys[973],'reason'=>'recent']])]);
+action(970,'p_reels',null,['cursor'=>$homeSecurityToken.':0'],400);
+action(970,'p_for_you',null,['cursor'=>$rankToken.':0'],400);
+action(971,'p_reels',null,['cursor'=>$rankToken.':0'],404);
+check(p_reel_rank_event_index([['pk'=>$tabKeys[973],'reason'=>'recent']],$tabKeys[973],0)===null,'Home token cannot attribute Reel rank');
+q('DELETE FROM mv_post_discovery WHERE token=?',[$homeSecurityToken]);
 check(!p_reel_session_enabled(),'Session adaptation default off');
 check(p_reel_session_adjust(['topic'],['topic'=>2],[])===0,'Two skips do not penalize');
 check(p_reel_session_adjust(['topic'],['topic'=>3],[])===-1.5,'Three topic skips downrank');
@@ -1054,6 +1069,10 @@ for($i=0;$i<100;$i++)q('INSERT INTO mv_post_reel_events(user_id,event_key,post_i
 $firstExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'events']);$nextExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'events','offset'=>'100']);check(count($firstExport['items'])===100&&$firstExport['next_offset']===100&&count($nextExport['items'])===1&&$nextExport['next_offset']===null,'Personal export pagination returns all retained records in bounded pages');
 
 $prefExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'preferences']);check($prefExport['items'][0]['wellbeing']['reminder']===15&&$prefExport['items'][0]['milestone_notifications']===false,'Export includes wellbeing and notification preferences');
+$savedAudioExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'audio_saves']);check($savedAudioExport['items'][0]['audio_key']==='original:'.$tabKeys[972],'Own saved public audio export includes source');
+q('UPDATE users SET priv=1 WHERE id=972');q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,1)',[$deletedViewer,972]);
+check(action($deletedViewer,'p_reel_data_export',null,['section'=>'audio_saves'])['items'][0]['audio_key']===null,'Export redacts private original audio even for accepted follower');
+q('DELETE FROM follows WHERE follower_id=? AND followee_id=972',[$deletedViewer]);q('UPDATE users SET priv=0 WHERE id=972');
 foreach(['views','audio_saves','milestones','discovery','reports'] as $section)check(action($deletedViewer,'p_reel_data_export',null,['section'=>$section])['section']===$section,'Export section '.$section);
 check(!in_array($ownedExportPk,array_column(action(970,'p_reel_data_export',null,['section'=>'reels'])['items'],'pk'),true),'Another account cannot export creator metadata');
 action(970,'p_reel_data_export',null,['section'=>'reels','user_id'=>$deletedViewer],400);

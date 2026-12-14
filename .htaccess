@@ -18,7 +18,7 @@ Header always set X-Frame-Options "SAMEORIGIN"
 Header always set Referrer-Policy "same-origin"
 Header always set Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
 Header always set Strict-Transport-Security "max-age=31536000"
-Header always set Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https://*.giphy.com; media-src 'self' blob: https://*.giphy.com; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https://api.giphy.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+Header always set Content-Security-Policy "default-src 'self'; img-src 'self' data: blob: https://*.giphy.com; media-src 'self' blob: https://*.giphy.com; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https://api.giphy.com; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 </IfModule>
 <FilesMatch "^(schema\.sql|check\.php|create_tables\.php)$">
 Require all denied
