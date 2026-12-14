@@ -230,6 +230,7 @@ CREATE TABLE IF NOT EXISTS mv_post_tag_policy (
 CREATE TABLE IF NOT EXISTS mv_post_reel_meta (
  post_id BIGINT UNSIGNED PRIMARY KEY,duration_ms INT UNSIGNED NOT NULL,width INT UNSIGNED NOT NULL,height INT UNSIGNED NOT NULL,
  bytes INT UNSIGNED NOT NULL,moov_first TINYINT UNSIGNED NOT NULL,created INT UNSIGNED NOT NULL,
+ content_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,KEY content_hash(content_sha256),
  FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS mv_post_reel_qoe (
@@ -279,4 +280,11 @@ CREATE TABLE IF NOT EXISTS mv_post_audio_uses (
 CREATE TABLE IF NOT EXISTS mv_post_audio_saves (
  user_id BIGINT UNSIGNED NOT NULL,audio_key VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
  created INT UNSIGNED NOT NULL, PRIMARY KEY(user_id,audio_key)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_reel_view_counts (
+ post_id BIGINT UNSIGNED NOT NULL,user_id BIGINT UNSIGNED NOT NULL,
+ last_day INT UNSIGNED NOT NULL,extra_count BIGINT UNSIGNED NOT NULL,
+ PRIMARY KEY(post_id,user_id),KEY viewer_posts(user_id,post_id),
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
