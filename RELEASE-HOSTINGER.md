@@ -276,3 +276,5 @@ Phase 5.5: posts.js V145 and index.html. No schema change or new dependency. Ver
 Phase 5.5 lifecycle follow-up: posts.js V146 and index.html; no schema changes or deployment.
 
 Phase 5.6: posts.js V147 and index.html; existing PHP upload/draft APIs and schema unchanged. Verify interrupted multi-chunk upload, cloud checkpoint, own-profile pending card, cancellation and receipt replay before deploying.
+
+Phase 5.7: optional private CLI `php tools/reel-variants.php --check-capabilities` with approved MV_APP_DIR/MV_EXPECT_DB; reports real synthetic AVC/AAC encode and faststart, drawtext availability and ASR configured state (not model health). Nonzero exit means failed encode capability. Batch deadline now shared by rendition jobs. Updated posts.php, private CLI and ASR adapter; no automatic cron installation or deployment. Keep FFmpeg/ASR flags disabled until isolated host acceptance.

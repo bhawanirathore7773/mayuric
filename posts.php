@@ -410,13 +410,15 @@ function p_dir() {
 }
 
 // Explicitly enabled only on a suitably isolated, trusted FFmpeg host.
+function p_reel_process_available(){foreach(['proc_open','proc_get_status','proc_terminate','proc_close'] as $fn)if(!function_exists($fn))return false;return true;}
 function p_reel_renderer(){
- return defined('MV_REEL_FFMPEG')&&defined('MV_REEL_FFPROBE')&&function_exists('proc_open')&&is_string(MV_REEL_FFMPEG)&&is_string(MV_REEL_FFPROBE)&&str_starts_with(MV_REEL_FFMPEG,'/')&&str_starts_with(MV_REEL_FFPROBE,'/')&&is_executable(MV_REEL_FFMPEG)&&is_executable(MV_REEL_FFPROBE);
+ return defined('MV_REEL_FFMPEG')&&defined('MV_REEL_FFPROBE')&&p_reel_process_available()&&is_string(MV_REEL_FFMPEG)&&is_string(MV_REEL_FFPROBE)&&str_starts_with(MV_REEL_FFMPEG,'/')&&str_starts_with(MV_REEL_FFPROBE,'/')&&is_executable(MV_REEL_FFMPEG)&&is_executable(MV_REEL_FFPROBE);
 }
 function p_reel_process($args,$deadline,$cwd=null){
+ if(!p_reel_process_available()||!is_finite((float)$deadline)||microtime(true)>=$deadline||connection_aborted())throw new RuntimeException('Renderer unavailable or deadline elapsed');
  $pipes=[];$proc=proc_open($args,[0=>['pipe','r'],1=>['pipe','w'],2=>['pipe','w']],$pipes,$cwd,null,['bypass_shell'=>true]);if(!is_resource($proc))throw new RuntimeException('Renderer unavailable');
  fclose($pipes[0]);stream_set_blocking($pipes[1],false);stream_set_blocking($pipes[2],false);$stdout='';$code=-1;
- try{while(true){$stdout.=stream_get_contents($pipes[1],65536);stream_get_contents($pipes[2],65536);if(strlen($stdout)>262144)throw new RuntimeException('Renderer response too large');$s=proc_get_status($proc);if(!$s['running']){$code=$s['exitcode'];$stdout.=stream_get_contents($pipes[1],65536);break;}if(microtime(true)>$deadline||connection_aborted())throw new RuntimeException('Renderer timed out');usleep(20000);}}
+ try{while(true){$stdout.=stream_get_contents($pipes[1],65536);stream_get_contents($pipes[2],65536);if(strlen($stdout)>262144)throw new RuntimeException('Renderer response too large');$s=proc_get_status($proc);if(!$s['running']){$code=$s['exitcode'];$stdout.=stream_get_contents($pipes[1],65536);if(strlen($stdout)>262144)throw new RuntimeException('Renderer response too large');break;}if(microtime(true)>$deadline||connection_aborted())throw new RuntimeException('Renderer timed out');usleep(20000);}}
  finally{if($code<0)proc_terminate($proc,9);fclose($pipes[1]);fclose($pipes[2]);$closed=proc_close($proc);if($code<0)$code=$closed;}
  if($code!==0)throw new RuntimeException('Media could not be rendered');return $stdout;
 }
@@ -497,6 +499,7 @@ function p_reel_caption_job($uid,$transcribe){
   $duration=p_mp4_duration($src);$info=p_reel_probe($src,'mov',$deadline);$v=$info['video'];if(!$v||$duration<=0||$duration>60.5||($v['width']??0)<1||($v['height']??0)<1||($v['width']??0)>1920||($v['height']??0)>1920)throw new InvalidArgumentException('Use a rendered Reel up to 60 seconds');
   if($transcribe){if(!$info['audio']){$cleanup();out(['cues'=>[]]);}
    $wav=$dir.'/speech.wav';p_reel_process(array_merge($ff,['-vn','-t','60.5','-ac','1','-ar','16000','-c:a','pcm_s16le',$wav]),$deadline);
+   if(!is_file($wav)||filesize($wav)<44||filesize($wav)>2100000)throw new RuntimeException('Speech extraction exceeded limits');
    $json=p_reel_process([MV_REEL_TRANSCRIBE,$wav],$deadline,$dir);$cues=p_reel_cues(json_decode($json,true,512,JSON_THROW_ON_ERROR),$duration);$cleanup();out(['cues'=>$cues]);
   }
   $cues=p_reel_cues(json_decode($raw,true,512,JSON_THROW_ON_ERROR),$duration);
@@ -1649,15 +1652,29 @@ function p_reel_variant_gc($name){
  $done=p_reel_variant_done($name);if($done&&file_exists($done)&&(!is_file($done)||!@unlink($done)))throw new RuntimeException('Variant marker unlink failed');
  foreach(['low','medium'] as $quality){$path=p_reel_variant_path($name,$quality);if($path&&file_exists($path)&&(!is_file($path)||!@unlink($path)))throw new RuntimeException('Variant unlink failed');}
 }
+// Explicit operator smoke test, never invoked by HTTP capability discovery.
+function p_reel_capabilities_cli(){
+ if(PHP_SAPI!=='cli')throw new RuntimeException('CLI only');
+ $result=['renderer_configured'=>p_reel_renderer(),'variants_configured'=>p_reel_variants_enabled(),'captions_configured'=>p_reel_caption_font(),'asr_configured'=>p_reel_asr(),'avc_aac'=>false,'faststart'=>false,'drawtext'=>false];
+ if(!$result['renderer_configured'])return $result;
+ $lock=fopen(p_dir().'/.reel-render.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if(is_resource($lock))fclose($lock);throw new RuntimeException('Renderer busy');}
+ $dir=p_dir().'/.render-'.bin2hex(random_bytes(16));$out=$dir.'/probe.mp4';
+ try{if(!mkdir($dir,0700))throw new RuntimeException('Probe storage unavailable');$deadline=microtime(true)+15;
+  p_reel_process([MV_REEL_FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-max_alloc','67108864','-filter_threads','1','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=1','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','1','-c:v','libx264','-threads','2','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart','-fs','1000000',$out],$deadline);
+  $meta=p_reel_meta_read($out);$probe=p_reel_probe($out,'mov',$deadline);$result['avc_aac']=!!($meta&&$probe['video']&&$probe['audio']&&$probe['duration']>=.9&&$probe['duration']<=1.2);$result['faststart']=!!($meta&&$meta['moov_first']);
+  $filters=p_reel_process([MV_REEL_FFMPEG,'-hide_banner','-filters'],$deadline);$result['drawtext']=preg_match('/\bdrawtext\s/',$filters)===1;
+  return $result;
+ }finally{if(is_file($out))@unlink($out);if(is_dir($dir))@rmdir($dir);flock($lock,LOCK_UN);fclose($lock);}
+}
 // CLI caller must have explicitly approved DB and processing environment.
-function p_reel_make_variants($pk){
+function p_reel_make_variants($pk,$batchDeadline=null){
  global $db;
  if(PHP_SAPI!=='cli'||!p_reel_variants_enabled()||!p_reel_renderer())throw new RuntimeException('Variant generation unavailable');
  if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new InvalidArgumentException('Invalid Reel key');
  $row=q('SELECT p.id,m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis(0).p_reel_filter(),[$pk])->fetch();if(!$row)return [];
- $source=p_path($row['file']);if(!is_file($source))return [];
+ $source=p_path($row['file']);if(!is_file($source)||filesize($source)>24000000)return [];
  $lock=fopen(p_dir().'/.reel-render.lock','c');if(!$lock||!flock($lock,LOCK_EX|LOCK_NB)){if(is_resource($lock))fclose($lock);throw new RuntimeException('Renderer busy');}
- $result=[];$temp=null;$deadline=microtime(true)+75;
+ $result=[];$temp=null;$deadline=min(microtime(true)+75,$batchDeadline??PHP_FLOAT_MAX);
  try{
   $duration=p_mp4_duration($source);if($duration<.25||$duration>120)return [];
   $probe=p_reel_probe($source,'mov',$deadline);$v=$probe['video'];if(!$v||($v['width']??0)<2||($v['height']??0)<2||$v['width']>3840||$v['height']>3840)return [];
@@ -1666,7 +1683,7 @@ function p_reel_make_variants($pk){
    $temp=dirname($dest).'/.tmp-'.bin2hex(random_bytes(16)).'.mp4';
    $vf="scale=w='min($width,iw)':h='min($height,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24,format=yuv420p";
    p_reel_process([MV_REEL_FFMPEG,'-nostdin','-hide_banner','-loglevel','error','-y','-max_alloc','67108864','-filter_threads','1','-threads','2','-protocol_whitelist','file','-f','mov','-i',$source,'-map','0:v:0','-map','0:a:0?','-vf',$vf,'-c:v','libx264','-preset','veryfast','-threads','2','-b:v',$bitrate.'k','-maxrate',$maxrate.'k','-bufsize',($maxrate*2).'k','-c:a','aac','-b:a',$audio.'k','-ac','2','-movflags','+faststart','-map_metadata','-1','-map_chapters','-1','-fs','24000000',$temp],$deadline);
-   $size=filesize($temp);$len=p_mp4_duration($temp);if(!$size||$size>=filesize($source)*.9||abs($len-$duration)>.35){unlink($temp);$temp=null;continue;}
+   $size=filesize($temp);$len=p_mp4_duration($temp);$meta=p_reel_meta_read($temp);if(!$size||$size>24000000||!$meta||!$meta['moov_first']||$meta['width']>$width||$meta['height']>$height||$size>=filesize($source)*.9||abs($len-$duration)>.35){unlink($temp);$temp=null;continue;}
    chmod($temp,0600);$db->beginTransaction();
    $still=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.id=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis(0).p_reel_filter().' FOR UPDATE',[$row['id']])->fetchColumn();
    if($still===$row['file']&&is_file($source)){if(!rename($temp,$dest))throw new RuntimeException('Variant publish failed');$temp=null;$result[]=$quality;}

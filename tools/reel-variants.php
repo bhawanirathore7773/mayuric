@@ -1,7 +1,7 @@
 <?php
 // Operator-only, bounded one-Reel job. Install outside public_html.
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
-$mode=$argv[1]??'';$arg=$argv[2]??'';if(count($argv)!==3||!($mode==='--generate'&&preg_match('/^[A-Za-z0-9]{11}$/D',$arg)||$mode==='--run-batch'&&ctype_digit($arg)&&(int)$arg>=1&&(int)$arg<=3))throw new RuntimeException('Usage: php reel-variants.php --generate REEL_PK | --run-batch 1..3');
+$mode=$argv[1]??'';$arg=$argv[2]??'';if(!($mode==='--check-capabilities'&&count($argv)===2)&&(count($argv)!==3||!($mode==='--generate'&&preg_match('/^[A-Za-z0-9]{11}$/D',$arg)||$mode==='--run-batch'&&ctype_digit($arg)&&(int)$arg>=1&&(int)$arg<=3)))throw new RuntimeException('Usage: php reel-variants.php --generate REEL_PK | --run-batch 1..3 | --check-capabilities');
 $root=getenv('MV_APP_DIR')?:dirname(__DIR__);require $root.'/config.php';
 if(!defined('DB_NAME')||getenv('MV_EXPECT_DB')!==DB_NAME)throw new RuntimeException('Set MV_EXPECT_DB to the approved database');
 $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
@@ -10,6 +10,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 function err($m,$c=400){throw new RuntimeException($m,$c);}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
 if(!p_migration_ready()||!p_reels_enabled())throw new RuntimeException('V18 and enabled Reels required');
+if($mode==='--check-capabilities'){$result=p_reel_capabilities_cli();echo json_encode($result,JSON_THROW_ON_ERROR).PHP_EOL;exit($result['avc_aac']&&$result['faststart']?0:1);}
 if($mode==='--generate'){echo json_encode(['qualities'=>p_reel_make_variants($arg)],JSON_THROW_ON_ERROR).PHP_EOL;exit;}
 if(!p_reel_variants_enabled()||!p_reel_renderer())throw new RuntimeException('Variant generation unavailable');
 $lock='mv_reel_batch_'.substr(hash('sha256',DB_NAME),0,32);
@@ -26,7 +27,7 @@ try{
   $scanned++;$last=(string)$row['id'];
   if(!(int)$row['eligible']||!is_string($row['file'])||!str_ends_with($row['file'],'.mp4'))continue;
   $done=p_reel_variant_done($row['file']);if($done&&is_file($done))continue;
-  $jobs++;try{p_reel_make_variants($row['pk']);}catch(Throwable $ex){$failures++;error_log('Reel batch item failed: '.$ex->getMessage());}
+  $jobs++;try{p_reel_make_variants($row['pk'],$deadline);}catch(Throwable $ex){$failures++;error_log('Reel batch item failed: '.$ex->getMessage());}
  }
  if($scanned===count($rows)&&count($rows)<50)$last='0';
  q("UPDATE settings SET v=? WHERE k='mv_reel_scan'",[$last]);
