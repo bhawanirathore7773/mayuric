@@ -528,3 +528,22 @@ Existing post/follow notification types, insertion, preferences, visibility gate
 ### Phase 4.9 CI follow-up
 
 Prior Phase 4.8 CI 49243639991 passed static, DB, Android and Chromium; WebKit failed comment scroll restoration (160px difference), Firefox returned DB contention 503 on p_edit. Capture reading position before dialog teardown and reapply restoration across two animation frames unless user intervenes. Existing scroll assertion remains intact. Owner edit/archive/delete/restore/pin/purge DB-only work now uses the established bounded transaction retry helper, with GC and push strictly after commit. This does not retry ambiguous commits or weaken privacy. Phase 4.9 initial static checks passed; fresh full browser CI required for the follow-up. JS V134; CSS V73; SW V16; DB V21. No deployment.
+
+## Phase 4.10 — social layer acceptance audit
+
+Master Prompt v2 Phase 4.1–4.10 reviewed against implementation and existing regressions. Main is the explicitly requested integration branch.
+
+| Requirement | Implementation / evidence | Acceptance |
+|---|---|---|
+| 4.1 action rail | shared reactionTransition, paintReaction, inline follow, compactCount, queuedInteractionState; new independent E2E covers inline follow, like/unlike, server-rejection rollback | CI required |
+| 4.2 comments | shared comments helper, 65% sheet, emoji row, real media-clock assertions, reading-position cache, existing replies/pin/voice/moderation | WebKit scroll/playback regression must pass |
+| 4.3 share | shared sharePost, chat/story/system actions, p_share attribution; public URL supersedes bare hash while legacy links work; new E2E verifies clipboard fallback, captured copy and real navigation | CI and device share required |
+| 4.4 collections | shared collectionSheet, long hold, membership and offline replay E2E | CI required |
+| 4.5 remix | source reference, permission refresh and server recheck, independent revoked-permission E2E | CI required |
+| 4.6 credits | accepted collaborator links, safe linkifier, more/less, audio chip | CI required; audio reuse Phase 6 |
+| 4.7 More | scoped feedback, report, hide, mute/block confirmation, copy, quality and recommendation explanation; selectable caption tracks only | burned-in captions cannot be disabled; device validation required |
+| 4.8 public share | r.php read-only gate, escaped OG/Twitter, safe poster proxy; release inventory, required list and lint; private/deleted/sensitive/disabled/forwarded-host tests | CI required; actual crawler preview not verified |
+| 4.9 notifications | existing types, reaction grouping, follow and preference policy; exact comment deep links, gated thumbnail and push allowlists | CI and device push required |
+| 4.10 tests | existing real-browser suites, compact count and optimistic rollback unit tests, new independent action/share regression | NOT ACCEPTED until latest CI green |
+
+No new copy of comments or sharePost was introduced; Reel wrappers call shared helpers. Public previews do not grant access to authenticated media or private content. The test clipboard adapter intentionally simulates success/failure (real public HTTP and browser navigation remain unmocked); native clipboard/system share and device notifications must be checked in staging. No production database or deployment was touched. Latest runtime remains JS V134, CSS V73, SW V16, DB V21. Final acceptance blocked by outstanding browser CI and device checks, not a production-ready declaration.

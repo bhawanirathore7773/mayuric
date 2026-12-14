@@ -469,6 +469,34 @@ test('Reel notifications reuse existing groups, exact comments and privacy gates
  }finally{if(pk)try{await req(page.context(),'p_del',{data:{pk}})}catch{}if(prefs)await req(page.context(),'p_prefs',{data:{hidden_words:prefs.hidden_words,quiet:!!Number(prefs.quiet),notif_mask:Number(prefs.notif_mask??31)}});networkFixture('reels-disable');if(peer)await peer.close();if(actor)await actor.close();fs.rmSync(tmp,{recursive:true,force:true})}
 });
 
+test('Phase 4 acceptance: inline follow, reaction rollback and copied public Reel link',async({page,browser})=>{
+ const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-social-accept-'));let owner,pk,creator,priorRel;
+ const ctx=page.context();
+ const reactRequest=u=>u.pathname.endsWith('/api.php')&&u.searchParams.get('a')==='p_react';
+ const reject=route=>route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({error:'Regression: reaction denied'})});
+ try{
+  networkFixture('reels-enable');await uiLogin(page);owner=await account(browser,'e2e_follower');creator=Number((await (await req(owner,'me')).json()).me.id);
+  const file=path.join(tmp,'source.mp4');execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=s=320x480:r=24:d=2','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);
+  const token=(await (await req(owner,'p_up',{multipart:{media:{name:'source.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(file)},poster:{name:'poster.png',mimeType:'image/png',buffer:await png(page)}}})).json()).token;
+  pk=(await (await req(owner,'p_create',{data:post('Social acceptance '+attempt(),{media:[{token,alt:'Social acceptance'}]})})).json()).pk;
+  const read=async()=> (await (await req(ctx,'p_reel_get',{params:{pk}})).json());
+  priorRel=Number((await read()).reel_follow_rel)||0;if(priorRel)await req(ctx,'follow',{data:{id:creator,on:false}});
+  await page.reload();await page.goto('/#/reels/'+pk);const card=page.locator('.mp-reel[data-pk="'+pk+'"]');
+  const follow=card.getByRole('button',{name:'Follow e2e_follower',exact:true});await expect(follow).toBeVisible();await follow.click();
+  await expect(card.getByRole('button',{name:'Following e2e_follower',exact:true})).toHaveAttribute('aria-pressed','true');await expect.poll(async()=>Number((await read()).reel_follow_rel)).toBe(2);expect(new URL(page.url()).hash).toBe('#/reels/'+pk);
+  const like=card.getByRole('button',{name:'Like reel',exact:true});const baseline=Number((await read()).like_c);await expect(like).toHaveAttribute('aria-pressed','false');
+  await page.route(reactRequest,reject);try{await like.click();await expect(like).toBeEnabled();await expect(like).toHaveAttribute('aria-pressed','false');expect(Number((await read()).like_c)).toBe(baseline)}finally{await page.unroute(reactRequest,reject)}
+  await like.click();await expect(like).toHaveAttribute('aria-pressed','true');await expect.poll(async()=>Number((await read()).like_c)).toBe(baseline+1);await expect(like).toBeEnabled();
+  await like.click();await expect(like).toHaveAttribute('aria-pressed','false');await expect.poll(async()=>Number((await read()).like_c)).toBe(baseline);await expect(like).toBeEnabled();
+  // Clipboard adapter is deterministic across browser permission models; public navigation is real.
+  await page.evaluate(()=>{window.__mvCopied=null;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('Clipboard denied')}}})});
+  await card.getByRole('button',{name:'Share reel',exact:true}).click();const share=page.getByRole('dialog',{name:'Share post',exact:true});await share.getByRole('button',{name:'Copy link',exact:true}).click();const fallback=share.getByRole('textbox',{name:'Reel link'});await expect(fallback).toBeVisible();await expect(fallback).toHaveValue(base+'/r.php?pk='+pk);
+  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.__mvCopied=text}}})});
+  await share.getByRole('button',{name:'Copy link',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.__mvCopied)).toBe(base+'/r.php?pk='+pk);
+  const copied=await page.evaluate(()=>window.__mvCopied);await share.getByRole('button',{name:'Dismiss sheet'}).click();await page.goto(copied);await expect.poll(()=>new URL(page.url()).hash).toBe('#/reels/'+pk);await expect(card).toBeVisible();await expect(card.locator('video')).toHaveAttribute('src',/reel=1/);
+ }finally{await page.unroute(reactRequest,reject).catch(()=>{});if(creator&&priorRel!==undefined)try{await req(ctx,'follow',{data:{id:creator,on:priorRel>0}})}catch{}if(owner&&pk)try{await req(owner,'p_del',{data:{pk}})}catch{}networkFixture('reels-disable');if(owner)await owner.close();fs.rmSync(tmp,{recursive:true,force:true})}
+});
+
 test('Reel playback stress: measured preloaded frame, 200 selections, retry and skip',async({page,browser},testInfo)=>{
  test.skip(testInfo.project.name!=='chromium','Long media benchmark runs on desktop Chromium');test.setTimeout(300000);
  const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');

@@ -248,3 +248,5 @@ Phase 4.8 follow-up: release-inventory.sh explicitly requires and allowlists r.p
 Phase 4.9: update api.php, posts.js V133, index.html and sw.js V16 together. No migration or new notification type. Test real browser notification clicks, account switches and revocation in staging; do not deploy until full CI passes.
 
 Phase 4.9 follow-up: posts.php, posts.js V134 and matching index.html also changed. Existing transaction retry preserves committed side-effect order. No schema change. Pending browser verification; no deployment.
+
+Phase 4.10: acceptance audit and additional independent browser regression tests only. No runtime version or schema change. Do not deploy until full CI and staging device checks pass.
