@@ -426,6 +426,36 @@ function reelBufferedFor(video,seconds=.5){
  return false;
 }
 
+// Quality is an actual server rendition, not a promise to transcode on demand.
+function reelRenditions(available){return ['low','medium','original'].filter(q=>Array.isArray(available)&&available.includes(q))}
+function reelQualityLabel(q){return ({low:'360p',medium:'540p',original:'Original'})[q]||'Loading'}
+function reelNetworkQuality(available,preference,connection,sample,now,metadata){
+ const allowed=reelRenditions(available);if(!allowed.length)return null;
+ if(preference==='low')return allowed[0];
+ if(preference==='original')return allowed[allowed.length-1];
+ const n=connection||{},policy=reelPreloadPolicy(n,sample,now),measured=sample&&Number.isFinite(sample.mbps)&&now>=sample.at&&now-sample.at<=45000?sample.mbps:null;
+ const speed=measured??(Number.isFinite(n.downlink)&&n.downlink>0?n.downlink:null);
+ if(policy.low||speed!==null&&speed<1.5)return allowed[0];
+ // Original may have a much higher bitrate; allow headroom when known.
+ const bytes=Number(metadata?.bytes),duration=Number(metadata?.duration_ms),bitrate=bytes>0&&duration>0?bytes*8/duration/1000:null;
+ const strong=policy.depth===2&&speed!==null&&speed>=Math.max(4,bitrate===null?6:bitrate*1.6);
+ if(strong)return allowed[allowed.length-1];
+ return allowed.includes('medium')?'medium':allowed[0];
+}
+function reelRecentStalls(times,now){return (Array.isArray(times)?times:[]).filter(t=>Number.isFinite(t)&&t<=now&&now-t<=10000).slice(-8)}
+function reelAdaptDecision({available,loaded,preference,connection,sample,now,metadata,stallTimes,stableSince,lastSwitch,active,buffered}){
+ if(!active||preference!=='auto')return null;
+ const allowed=reelRenditions(available),at=allowed.indexOf(loaded);if(at<0||allowed.length<2)return null;
+ const target=reelNetworkQuality(allowed,'auto',connection,sample,now,metadata),to=allowed.indexOf(target),recent=reelRecentStalls(stallTimes,now);
+ if(recent.length>=2&&at>0)return allowed[Math.min(at-1,to<0?at-1:to)];
+ if(Number.isFinite(lastSwitch)&&now-lastSwitch<2000)return null;
+ if(to<at)return target;
+ // Upgrade at most one step after eight seconds of continuous healthy
+ // playback and no stalls in ten seconds; never on an unknown/weak link.
+ if(to>at&&buffered&&!recent.length&&Number.isFinite(stableSince)&&now-stableSince>=8000&&reelPreloadPolicy(connection,sample,now).depth===2)return allowed[at+1];
+ return null
+}
+
 async function reelLoadWithRetry(task,restart,alive,delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
  let retries=0,restarted=false;
  while(alive()){
@@ -632,12 +662,18 @@ function reelsView(pane,stamp,cfg,fresh=false){
 
 
  function qualityMenu(){
-  sheet('Reel video quality',m=>{m.append(node('p','mp-pad','Auto chooses an available rendition based on connection speed and buffering. Original is used when smaller renditions are unavailable.'));
-   for(const [value,label] of [['auto','Auto (recommended)'],['low','Data saver'],['medium','Balanced'],['original','Original']]){const b=btn(label,()=>{preference=value;quality.textContent=label.split(' ')[0];close();const x=entries[current];if(x){x.stalls=0;activate(x,true,true)}},'mp-btn');b.setAttribute('aria-pressed',String(preference===value));m.append(b)}});
+  sheet('Reel video quality',m=>{
+   const selected=entries[current],available=reelRenditions(selected?.available);
+   m.append(node('p','mp-pad','Current quality: '+reelQualityLabel(selected?.loaded)+'. '+(available.length===1?'Only '+reelQualityLabel(available[0])+' is available for this Reel. Data saver still limits preloading.':'Available: '+(available.length?available.map(reelQualityLabel).join(', '):'checking')+'. Auto adapts to connection and buffering.')));
+   for(const [value,label,short] of [['auto','Auto (recommended)','Auto'],['low','Data saver','Data'],['original','High quality','High']]){
+    const b=btn(label,()=>{preference=value;quality.textContent=short;close();const x=entries[current];if(x){x.stallTimes=[];x.stableSince=null;if(x.pending){x.ticket++;x.pending=false;x.pendingKind=null}activate(x,true,true)}maintainBuffers()},'mp-btn');
+    b.setAttribute('aria-pressed',String(preference===value));m.append(b)
+   }
+  });
   dialog?.addEventListener('mp-close',()=>queueMicrotask(()=>sync(true)),{once:true})
  }
  function releaseBuffer(x){
-  if(!x)return;x.cancelGesture?.();x.ticket=(x.ticket||0)+1;x.authorized=false;x.pending=false;x.pendingKind=null;clearTimeout(x.stallTimer);x.stallTimer=0;x.restore=null;x.seekIntent=null;x.clockProbe=null;x.sourceStarted=null;x.resetFirstFrame?.(true);const v=x.video;if(!v){x.loaded=null;return}v.pause();if(v.hasAttribute('src')){v.removeAttribute('src');v.load()}v.removeAttribute('poster');x.loaded=null;
+  if(!x)return;x.cancelGesture?.();x.ticket=(x.ticket||0)+1;x.authorized=false;x.pending=false;x.pendingKind=null;clearTimeout(x.stallTimer);x.stallTimer=0;x.restore=null;x.seekIntent=null;x.clockProbe=null;x.sourceStarted=null;x.stableSince=null;x.stallEpisode=false;x.resetFirstFrame?.(true);const v=x.video;if(!v){x.loaded=null;return}v.pause();if(v.hasAttribute('src')){v.removeAttribute('src');v.load()}v.removeAttribute('poster');x.loaded=null;
  }
  function recycleBuffer(x){if(!x)return;resetWatch(x);releaseBuffer(x);const v=x.video;if(!v)return;if(active===v)active=null;x.unbindVideo();pool.release(x)}
  function acquireBuffer(x){if(!x)return null;if(x.video)return x.video;let v=pool.acquire(x);if(!v){const victim=reelPoolVictim(entries,current,x);if(victim){recycleBuffer(victim);victim.prefetchFailed=false;v=pool.acquire(x)}}if(v)x.bindVideo(v);return v}
@@ -645,10 +681,10 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function playActive(x){if(alive()&&entries[current]===x&&x.authorized&&x.video&&!d.hidden&&!reelSheetBlocks(dialog,x.video)&&!x.pausedByUser()&&x.video.hasAttribute('src')&&!x.restore&&!x.seekIntent)x.video.play().catch(()=>{})}
  function setSource(x,q,activeMode,keepPosition=false){
   const v=x.video;if(x.loaded===q&&v.hasAttribute('src')){if(activeMode)playActive(x);x.revealFirstFrame?.();return}
-  const time=Number.isFinite(x.resumeAt)?x.resumeAt:keepPosition&&Number.isFinite(v.currentTime)?v.currentTime:0;resetWatch(x);v.pause();clearTimeout(x.stallTimer);x.stallTimer=0;x.loaded=q;x.restore=time>0?{time,active:activeMode}:null;
+  const intended=x.seekIntent?.time??x.resumeAt??x.restore?.time;const time=Number.isFinite(intended)?intended:keepPosition&&Number.isFinite(v.currentTime)?v.currentTime:0;resetWatch(x);v.pause();clearTimeout(x.stallTimer);x.stallTimer=0;x.seekIntent=null;x.stallEpisode=false;x.stableSince=null;x.lastSwitch=performance.now();x.loaded=q;x.restore=time>0?{time,active:activeMode}:null;
   x.resetFirstFrame?.(false);x.sourceStarted=performance.now();v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q+'&reel=1';v.load();if(activeMode&&!x.restore)playActive(x)
  }
- async function activate(x,activeMode,keepPosition=false){
+ async function activate(x,activeMode,keepPosition=false,target=null){
   if(!alive()||d.hidden||!x||!acquireBuffer(x))return;if(x.pending&&x.pendingKind===(activeMode?'active':'next'))return;
   const ticket=x.ticket=(x.ticket||0)+1;x.pending=true;x.pendingKind=activeMode?'active':'next';if(activeMode){x.authorized=false;x.video.pause()}
   try{
@@ -657,15 +693,31 @@ function reelsView(pane,stamp,cfg,fresh=false){
    const result=supplied||await get('p_reel_sources',{pk:x.p.pk});if(!alive()||x.ticket!==ticket||d.hidden||!entries.includes(x))return;
    if(activeMode&&entries[current]!==x||!activeMode&&(entries.indexOf(x)<=current||entries.indexOf(x)>current+preloadPolicy().depth)){if(!activeMode)recycleBuffer(x);return}
    const available=Array.isArray(result.qualities)?result.qualities.filter(q=>['original','low','medium'].includes(q)):[];if(!available.includes('original'))throw Error('Reel unavailable');
-   x.available=available;x.authorized=activeMode;const usable=available.filter(q=>!x.failedQualities?.has(q));const policy=preloadPolicy(),q=reelQuality(usable,policy.low&&(!activeMode||preference==='auto')?'low':preference,connection,x.stalls||0);if(!q)throw Error('No playable rendition');x.showPoster?.();setSource(x,q,activeMode,keepPosition);x.retry.hidden=true;
+   x.available=available;x.authorized=activeMode;const usable=available.filter(q=>!x.failedQualities?.has(q));const policy=preloadPolicy(),mode=!activeMode&&policy.low?'low':preference;let q=reelNetworkQuality(usable,mode,connection,throughput,performance.now(),x.p.reel_sources);if(target&&mode==='auto'&&usable.includes(target))q=target;else if(activeMode&&mode==='auto'&&!keepPosition&&usable.includes(x.loaded)&&reelRenditions(usable).indexOf(x.loaded)<=reelRenditions(usable).indexOf(q))q=x.loaded;if(!q)throw Error('No playable rendition');x.showPoster?.();setSource(x,q,activeMode,keepPosition);if(activeMode)quality.title='Current quality: '+reelQualityLabel(q);x.retry.hidden=true;
   }catch(e){if(alive()&&x.ticket===ticket){releaseBuffer(x);if(e?.status===404)x.clearPreview?.();x.retry.hidden=!activeMode;}}
   finally{if(x.ticket===ticket){x.pending=false;x.pendingKind=null}}
  }
- function networkChange(){if(!alive())return;const x=entries[current];if(x&&preference==='auto'&&x.authorized&&x.available){const next=reelQuality(x.available,preloadPolicy().low?'low':preference,connection,x.stalls||0);if(['low','medium','original'].indexOf(next)<['low','medium','original'].indexOf(x.loaded))activate(x,true,true)}maintainBuffers()}
- function stall(x){if(!x||x.stallTimer||!alive()||entries[current]!==x||!x.authorized||x.pausedByUser()||d.hidden||reelSheetBlocks(dialog,x.video))return;x.stallTimer=setTimeout(()=>{x.stallTimer=0;if(!alive()||entries[current]!==x||x.video.paused||x.video.readyState>=3||d.hidden||reelSheetBlocks(dialog,x.video))return;x.stalls=(x.stalls||0)+1;if(preference==='auto'&&x.available){const q=reelQuality(x.available,'auto',connection,x.stalls);if(['low','medium','original'].indexOf(q)<['low','medium','original'].indexOf(x.loaded))activate(x,true,true)}},1500)}
+ function maybeAdapt(x){
+  const v=x?.video,now=performance.now();
+  if(!v||!alive()||entries[current]!==x||d.hidden||dialog||navigator.onLine===false||!x.authorized||x.pending||x.restore||x.seekIntent||x.pausedByUser()||v.paused||v.seeking||v.error)return;
+  const buffered=reelBufferedFor(v,1.5);
+  if(buffered&&!x.stallEpisode){if(!Number.isFinite(x.stableSince))x.stableSince=now}else x.stableSince=null;
+  x.stallTimes=reelRecentStalls(x.stallTimes,now);
+  const next=reelAdaptDecision({available:x.available?.filter(q=>!x.failedQualities?.has(q)),loaded:x.loaded,preference,connection,sample:throughput,now,metadata:x.p.reel_sources,stallTimes:x.stallTimes,stableSince:x.stableSince,lastSwitch:x.lastSwitch,active:true,buffered});
+  if(next&&next!==x.loaded){x.stallTimes=[];x.stableSince=null;activate(x,true,true,next)}
+ }
+ function networkChange(){if(!alive())return;maybeAdapt(entries[current]);maintainBuffers()}
+ function stall(x){
+  if(!x?.video||x.stallTimer||x.stallEpisode||!alive()||entries[current]!==x||!x.authorized||x.pausedByUser()||d.hidden||reelSheetBlocks(dialog,x.video))return;
+  x.stableSince=null;x.stallTimer=setTimeout(()=>{
+   x.stallTimer=0;const v=x.video;
+   if(!alive()||entries[current]!==x||!v||v.paused||v.seeking||v.readyState>=3||d.hidden||x.pending||x.restore||x.seekIntent||x.pausedByUser()||reelSheetBlocks(dialog,v))return;
+   x.stallEpisode=true;const now=performance.now();x.stallTimes=[...reelRecentStalls(x.stallTimes,now),now].slice(-8);maybeAdapt(x)
+  },350)
+ }
  function maintainBuffers(){
   if(!alive()||current<0)return;
-  const selected=entries[current],v=selected?.video,policy=preloadPolicy(),depth=d.hidden?0:policy.depth;
+  const selected=entries[current],v=selected?.video,policy=preloadPolicy(),depth=d.hidden?0:policy.depth;maybeAdapt(selected);
   entries.forEach((x,i)=>{
    if(d.hidden||Math.abs(i-current)>3){if(x.video||x.pending)recycleBuffer(x);x.prefetchFailed=false;return}
    if(i!==current&&x.video){
@@ -785,24 +837,24 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function showHeart(hit){const r=cardEl.getBoundingClientRect();clearTimeout(burstTimer);burst.hidden=true;burst.style.left=Math.max(24,Math.min(r.width-24,hit.x-r.left))+'px';burst.style.top=Math.max(24,Math.min(r.height-24,hit.y-r.top))+'px';void burst.offsetWidth;burst.hidden=false;burstTimer=setTimeout(()=>{burst.hidden=true},650)}
  const gestures=createReelGesture({active:gestureActive,gesture:unlockSound,single:togglePlayback,double:hit=>{showHeart(hit);if(!p.reaction)like(true)},hold:()=>{const resume=!video.paused&&!manuallyPaused;holding=true;video.pause();showFeedback('Ⅱ');return resume},release:(resume,allowed)=>{holding=false;if(resume&&allowed&&gestureActive()&&!manuallyPaused)playActive(entries[current])}});
  function cancelGesture(){gestures.cancel(false);holding=false;clearTimeout(feedbackTimer);clearTimeout(burstTimer);clearTimeout(hintTimer);feedback.hidden=burst.hidden=hint.hidden=true}
- const retry=btn('Retry video',()=>{retry.hidden=true;manuallyPaused=false;const x=entry;if(entries[current]===x){releaseBuffer(x);x.stalls=0;x.failedQualities=null;x.clockRetried=false;x.seekRetry=false;activate(x,true)}},'mp-reel-retry');retry.hidden=true;const listeners=[['pointerdown',gestures.down],['pointermove',gestures.move],['pointerup',gestures.up],['pointercancel',()=>gestures.cancel(true)],['lostpointercapture',e=>{if(e.buttons)gestures.cancel(true)}],['pointerleave',e=>{if(e.pointerType==='mouse'&&e.buttons)gestures.cancel(true)}],['contextmenu',e=>e.preventDefault()]];
+ const retry=btn('Retry video',()=>{retry.hidden=true;manuallyPaused=false;const x=entry;if(entries[current]===x){releaseBuffer(x);x.stalls=0;x.stallTimes=[];x.stableSince=null;x.failedQualities=null;x.clockRetried=false;x.seekRetry=false;activate(x,true)}},'mp-reel-retry');retry.hidden=true;const listeners=[['pointerdown',gestures.down],['pointermove',gestures.move],['pointerup',gestures.up],['pointercancel',()=>gestures.cancel(true)],['lostpointercapture',e=>{if(e.buttons)gestures.cancel(true)}],['pointerleave',e=>{if(e.pointerType==='mouse'&&e.buttons)gestures.cancel(true)}],['contextmenu',e=>e.preventDefault()]];
  function bindVideo(v){
   video=v;entry.video=v;video.playsInline=true;video.loop=true;video.muted=muted;video.preload='none';video.setAttribute('aria-label',m.alt||'Reel video');video.setAttribute('playsinline','');video.setAttribute('webkit-playsinline','');video.defaultMuted=muted;video.muted=muted;
   for(const [name,fn] of listeners)video.addEventListener(name,fn);
-  video.ontimeupdate=paintProgress;video.onloadedmetadata=()=>{paintProgress()};video.onloadeddata=()=>{const x=entries.find(e=>e.video===video);if(x?.restore&&entries[current]===x&&x.authorized){const time=x.restore.time;x.restore=null;x.resumeAt=null;const retried=!!x.seekRetry;x.seekRetry=false;seekTo(x,time,retried)}else if(x&&entries[current]===x&&x.authorized)playActive(x);revealFirstFrame()};video.onseeked=()=>{if(entries[current]?.video===video){settleSeek();checkpoint(true);revealFirstFrame()}};video.onpause=()=>{paintPlayback();const x=entries.find(e=>e.video===video);resetWatch(x);const m=dialog;if(!alive()||entries[current]!==x||!reelSheetResumeAllowed(m,x,d.hidden)||m._mpReelPauseRecovery)return;m._mpReelPauseRecovery=true;requestAnimationFrame(()=>{if(alive()&&dialog===m&&entries[current]===x&&reelSheetResumeAllowed(m,x,d.hidden))playActive(x)})};video.onseeking=()=>{const x=entries.find(e=>e.video===video),w=x?.watch;if(w?.position!==null&&w?.ready&&eligibleBeforeSeek(x)&&video.currentTime<w.position&&reelWatchDelta(w.position,video.currentTime,performance.now()-w.clock,w.duration/1000)>0)return;resetWatch(x)};video.onplaying=()=>{const x=entries[current];if(x?.video===video){clearTimeout(x.stallTimer);x.stallTimer=0;beginWatch(x)}revealFirstFrame()};video.onwaiting=()=>stall(entries.find(e=>e.video===video));video.onplay=()=>{if(!alive()||entries[current]?.video!==video||!entries[current]?.authorized||d.hidden||reelSheetBlocks(dialog,video)||holding||manuallyPaused){video.pause();return}if(active&&active!==video)active.pause();active=video;paintPlayback();beginWatch(entries[current])};video.onerror=()=>{const x=entries.find(e=>e.video===video);if(alive()&&x&&entries[current]===x&&video.getAttribute('src')){const failed=x.loaded;x.failedQualities??=new Set();if(failed)x.failedQualities.add(failed);if(x.available?.some(q=>!x.failedQualities.has(q))&&!x.pending){activate(x,true,true);return}retry.hidden=false;x.authorized=false}};
+  video.ontimeupdate=paintProgress;video.onloadedmetadata=()=>{paintProgress()};video.onloadeddata=()=>{const x=entries.find(e=>e.video===video);if(x?.restore&&entries[current]===x&&x.authorized){const time=x.restore.time;x.restore=null;x.resumeAt=null;const retried=!!x.seekRetry;x.seekRetry=false;seekTo(x,time,retried)}else if(x&&entries[current]===x&&x.authorized)playActive(x);revealFirstFrame()};video.onseeked=()=>{if(entries[current]?.video===video){settleSeek();checkpoint(true);revealFirstFrame()}};video.onpause=()=>{paintPlayback();const x=entries.find(e=>e.video===video);resetWatch(x);const m=dialog;if(!alive()||entries[current]!==x||!reelSheetResumeAllowed(m,x,d.hidden)||m._mpReelPauseRecovery)return;m._mpReelPauseRecovery=true;requestAnimationFrame(()=>{if(alive()&&dialog===m&&entries[current]===x&&reelSheetResumeAllowed(m,x,d.hidden))playActive(x)})};video.onseeking=()=>{const x=entries.find(e=>e.video===video),w=x?.watch;if(w?.position!==null&&w?.ready&&eligibleBeforeSeek(x)&&video.currentTime<w.position&&reelWatchDelta(w.position,video.currentTime,performance.now()-w.clock,w.duration/1000)>0)return;resetWatch(x)};video.onplaying=()=>{const x=entries[current];if(x?.video===video){clearTimeout(x.stallTimer);x.stallTimer=0;x.stallEpisode=false;beginWatch(x)}revealFirstFrame()};video.onwaiting=video.onstalled=()=>stall(entries.find(e=>e.video===video));video.onplay=()=>{if(!alive()||entries[current]?.video!==video||!entries[current]?.authorized||d.hidden||reelSheetBlocks(dialog,video)||holding||manuallyPaused){video.pause();return}if(active&&active!==video)active.pause();active=video;paintPlayback();beginWatch(entries[current])};video.onerror=()=>{const x=entries.find(e=>e.video===video);if(alive()&&x&&entries[current]===x&&video.getAttribute('src')){const failed=x.loaded;x.failedQualities??=new Set();if(failed)x.failedQualities.add(failed);if(x.available?.some(q=>!x.failedQualities.has(q))&&!x.pending){activate(x,true,true);return}retry.hidden=false;x.authorized=false}};
   cardEl.prepend(video);paintProgress();paintPlayback();resetFirstFrame(false);if(preview.getAttribute('src'))video.poster=preview.getAttribute('src')
  }
  function unbindVideo(){
   if(!video)return;cancelGesture();resetFirstFrame(true);const v=video;
   for(const [name,fn] of listeners)v.removeEventListener(name,fn);
-  for(const name of ['timeupdate','loadedmetadata','loadeddata','seeked','pause','seeking','playing','waiting','play','error'])v['on'+name]=null;
+  for(const name of ['timeupdate','loadedmetadata','loadeddata','seeked','pause','seeking','playing','waiting','stalled','play','error'])v['on'+name]=null;
   v.remove();video=null;entry.video=null;paintProgress();paintPlayback()
  }
  rail.append(heart,comment,share,save,sound,details);cardEl.append(cover,info,rail,retry,playback,progress,feedback,burst,hint);scroller.append(cardEl);const entry={p,video:null,bindVideo,unbindVideo,resetFirstFrame,clearPreview,showPoster,revealFirstFrame,cardEl,paint,m,retry,resumeAt:resume?.time>0?resume.time:null,manualPause:()=>manuallyPaused,openComments:focus=>{comments(p,node('article'),focus,sheetPlayback);afterDialog()},pausedByUser:()=>manuallyPaused||holding,cancelGesture,ticket:0,authorized:false,loaded:null,stalls:0};entries.push(entry);paint()}
  function sync(force=false){
   if(!alive()||!initialDone||!entries.length)return;const slot=reelSheetOwns(dialog,entries[current]?.video)?current:reelVisibleSlot(scroller,entries,endCard);if(endCard&&slot>=entries.length){const prev=entries[current];resetWatch(prev);if(prev){prev.cancelGesture?.();prev.authorized=false;prev.video?.pause()}current=-1;clearTimeout(viewTimer);for(const x of entries)recycleBuffer(x);return}const best=Math.max(0,Math.min(entries.length-1,slot)),changed=best!==current;
-  if(changed){const prev=entries[current];resetWatch(prev);if(prev){prev.cancelGesture?.();prev.authorized=false;prev.video?.pause();if(prev.pending)releaseBuffer(prev)}current=best;entries[current].clockProbe=null;entries[current].clockRetried=false;entries[current].seekRetry=false}
-  const x=entries[current];if(d.hidden){maintainBuffers();return}if(!acquireBuffer(x))return;
+  if(changed){const prev=entries[current];resetWatch(prev);if(prev){prev.cancelGesture?.();prev.authorized=false;prev.video?.pause();if(prev.pending)releaseBuffer(prev)}current=best;entries[current].clockProbe=null;entries[current].clockRetried=false;entries[current].seekRetry=false;entries[current].stallTimes=[];entries[current].stableSince=null;entries[current].stallEpisode=false}
+  const x=entries[current];if(changed)quality.title='Current quality: '+reelQualityLabel(x.loaded);if(d.hidden){maintainBuffers();return}if(!acquireBuffer(x))return;
   if(reelSheetBlocks(dialog,x.video)){x.cancelGesture?.();x.video.pause()}else if(changed||force||!x.loaded&&!x.pending&&x.retry.hidden){if(changed||!x.authorized)activate(x,true);else playActive(x)}
   maintainBuffers();if(changed){clearTimeout(viewTimer);viewTimer=setTimeout(()=>{if(alive()&&!d.hidden&&entries[current]===x&&x.video&&!x.video.paused)record(x.p.pk)},1700)}
   compact();if(current>=entries.length-3&&!done&&!loadBlocked)load()

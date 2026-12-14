@@ -213,6 +213,29 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  console.log('PASS frozen media clock detection, loop progress, blocked playback and timer suspension')
 }
 {
+ const {reelNetworkQuality,reelAdaptDecision,reelRecentStalls,reelQualityLabel}=new Function(section('function reelPreloadPolicy(','async function reelLoadWithRetry(')+';return {reelNetworkQuality,reelAdaptDecision,reelRecentStalls,reelQualityLabel}')();
+ const available=['original','medium','low'],fast={effectiveType:'4g',downlink:12,rtt:50},weak={saveData:true},metadata={bytes:1000000,duration_ms:2000};
+ assert.equal(reelNetworkQuality(available,'auto',weak,null,10000,metadata),'low');
+ assert.equal(reelNetworkQuality(available,'auto',{},null,10000,metadata),'medium');
+ assert.equal(reelNetworkQuality(available,'auto',fast,{mbps:.8,at:10000},10000,metadata),'low');
+ assert.equal(reelNetworkQuality(available,'auto',fast,null,10000,metadata),'original');
+ assert.equal(reelNetworkQuality(available,'auto',fast,null,10000,{bytes:8000000,duration_ms:2000}),'medium');
+ assert.equal(reelNetworkQuality(['original'],'low',weak,null,10000,metadata),'original');
+ assert.equal(reelNetworkQuality(['medium','original'],'low',fast,null,10000,metadata),'medium');
+ assert.equal(reelNetworkQuality(available,'original',weak,null,10000,metadata),'original');
+ assert.equal(reelQualityLabel('low'),'360p');assert.equal(reelQualityLabel('medium'),'540p');
+ const state={available,loaded:'original',preference:'auto',connection:fast,now:12000,metadata,stallTimes:[3000,10000],stableSince:0,lastSwitch:0,active:true,buffered:true};
+ assert.equal(reelAdaptDecision(state),'medium');assert.equal(reelAdaptDecision({...state,stallTimes:[1000,10000]}),null);
+ assert.equal(reelAdaptDecision({...state,active:false}),null);assert.equal(reelAdaptDecision({...state,preference:'original'}),null);
+ assert.equal(reelAdaptDecision({...state,loaded:'low',stallTimes:[],stableSince:3000}),'medium');
+ assert.equal(reelAdaptDecision({...state,loaded:'low',stallTimes:[],stableSince:5000}),null);
+ assert.equal(reelAdaptDecision({...state,loaded:'low',stallTimes:[],stableSince:0,buffered:false}),null);
+ assert.equal(reelAdaptDecision({...state,loaded:'low',stallTimes:[],stableSince:0,connection:{}}),null);
+ assert.equal(reelAdaptDecision({...state,stallTimes:[],connection:weak}),'low');
+ assert.equal(reelRecentStalls([1,2000,12000,13000],12000).join(','),'2000,12000');
+ console.log('PASS adaptive quality actual renditions, two-stall downshift, stable active upgrade and manual preference')
+}
+{
  const {reelThroughputSample,reelPreloadPolicy,reelBufferedFor}=new Function(section('function reelThroughputSample(','async function reelLoadWithRetry(')+';return {reelThroughputSample,reelPreloadPolicy,reelBufferedFor}')();
  const fast={effectiveType:'4g',downlink:12,rtt:50};
  assert.deepEqual(reelPreloadPolicy(fast,null,1000),{depth:2,low:false});
