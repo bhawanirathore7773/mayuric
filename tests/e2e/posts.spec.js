@@ -598,6 +598,26 @@ test('Reel playback stress: measured preloaded frame, 200 selections, retry and 
   if(taskReport.tasks.length)expect(percentile(taskReport.tasks,.95),'long-task p95 budget on CI runner').toBeLessThan(300);
   expect(warm.length,'real preloaded selections must be observed').toBeGreaterThan(0);
   expect(percentile(warm,.95),'preloaded first-frame p95 target').toBeLessThan(200);
+  // Accessibility checks after timing collection so instrumentation does not affect benchmarks.
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.addScriptTag({path:require.resolve('axe-core')});
+  const audit=async selector=>page.evaluate(async selector=>(await axe.run(document.querySelector(selector),{runOnly:{type:'rule',values:['button-name','image-alt','aria-valid-attr','aria-valid-attr-value','aria-allowed-role','aria-hidden-focus','region','label']}})).violations.map(v=>({id:v.id,targets:v.nodes.map(n=>n.target)})),selector);
+  expect(await audit('.mp-reels')).toEqual([]);
+  const selected=()=>scroll.evaluate(el=>[...el.children].find(x=>x.dataset.pk&&Math.abs(x.getBoundingClientRect().top-el.getBoundingClientRect().top)<5)?.dataset.pk);
+  const oldPk=await selected();await scroll.focus();await page.keyboard.press('ArrowDown');await expect.poll(selected).not.toBe(oldPk);
+  await page.keyboard.press('k');await expect.poll(selected).toBe(oldPk);await page.keyboard.press('j');await expect.poll(selected).not.toBe(oldPk);await page.keyboard.press('ArrowUp');await expect.poll(selected).toBe(oldPk);
+  const keyCard=page.locator('.mp-reel[data-pk="'+oldPk+'"]'),player=keyCard.locator('video');
+  await expect.poll(()=>player.evaluate(v=>!v.paused&&v.readyState>=2)).toBe(true);
+  await expect(page.locator('.mp-reel-sr[role=status]')).toContainText('Reel by @');
+  await page.keyboard.press('Space');await expect.poll(()=>player.evaluate(v=>v.paused)).toBe(true);
+  await page.keyboard.press('Space');await expect.poll(()=>player.evaluate(v=>v.paused)).toBe(false);
+  const mute=await player.evaluate(v=>v.muted);await page.keyboard.press('m');await expect.poll(()=>player.evaluate(v=>v.muted)).not.toBe(mute);await page.keyboard.press('m');
+  const like=keyCard.getByRole('button',{name:'Like reel'}),prior=await like.getAttribute('aria-pressed');await page.keyboard.press('l');await expect(like).toHaveAttribute('aria-pressed',prior==='true'?'false':'true');
+  await page.keyboard.press('c');const sheet=page.getByRole('dialog',{name:'Comments'});await expect(sheet).toBeVisible();
+  expect(await audit('dialog[open]')).toEqual([]);
+  await page.keyboard.press('Escape');await expect(sheet).toHaveCount(0);await expect(scroll).toBeFocused();
+  const slider=keyCard.getByRole('slider',{name:'Seek reel'});await slider.focus();await page.keyboard.press('ArrowDown');expect(await selected()).toBe(oldPk);
+  await scroll.focus();await page.emulateMedia({reducedMotion:'no-preference'});
   // Kill only one real Reel media URL; all auth/source requests stay real.
   const failed=await scroll.evaluate(el=>{const children=[...el.children].filter(x=>x.dataset.pk),at=children.findIndex(x=>Math.abs(x.getBoundingClientRect().top-el.getBoundingClientRect().top)<5);return children[at+1]?.dataset.pk});
   expect(failed).toBeTruthy();let failures=0;

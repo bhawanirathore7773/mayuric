@@ -18,7 +18,7 @@ function rb_report($label,$version,$samples){
  return $result;
 }
 $baseline=getenv('MV_REEL_BENCH_BASELINE');$versions=$baseline?['before','after']:['after'];
-$benchOwner=10013;$benchPost=q('SELECT id,pk FROM mv_posts WHERE user_id=? AND audience=0 AND sensitive=0 ORDER BY id LIMIT 1',[$benchOwner])->fetch();
+$benchOwner=10013;$benchPost=q('SELECT id,pk FROM mv_posts WHERE user_id=? AND audience=0 AND `sensitive`=0 ORDER BY id LIMIT 1',[$benchOwner])->fetch();
 $mediaDir=sys_get_temp_dir().'/mv-reels-bench-'.bin2hex(random_bytes(12));if(!mkdir($mediaDir,0700))throw new RuntimeException('Benchmark temp dir unavailable');
 $mediaFile=$mediaDir.'/'.str_repeat('d',32).'.mp4';
 $blob=str_repeat('0123456789abcdef',524288);if(file_put_contents($mediaFile,$blob)!==strlen($blob))throw new RuntimeException('Benchmark file unavailable');unset($blob);

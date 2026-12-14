@@ -441,3 +441,4 @@ assert.equal(wellbeingElapsed(0,6000,true,true),0);
 assert.equal(wellbeingElapsed(1000,3601000,true,true),0);
 assert.equal(wellbeingElapsed(6000,1000,true,true),0);
 console.log('PASS wellbeing counts only consecutive active samples and discards hidden/background gaps');
+const reelShortcut=new Function(section('function reelShortcut(','function reelsView(')+';return reelShortcut')();for(const [key,action] of [['ArrowDown','next'],['J','next'],['ArrowUp','previous'],['k','previous'],[' ','play'],['M','mute'],['L','like'],['C','comments']]){assert.equal(reelShortcut(key),action);assert.equal(reelShortcut(key,true),null)}assert.equal(reelShortcut('Tab'),null);assert.equal(reelShortcut('Escape'),null);console.log('PASS focused Reel shortcut mapping and blocked inputs');

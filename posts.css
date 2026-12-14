@@ -335,3 +335,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Explore mosaic: each group is two columns wide on the left, with two stacked tiles on the right. */
 .mp-grid.mp-explore-mosaic{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:auto;gap:3px;align-items:stretch}.mp-explore-mosaic>.mp-tile{aspect-ratio:9/16;min-width:0;min-height:0;border-radius:0}.mp-explore-mosaic>.mp-tile:nth-child(3n+1){grid-column:span 2;grid-row:span 2;aspect-ratio:9/16}.mp-explore-mosaic>.mp-tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.mp-explore-tabs{margin-bottom:8px}
+/* Phase 9.3: nonvisual route status and explicit keyboard focus. */
+.mp-reel-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}.mp-reel-scroll:focus-visible{outline:2px solid #fff;outline-offset:-3px}
+@media(prefers-reduced-motion:reduce){.mp-reel-scroll{scroll-behavior:auto!important}.mp-reel-heart-burst,.mp-reel-feedback,.mp-reel-volume-hint{animation:none!important;transition:none!important}}
