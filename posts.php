@@ -964,7 +964,7 @@ function p_discover_where($uid) {
 function p_reel_tabs_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_tabs_on'")->fetchColumn()==='1';}
 function p_reel_rank_where($uid,$reels){
  if($reels&&p_reel_tabs_enabled())return p_discovery_public_where($uid).' AND p.user_id<>'.(int)$uid.p_reel_control_gate($uid);
- return p_discover_where($uid);
+ return p_discover_where($uid).($reels?p_reel_report_gate():'');
 }
 function p_reel_social_where($uid,$feed){
  $u=(int)$uid;
@@ -1398,8 +1398,14 @@ function p_reel_control_save($uid,$prefs){
   $r=json_decode($row['ranked'],true);if(isset($r[0]['ranker_version']))q('DELETE FROM mv_post_discovery WHERE token=? AND user_id=?',[$row['token'],$uid]);
  }
 }
+// Pending review with three distinct active reporter accounts limits distribution,
+ // not direct access or publication. The reports primary key deduplicates actors.
+ // A moderator clearance (state=1) releases this gate until a fresh report reopens it.
+function p_reel_report_gate(){
+ return " AND NOT EXISTS(SELECT 1 FROM mv_post_review rr WHERE rr.target_type=0 AND rr.target_id=p.id AND rr.state=0 AND EXISTS(SELECT 1 FROM mv_post_reports rp JOIN users ru ON ru.id=rp.reporter AND ru.act=1 WHERE rp.target_type=0 AND rp.target_id=rr.target_id AND rp.reporter<>p.user_id LIMIT 2,1))";
+}
 function p_reel_control_gate($uid){
- if(!p_reel_controls_enabled())return '';$prefs=p_reel_control_read($uid);$where='';
+ $where=p_reel_report_gate();if(!p_reel_controls_enabled())return $where;$prefs=p_reel_control_read($uid);
  // All values stored by validated server mutations; hex literals avoid SQL interpolation hazards.
  foreach(['reel'=>'p.pk','creator'=>'p.user_id'] as $scope=>$column){
   $vals=[];foreach($prefs['excluded'] as $item)if(($item['scope']??null)===$scope){$v=(string)$item['value'];if($scope==='creator'&&ctype_digit($v))$vals[]=(string)(int)$v;elseif($scope==='reel'&&preg_match('/^[A-Za-z0-9]{11}$/D',$v))$vals[]="X'".bin2hex($v)."'";}
@@ -2446,8 +2452,14 @@ function posts_action($a,$in,$post) {
    if($a==='p_cmt_like'){if($c['hidden'])err('Comment unavailable',404);$on=!empty($in['on']);$n=$on?q('INSERT IGNORE INTO mv_post_comment_likes VALUES(?,?)',[$cid,$uid])->rowCount():q('DELETE FROM mv_post_comment_likes WHERE comment_id=? AND user_id=?',[$cid,$uid])->rowCount();if($n)q('UPDATE mv_post_comments SET like_c=GREATEST(CAST(like_c AS SIGNED)+?,0) WHERE id=?',[$on?1:-1,$cid]);}
    if($a==='p_cmt_pin'){if($uid!=$to)err('Not allowed',403);if(!empty($in['on'])&&($c['parent_id']||$c['hidden']))err('Only visible top-level comments can be pinned',409);if(!empty($in['on']))q('UPDATE mv_post_comments SET pinned=0 WHERE post_id=?',[$id]);q('UPDATE mv_post_comments SET pinned=? WHERE id=?',[!empty($in['on'])?1:0,$cid]);}break;
  case 'p_report':
-   $reason=p_text($in['reason']??'',24);if(!in_array($reason,['spam','harassment','violence','nudity','other'],true))err('Choose a report reason');$cid=p_comment_id($in['comment']??0,true);if($cid){$author=q('SELECT c.user_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$id])->fetchColumn();if(!$author)err('Comment unavailable',404);if((int)$author===$uid)err('Cannot report your own comment');}
-   if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid){if($fresh)p_reel_mutation_event($reelContext,$uid,$id,'report');q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);}break;
+   $reason=p_text($in['reason']??'',24);$cid=p_comment_id($in['comment']??0,true);
+   $reelReasons=['hate_speech','dangerous_acts','misinformation','impersonation','copyright','self_harm'];
+   $reelReport=($in['reel']??false)===true;
+   if($reelReport||in_array($reason,$reelReasons,true)){
+    if($cid||!p_reels_enabled()||!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND a.act=1 AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter(),[$id])->fetchColumn())err('Reel unavailable',404);
+   }
+   if(!in_array($reason,array_merge(['spam','harassment','violence','nudity','other'],$reelReasons),true))err('Choose a report reason');if($cid){$author=q('SELECT c.user_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$id])->fetchColumn();if(!$author)err('Comment unavailable',404);if((int)$author===$uid)err('Cannot report your own comment');}
+   if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid){if($fresh)p_reel_mutation_event($reelContext,$uid,$id,'report');q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);}$result=['ok'=>1,'reported'=>true,'hidden'=>!$cid];break;
  default:err('Unknown posts action',404);
  }
  if($notify)array_unshift($targets,$to);$db->commit();p_push_many($targets,$result);
