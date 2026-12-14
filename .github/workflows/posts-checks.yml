@@ -148,6 +148,10 @@ jobs:
         working-directory: tests/e2e
         run: |
           npm install --ignore-scripts --no-audit --no-fund
+          # Browser dependencies come from Ubuntu; unrelated Microsoft repo can return 403 on hosted runners.
+          for source in /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q 'packages.microsoft.com/ubuntu/24.04/prod' "$source"; then sudo mv "$source" "$source.mayuric-disabled"; fi
+          done
           npx --no-install playwright install --with-deps ${{ matrix.engine }}
           if [ '${{ matrix.engine }}' = chromium ]; then
             npx --no-install playwright install chrome
