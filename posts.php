@@ -1038,7 +1038,7 @@ function p_reel_event_rows($in){
  $generation=$in['generation']??null;if(!is_int($generation)||$generation<0||$generation>4294967295)err('Invalid event generation');
  p_key($in['session']??'');$rows=$in['rows']??null;
  if(!is_array($rows)||!array_is_list($rows)||count($rows)<1||count($rows)>20)err('Invalid Reel event batch');
- $types=['impression','view_start','comment_open','share_open','profile_open','audio_open','fast_skip'];
+ $types=['impression','view_start','comment_open','share_open','profile_open','audio_open','fast_skip','mute','unmute'];
  $seen=[];
  foreach($rows as $r){
   if(!is_array($r)||count($r)!==(array_key_exists('rank_token',$r)?5:4)||!is_string($r['pk']??null)||!preg_match('/^[A-Za-z0-9]{11}$/D',$r['pk'])||!in_array($r['type']??null,$types,true))err('Invalid Reel event');
@@ -1121,6 +1121,13 @@ function p_reel_watch_actions($a,$in,$uid){
 // Phase 3.2 opt-in, independently reversible; Home/Explore and social tabs unchanged.
 function p_reel_sources_enabled(){return p_reel_tabs_enabled()&&(string)q("SELECT v FROM settings WHERE k='mv_reel_sources_on'")->fetchColumn()==='1';}
 function p_reel_follow_expr($uid){$u=(int)$uid;return "EXISTS(SELECT 1 FROM follows rf WHERE rf.follower_id=$u AND rf.followee_id=p.user_id AND rf.status=1)";}
+// Timestamped trending candidate retrieval: bounded recent sample, per-viewer/post
+// contribution capped; ranking quality itself still reads incremental stats.
+function p_reel_trending_ids($now){
+ $now=(int)$now;
+ return q("SELECT hits.post_id FROM (SELECT e.post_id,e.user_id,MAX(CASE WHEN e.ts>=? THEN CASE e.event_type WHEN 'share' THEN 3 WHEN 'save' THEN 3 WHEN 'comment' THEN 2 WHEN 'like' THEN 1 ELSE 0 END ELSE 0 END) recent_weight,MAX(CASE e.event_type WHEN 'share' THEN 3 WHEN 'save' THEN 3 WHEN 'comment' THEN 2 WHEN 'like' THEN 1 ELSE 0 END) window_weight FROM (SELECT post_id,user_id,event_type,ts FROM mv_post_reel_events WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 10000) e JOIN mv_posts ep ON ep.id=e.post_id JOIN users eu ON eu.id=e.user_id WHERE e.user_id<>ep.user_id AND e.event_type IN ('like','comment','share','save') GROUP BY e.post_id,e.user_id) hits GROUP BY hits.post_id ORDER BY SUM(hits.recent_weight)*3+SUM(hits.window_weight) DESC,hits.post_id DESC LIMIT 400",[$now-86400,$now-259200,$now])->fetchAll(PDO::FETCH_COLUMN);
+}
+
 function p_reel_candidate_sources($uid,$generation,$now,$history,$authors,$tracks){
  $u=(int)$uid;$now=(int)$now;
  $where=p_discovery_public_where($u).p_reel_filter()." AND p.user_id<>$u".p_reel_unseen($u,$generation).p_reel_control_gate($u);
@@ -1136,8 +1143,15 @@ function p_reel_candidate_sources($uid,$generation,$now,$history,$authors,$track
  if($tracks){$clauses[]='EXISTS(SELECT 1 FROM mv_post_music pm WHERE pm.post_id=p.id AND pm.track IN ('.implode(',',array_fill(0,count($tracks),'?')).'))';$args=array_merge($args,$tracks);}
  $pools['interest']=$clauses?q($select.' AND p.publish_at BETWEEN ? AND ? AND ('.implode(' OR ',$clauses).')'.$recent,array_merge([$now-2592000,$now],$args))->fetchAll():[];
  $pools['followed']=q($select.' AND p.publish_at BETWEEN ? AND ? AND '.$follow.$recent,[$now-2592000,$now])->fetchAll();
- // Engagement per hour is a proxy until timestamped events/stats are available in 3.3/3.4.
- $pools['trending']=q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY '.$eng.'/GREATEST(1,(?-p.publish_at)/3600) DESC,p.publish_at DESC,p.id DESC LIMIT 200',[$now-259200,$now,$now])->fetchAll();
+ // Timestamped engagement in the last 24/72 hours, including older active Reels.
+ $trending=[];
+ if(p_reel_events_enabled()){
+  $ids=p_reel_trending_ids($now);
+  if($ids){$ph=implode(',',array_fill(0,count($ids),'?'));$by=array_column(q($select.' AND p.id IN ('.$ph.')',$ids)->fetchAll(),null,'id');foreach($ids as $id)if(isset($by[$id])){$trending[$id]=$by[$id];if(count($trending)>=200)break;}}
+ }
+ // Cold-start fallback fills unused slots; current visibility is checked in both paths.
+ if(count($trending)<200)foreach(q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY '.$eng.'/GREATEST(1,(?-p.publish_at)/3600) DESC,p.publish_at DESC,p.id DESC LIMIT 200',[$now-259200,$now,$now])->fetchAll() as $r){$trending[$r['id']]=$r;if(count($trending)>=200)break;}
+ $pools['trending']=array_values($trending);
  $freshOrder=p_reel_explore_enabled()?'COALESCE((SELECT rs.impressions FROM mv_post_reel_stats rs WHERE rs.post_id=p.id),0) ASC,':'p.view_c ASC,';
  $pools['fresh']=q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY '.$freshOrder.'p.publish_at DESC,p.id DESC LIMIT 200',[$now-604800,$now])->fetchAll();
  // The existing widening flag still governs older discovery.

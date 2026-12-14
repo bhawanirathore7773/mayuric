@@ -222,3 +222,5 @@ Phase 3.9: `mv_reel_controls_on=0` default, requires Ranker V2; bounded per-user
 Phase 3.10 tooling: `tools/reel-ranker-eval.php` is CLI-only, requires explicit disposable `mayuric_ci` DSN and confirmation; use sanitized snapshots, not production. Tests/tools are not runtime upload files. No new schema or JS revision. Run CI before any feature enablement.
 
 Phase 3.11 pass 1: JS 121 cache bump; no schema migration. Keep recommendation feature flags off until full green CI and staging/physical-device acceptance. No deployment.
+
+Phase 3.11 pass 2: JS 122; sampled recent-event trending and audio/sound observation wiring. Earlier benchmark passed on JS 121 commit, rerun full CI against this head. Do not enable flags or deploy before staging acceptance.

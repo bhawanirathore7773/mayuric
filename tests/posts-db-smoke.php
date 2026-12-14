@@ -781,6 +781,18 @@ $save=['pk'=>$tabKeys[971],'on'=>true];action(970,'p_save',$save);action(970,'p_
 action(970,'p_hide',['pk'=>$tabKeys[971],'reel_feedback'=>'not_interested']);
 $eventCounts=array_column(q('SELECT event_type,COUNT(*) n FROM mv_post_reel_events WHERE user_id=970 GROUP BY event_type')->fetchAll(),'n','event_type');
 foreach(['impression','like','unlike','share','comment','save','not_interested'] as $type)check((int)($eventCounts[$type]??0)===1,'Committed Reel event once: '.$type);
+$soundBatch=$batch;$soundBatch['rows']=[];
+foreach(['mute','unmute','audio_open'] as $type)$soundBatch['rows'][]=['key'=>bin2hex(random_bytes(16)),'session'=>str_repeat('b',32),'pk'=>$tabKeys[972],'type'=>$type];
+check(action(970,'p_reel_events',$soundBatch)['accepted']===3,'Sound and audio observations accepted through bounded queue');
+action(970,'p_reel_events',$soundBatch);
+check((int)q("SELECT COUNT(*) FROM mv_post_reel_events WHERE user_id=970 AND event_type IN ('mute','unmute','audio_open')")->fetchColumn()===3,'Sound and audio observations idempotent');
+$trendId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[973]])->fetchColumn();
+$privateTrendId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[974]])->fetchColumn();
+foreach([$trendId,$privateTrendId] as $postId)foreach([970,971,972] as $viewer)q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$viewer,bin2hex(random_bytes(16)),$postId,bin2hex(random_bytes(16)),0,'share',1]);
+check(in_array((string)$trendId,array_map('strval',p_reel_trending_ids(time())),true),'Timestamped trending includes recent engagement');
+$trendPools=p_reel_candidate_sources(970,p_reel_epoch(970),time(),[],[],[]);
+check(in_array($tabKeys[973],array_column($trendPools['trending'],'pk'),true)&&!in_array($tabKeys[974],array_column($trendPools['trending'],'pk'),true),'Trending rechecks public eligibility');
+q('DELETE FROM mv_post_reel_events WHERE post_id IN (?,?) AND event_type=?',[$trendId,$privateTrendId,'share']);
 $statId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[971]])->fetchColumn();
 $stat=q('SELECT * FROM mv_post_reel_stats WHERE post_id=?',[$statId])->fetch();
 foreach(['impressions','likes','unlikes','shares','comments','saves','negative_events'] as $col)check((int)$stat[$col]===1,'Incremental event stats once: '.$col);
