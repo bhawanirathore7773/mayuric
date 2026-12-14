@@ -283,7 +283,7 @@ case 'follow':
  if(!$post)err('POST required',405);rl('f:'.$uid,30,60);$t=(int)($in['id']??0);
  if($t===$uid||$t<1)err("You can't do that",403);
  $desired=array_key_exists('on',$in)?(bool)$in['on']:null;
- $result=mv_db_transaction(function()use($uid,$t,$desired){
+ $result=mv_db_transaction(function()use($uid,$t,$desired,$in){
   mv_lock_accounts($uid,$t);if(is_blocked($uid,$t))err("You can't do that",403);
   $old=q('SELECT status FROM follows WHERE follower_id=? AND followee_id=? FOR UPDATE',[$uid,$t])->fetchColumn();
   $on=$desired??($old===false);
@@ -291,7 +291,7 @@ case 'follow':
   if($old!==false)return ['rel'=>(int)$old+1,'push'=>false];
   $pv=(int)q('SELECT priv FROM users WHERE id=?',[$t])->fetchColumn();
   q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',[$uid,$t,$pv?0:1]);
-  notify($t,$pv?'freq':'follow',$uid);if(!$pv)milestone($t);
+  notify($t,$pv?'freq':'follow',$uid);if(!$pv){milestone($t);p_reel_follow_event($uid,$t,$in);}
   return ['rel'=>$pv?1:2,'push'=>true];
  });
  $state=mv_follow_state($uid,$t);if($result['push']){finish($state);set_time_limit(20);try{push_to($t);}catch(Throwable $e){}exit;}out($state);

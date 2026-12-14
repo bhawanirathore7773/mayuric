@@ -1047,6 +1047,16 @@ function p_reel_event_rows($in){
  }
  return [$generation,$rows];
 }
+// Adaptive attribution is limited to immutable delivered page boundaries.
+function p_reel_delivered_count($ranked){
+ $n=count($ranked);if(empty($ranked[0]['session_adapt']))return $n;
+ $end=0;while($end<$n&&isset($ranked[$end]['page_end'])){$next=(int)$ranked[$end]['page_end'];if($next<=$end||$next>$n)break;$end=$next;}return $end;
+}
+function p_reel_rank_event_index($ranked,$pk,$generation){
+ $end=p_reel_delivered_count($ranked);
+ for($k=0;$k<$end;$k++){if($ranked[$k]['pk']!==$pk)continue;if(!empty($ranked[$k]['session_adapt'])&&(int)($ranked[$k]['session_generation']??-1)!==$generation)return null;return $k;}return null;
+}
+
 function p_reel_events_action($in,$uid){
  global $db;
  if(!p_reels_enabled()||!p_reel_events_enabled())err('Reel events unavailable',503);
@@ -1055,17 +1065,30 @@ function p_reel_events_action($in,$uid){
  $db->beginTransaction();mv_lock_accounts($uid);if($generation!==p_reel_epoch($uid))err('Refresh Reels',409);
  $keys=array_values(array_unique(array_column($rows,'pk')));$ph=implode(',',array_fill(0,count($keys),'?'));
  $visible=q('SELECT p.id,p.pk,p.user_id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter(),$keys)->fetchAll();
- $ids=array_column($visible,null,'pk');$accepted=0;$rankCache=[];
+ $ids=array_column($visible,null,'pk');$accepted=0;$rankCache=[];$dirty=[];
  foreach($rows as $r){
   if(!isset($ids[$r['pk']]))continue;
-  $row=$ids[$r['pk']];$value=1;if($r['type']==='impression'){$value=0;$token=$r['rank_token']??null;if($token!==null){if(!array_key_exists($token,$rankCache)){$frozen=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-3600',[$token,$uid])->fetchColumn();$rankCache[$token]=$frozen?array_column(json_decode($frozen,true,512,JSON_THROW_ON_ERROR),'ranker_version','pk'):[];}$value=(int)($rankCache[$token][$r['pk']]??0);}}
-  $inserted=q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE event_key=event_key',[$uid,$r['key'],$row['id'],$r['session'],$generation,$r['type'],$value])->rowCount();if($inserted===1&&(int)$row['user_id']!==(int)$uid)p_reel_stats_event($row['id'],$r['type']);$accepted++;
+  $row=$ids[$r['pk']];$value=1;$token=null;$rankIndex=null;
+  if($r['type']==='impression'){$value=0;$token=$r['rank_token']??null;if($token!==null){
+   if(!array_key_exists($token,$rankCache)){$frozen=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800 FOR UPDATE',[$token,$uid])->fetchColumn();$rankCache[$token]=$frozen?json_decode($frozen,true,512,JSON_THROW_ON_ERROR):[];}
+   $rankIndex=p_reel_rank_event_index($rankCache[$token],$r['pk'],$generation);
+   if($rankIndex!==null){$entry=$rankCache[$token][$rankIndex];if(!isset($entry['event_session'])||$entry['event_session']===$r['session'])$value=(int)($entry['ranker_version']??0);else $rankIndex=null;}
+  }}
+  $inserted=q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE event_key=event_key',[$uid,$r['key'],$row['id'],$r['session'],$generation,$r['type'],$value])->rowCount();if($inserted===1){if((int)$row['user_id']!==(int)$uid)p_reel_stats_event($row['id'],$r['type']);if($rankIndex!==null&&!empty($rankCache[$token][$rankIndex]['session_adapt'])&&!isset($rankCache[$token][$rankIndex]['event_session'])){$rankCache[$token][$rankIndex]['event_session']=$r['session'];$dirty[$token]=true;}}$accepted++;
  }
+ foreach($dirty as $token=>$_)q('UPDATE mv_post_discovery SET ranked=? WHERE token=? AND user_id=?',[json_encode($rankCache[$token],JSON_THROW_ON_ERROR),$token,$uid]);
  $db->commit();out(['ok'=>1,'accepted'=>$accepted]);
 }
 
 // Capture public Reel mutations at the authoritative transaction boundary.
 // A client observation cannot impersonate a committed like/comment/share/report.
+function p_reel_follow_event($uid,$target,$in){
+ $pk=$in['reel_pk']??null;$session=$in['reel_session']??null;
+ if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!is_string($session)||!preg_match('/^[a-f0-9]{32}$/D',$session)||!p_enabled()||!p_reels_enabled()||!p_reel_events_enabled())return;
+ $id=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND p.user_id=? AND p.user_id<>? AND '.p_discovery_public_where($uid).p_reel_filter(),[$pk,$target,$uid])->fetchColumn();
+ if(!$id)return;
+ p_reel_mutation_event(['generation'=>p_reel_epoch($uid),'session'=>$session],$uid,$id,'follow_from_reel');
+}
 function p_reel_mutation_context($uid,$id,$action,$in){
  if(!in_array($action,['p_react','p_save','p_col_item','p_cmt_add','p_share','p_story','p_hide','p_report'],true)||!p_reels_enabled()||!p_reel_events_enabled())return null;
  if(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND p.user_id<>? AND '.p_discovery_public_where($uid).p_reel_filter(),[$id,$uid])->fetchColumn())return null;
@@ -1381,15 +1404,15 @@ function p_reel_session_adjust($topics,$skips,$good){
  return $up-$down;
 }
 function p_reel_session_signals($uid,$generation,$created,$prefix){
- $keys=array_values(array_unique(array_column($prefix,'pk')));$skip=[];$good=[];if(!$keys)return [$skip,$good];
+ $pairs=[];foreach($prefix as $r)if(is_string($r['event_session']??null)&&preg_match('/^[a-f0-9]{32}$/D',$r['event_session']))$pairs[$r['event_session']]=$r['pk'];$keys=array_keys($pairs);$skip=[];$good=[];if(!$keys)return [$skip,$good];
  $u=(int)$uid;$ph=implode(',',array_fill(0,count($keys),'?'));
  $gate=p_discovery_public_where($u).p_reel_filter().' AND p.user_id<>'.$u;
- // Bounded same-account/generation signals, after this feed started, from its served prefix.
- $watches=q('SELECT w.post_id,w.watch_ms,w.duration_ms FROM mv_post_reel_watches w JOIN mv_posts p ON p.id=w.post_id JOIN users a ON a.id=p.user_id WHERE w.user_id=? AND w.generation=? AND w.created>=? AND p.pk IN ('.$ph.') AND '.$gate.' ORDER BY w.updated DESC LIMIT 120',array_merge([$u,$generation,$created],$keys))->fetchAll();
- $events=q("SELECT e.post_id FROM mv_post_reel_events e JOIN mv_posts p ON p.id=e.post_id JOIN users a ON a.id=p.user_id WHERE e.user_id=? AND e.generation=? AND e.ts>=? AND e.event_type='fast_skip' AND p.pk IN (".$ph.") AND ".$gate.' ORDER BY e.ts DESC LIMIT 120',array_merge([$u,$generation,$created],$keys))->fetchAll();
+ // Bounded same-account/generation signals from impression-bound served watch sessions.
+ $watches=q('SELECT w.post_id,w.watch_ms,w.duration_ms,w.session_key,p.pk FROM mv_post_reel_watches w JOIN mv_posts p ON p.id=w.post_id JOIN users a ON a.id=p.user_id WHERE w.user_id=? AND w.generation=? AND w.created>=? AND w.session_key IN ('.$ph.') AND '.$gate.' ORDER BY w.updated DESC LIMIT 120',array_merge([$u,$generation,$created],$keys))->fetchAll();
+ $events=q("SELECT e.post_id,e.session_key,p.pk FROM mv_post_reel_events e JOIN mv_posts p ON p.id=e.post_id JOIN users a ON a.id=p.user_id WHERE e.user_id=? AND e.generation=? AND e.ts>=? AND e.event_type='fast_skip' AND e.session_key IN (".$ph.") AND ".$gate.' ORDER BY e.ts DESC LIMIT 120',array_merge([$u,$generation,$created],$keys))->fetchAll();
  $skipped=[];$completed=[];
- foreach($events as $e)$skipped[$e['post_id']]=true;
- foreach($watches as $w){$ratio=$w['watch_ms']/max(1,$w['duration_ms']);if($ratio>=.95)$completed[$w['post_id']]=max($completed[$w['post_id']]??0,$ratio>=2?1.0:.65);}
+ foreach($events as $e)if(($pairs[$e['session_key']]??null)===$e['pk'])$skipped[$e['post_id']]=true;
+ foreach($watches as $w){if(($pairs[$w['session_key']]??null)!==$w['pk'])continue;$ratio=$w['watch_ms']/max(1,$w['duration_ms']);if($ratio>=.95)$completed[$w['post_id']]=max($completed[$w['post_id']]??0,$ratio>=2?1.0:.65);}
  $ids=array_values(array_unique(array_merge(array_keys($skipped),array_keys($completed))));
  if(!$ids)return [$skip,$good];$ph=implode(',',array_fill(0,count($ids),'?'));
  foreach(q('SELECT DISTINCT post_id,tag FROM mv_post_tags WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $r){
@@ -1587,6 +1610,7 @@ function p_reel_variant_available($name,$quality){
 }
 function p_reel_cards($rows,$uid){
  $cards=p_cards($rows,$uid);if(!$cards)return $cards;
+ if(p_reel_events_enabled()){$authors=array_values(array_unique(array_column($rows,'user_id')));$ph=implode(',',array_fill(0,count($authors),'?'));$follows=array_fill_keys(q('SELECT followee_id FROM follows WHERE follower_id=? AND status=1 AND followee_id IN ('.$ph.')',array_merge([$uid],$authors))->fetchAll(PDO::FETCH_COLUMN),true);foreach($cards as &$card)$card['reel_followed']=isset($follows[$card['user_id']]);unset($card);}
  if(p_reel_controls_enabled()){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$topics=[];foreach(q('SELECT t.post_id,t.tag FROM mv_post_tags t JOIN mv_posts p ON p.id=t.post_id JOIN users a ON a.id=p.user_id WHERE t.post_id IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter().' ORDER BY t.post_id,t.tag',$ids)->fetchAll() as $r)$topics[$r['post_id']][]=$r['tag'];$byPk=array_column($rows,'id','pk');foreach($cards as &$card)$card['reel_topics']=array_slice($topics[$byPk[$card['pk']]]??[],0,12);unset($card);}
  if(!p_reel_meta_enabled())return $cards;
  $keys=array_column($rows,'id');if(count($keys)>12)return $cards;$ph=implode(',',array_fill(0,count($keys),'?'));
