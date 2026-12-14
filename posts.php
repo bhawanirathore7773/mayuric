@@ -53,7 +53,7 @@ function p_migration_issues(){
  if(!$cascade)$issues[]='Missing Reel metadata cascade';
  $eventCascade=q("SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema=DATABASE() AND k.table_name='mv_post_reel_events' AND k.column_name='post_id' AND k.referenced_table_schema=DATABASE() AND k.referenced_table_name='mv_posts' AND k.referenced_column_name='id' AND r.delete_rule='CASCADE' LIMIT 1")->fetchColumn();
  if(!$eventCascade)$issues[]='Missing Reel event cascade';
- foreach([['mv_post_audio_uses','post_id','mv_posts','id'],['mv_post_audio','post_id','mv_posts','id'],['mv_post_reel_stats','post_id','mv_posts','id'],['mv_post_reel_stat_watches','session_key','mv_post_reel_watches','session_key']] as [$table,$col,$ref,$refcol]){
+ foreach([['mv_post_audio_uses','post_id','mv_posts','id'],['mv_post_audio','post_id','mv_posts','id'],['mv_post_reel_stats','post_id','mv_posts','id'],['mv_post_reel_view_counts','post_id','mv_posts','id'],['mv_post_reel_stat_watches','session_key','mv_post_reel_watches','session_key']] as [$table,$col,$ref,$refcol]){
   $ok=q("SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema=DATABASE() AND k.table_name=? AND k.column_name=? AND k.referenced_table_schema=DATABASE() AND k.referenced_table_name=? AND k.referenced_column_name=? AND r.delete_rule='CASCADE' LIMIT 1",[$table,$col,$ref,$refcol])->fetchColumn();
   if(!$ok)$issues[]='Missing Reel stats cascade: '.$table;
  }
@@ -705,10 +705,10 @@ function p_reel_faststart_upload($name){
  if(p_reel_faststart_enabled())p_reel_faststart(p_path($name));
 }
 function p_reel_meta_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_meta_enabled'")->fetchColumn()==='1';}
-// Called while the publishing transaction owns the post. Metadata is optional.
+// Called while the publishing transaction owns the post. The digest is private; rendition metadata remains feature-gated.
 function p_reel_meta_store($postId,$name,$width=0,$height=0){
  $path=p_path($name);if(!is_file($path))return false;$hash=hash_file('sha256',$path);if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash))throw new RuntimeException('Video digest unavailable');
- $m=p_reel_meta_read($path);if(!$m){$duration=(int)round(p_mp4_duration($path)*1000);if($duration<250||$duration>120000||$width<1||$height<1)return false;$m=['duration_ms'=>$duration,'width'=>$width,'height'=>$height,'bytes'=>filesize($path),'moov_first'=>0];}
+ $m=p_reel_meta_read($path);if(!$m){$duration=(int)round(p_mp4_duration($path)*1000);if($duration<1||$duration>120000||$width<1||$height<1)return false;$m=['duration_ms'=>$duration,'width'=>$width,'height'=>$height,'bytes'=>filesize($path),'moov_first'=>0];}
  // Exact matches are an internal abuse signal, not proof of infringement or an automatic rejection.
  $duplicate=(bool)q('SELECT 1 FROM mv_post_reel_meta WHERE content_sha256=? AND post_id<>? LIMIT 1',[$hash,$postId])->fetchColumn();
  q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created,content_sha256) VALUES(?,?,?,?,?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE duration_ms=VALUES(duration_ms),width=VALUES(width),height=VALUES(height),bytes=VALUES(bytes),moov_first=VALUES(moov_first),content_sha256=VALUES(content_sha256)',[$postId,$m['duration_ms'],$m['width'],$m['height'],$m['bytes'],$m['moov_first'],$hash]);
@@ -1880,7 +1880,7 @@ function p_reel_cards($rows,$uid){
  if(p_reel_controls_enabled()){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$topics=[];foreach(q('SELECT t.post_id,t.tag FROM mv_post_tags t JOIN mv_posts p ON p.id=t.post_id JOIN users a ON a.id=p.user_id WHERE t.post_id IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter().' ORDER BY t.post_id,t.tag',$ids)->fetchAll() as $r)$topics[$r['post_id']][]=$r['tag'];$byPk=array_column($rows,'id','pk');foreach($cards as &$card)$card['reel_topics']=array_slice($topics[$byPk[$card['pk']]]??[],0,12);unset($card);}
  if(!p_reel_meta_enabled())return $cards;
  $keys=array_column($rows,'id');if(count($keys)>12)return $cards;$ph=implode(',',array_fill(0,count($keys),'?'));
- $meta=q('SELECT p.pk,m.file,r.duration_ms,r.width,r.height,r.bytes,r.moov_first FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN mv_post_reel_meta r ON r.post_id=p.id WHERE p.id IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter(),$keys)->fetchAll();
+ $meta=q('SELECT p.pk,m.file,r.duration_ms,r.width,r.height,r.bytes,r.moov_first FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN mv_post_reel_meta r ON r.post_id=p.id WHERE p.id IN ('.$ph.') AND r.duration_ms>=250 AND '.p_discovery_public_where($uid).p_reel_filter(),$keys)->fetchAll();
  $variants=p_reel_variants_enabled();$by=[];foreach($meta as $r){$qualities=['original'];if($variants)foreach(['low','medium'] as $quality)if(p_reel_variant_available($r['file'],$quality))$qualities[]=$quality;$by[$r['pk']]=['qualities'=>$qualities,'duration_ms'=>(int)$r['duration_ms'],'width'=>(int)$r['width'],'height'=>(int)$r['height'],'bytes'=>(int)$r['bytes'],'moov_first'=>(bool)$r['moov_first'],'url'=>'api.php?a=p_media&pk='.$r['pk'].'&pos=0&v=feed&account='.(int)$uid.'&reel=1'];}
  foreach($cards as &$card)if(isset($by[$card['pk']]))$card['reel_sources']=$by[$card['pk']];unset($card);return $cards;
 }
