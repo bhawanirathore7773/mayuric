@@ -1,7 +1,7 @@
 <?php
 // CLI only. Install outside public_html. No cron is installed by this file.
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
-if(!in_array($argv[1]??'',['--run-cleanup','--reel-qoe','--reel-hash-backfill'],true))throw new RuntimeException('Usage: php posts-maintenance.php --run-cleanup [batches=1] or --reel-qoe [days=7] or --reel-hash-backfill [after_id=0] [--apply]');
+if(!in_array($argv[1]??'',['--run-cleanup','--reel-qoe','--reel-hash-backfill','--reel-retention'],true))throw new RuntimeException('Usage: php posts-maintenance.php --run-cleanup [batches=1] [--apply] or --reel-qoe [days=7] or --reel-hash-backfill [after_id=0] [--apply] or --reel-retention [batches=1] [--apply]');
 $root=getenv('MV_APP_DIR')?:dirname(__DIR__);
 require $root.'/config.php';
 if(!defined('DB_NAME')||getenv('MV_EXPECT_DB')!==DB_NAME)throw new RuntimeException('Set MV_EXPECT_DB to the exact approved database name; no changes made');
@@ -28,7 +28,9 @@ if($argv[1]==='--reel-qoe'){
  foreach($rows as &$r){$r['day']=gmdate('Y-m-d',(int)$r['day_no']*86400);unset($r['day_no']);$r['avg_ttff_ms']=(int)$r['first_frames']?round($r['ttff_ms']/$r['first_frames'],1):null;$r['dropped_pct']=(int)$r['frames']?round(100*$r['dropped']/$r['frames'],2):null;}unset($r);
  echo json_encode(['window_days'=>(int)$raw,'rows'=>$rows],JSON_THROW_ON_ERROR).PHP_EOL;exit;
 }
-$raw=$argv[2]??'1';if(!ctype_digit($raw)||(int)$raw<1||(int)$raw>10)throw new RuntimeException('Batch count must be 1–10');$batches=(int)$raw;
+$raw=$argv[2]??'1';$apply=($argv[3]??'')==='--apply';if(!ctype_digit($raw)||(int)$raw<1||(int)$raw>10||isset($argv[3])&&!$apply||count($argv)>4)throw new RuntimeException('Batch count must be 1–10; optional --apply');$batches=(int)$raw;
+if(!$apply){echo json_encode(['dry_run'=>true,'per_batch_retention_candidates'=>p_reel_retention_run(false),'requested_batches'=>$batches,'scope'=>$argv[1],'note'=>'Preview only; full cleanup also handles expired drafts, uploads, stages, posts and queued files.'],JSON_THROW_ON_ERROR).PHP_EOL;exit;}
+if($argv[1]==='--reel-retention'){for($i=0;$i<$batches;$i++){ $stats=p_reel_retention_run(true);if($stats===null){echo "Cleanup busy; skipped\n";break;}echo json_encode(['dry_run'=>false,'deleted'=>$stats],JSON_THROW_ON_ERROR).PHP_EOL;}exit;}
 for($i=0;$i<$batches;$i++){
  $stats=p_cleanup(true);if($stats===null){echo "Cleanup busy; skipped\n";break;}
  mv_rate_init();$stats['rate_buckets']=mv_rate_prune();
