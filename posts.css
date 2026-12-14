@@ -286,3 +286,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Keep comment targets stationary when a pointer moves focus away from the composer.
    Keyboard layout is driven by actual visual viewport height, not input focus. */
+/* Reel-only modal-style overlay: do not make the active media subtree inert. */
+.mp-reel-sheet-backdrop{position:fixed;inset:0;z-index:2147483000;background:#0003;touch-action:none;overscroll-behavior:contain}
+.mp-dialog.mp-reel-playing-sheet[open]{z-index:2147483001}

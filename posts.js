@@ -41,15 +41,30 @@ function reelSheetOwns(m,v){return !!m&&!!v&&m._mpReelPlayback?.video===v&&m._mp
 function reelSheetBlocks(m,v){return !!m&&(!reelSheetOwns(m,v)||!!m._mpReelRecording||A('audio,video',m).some(el=>!el.paused&&!el.ended))}
 function reelSheetResumeAllowed(m,x,hidden){return !hidden&&!!x&&x.authorized===true&&reelSheetOwns(m,x.video)&&!reelSheetBlocks(m,x.video)&&!x.pausedByUser()&&x.video.paused&&!x.video.ended&&!x.video.error&&!x.restore}
 function notifyReelSheet(){const callback=reelSheetLifecycle;if(callback)queueMicrotask(()=>{if(callback===reelSheetLifecycle)callback()})}
+// Reel sheets must not inert the video subtree: WebKit can suspend its media
+// clock under a native modal even with paused=false and readyState=4.
+// Keep dialog semantics, block background interaction, and restore focus/ARIA.
+function openReelPlaybackSheet(m){
+ const app=d.getElementById('app'),prior=app?.getAttribute('aria-hidden'),backdrop=node('div','mp-reel-sheet-backdrop');
+ backdrop.setAttribute('aria-hidden','true');m.setAttribute('aria-modal','true');m.tabIndex=-1;
+ const targets=()=>A('a[href],button,input,select,textarea,[tabindex],[contenteditable="true"]',m).filter(el=>!el.disabled&&el.tabIndex>=0&&el.getClientRects().length&&!el.closest('[hidden],[inert],[aria-hidden="true"]'));
+ const focus=()=>m.focus({preventScroll:true});
+ const keydown=e=>{if(!m.open)return;if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();close();return}if(e.key!=='Tab')return;const all=targets(),at=all.indexOf(d.activeElement);if(!all.length||at<0||e.shiftKey&&at===0||!e.shiftKey&&at===all.length-1){e.preventDefault();e.stopImmediatePropagation();(all.length?(e.shiftKey?all[all.length-1]:all[0]):m).focus({preventScroll:true})}};
+ const focusin=e=>{if(m.open&&!m.contains(e.target)){e.stopImmediatePropagation();focus()}};
+ const block=e=>e.preventDefault();backdrop.addEventListener('pointerdown',block);backdrop.addEventListener('wheel',block,{passive:false});backdrop.addEventListener('touchmove',block,{passive:false});
+ let disposed=false;
+ const dispose=()=>{if(disposed)return;disposed=true;d.removeEventListener('keydown',keydown,true);d.removeEventListener('focusin',focusin,true);backdrop.remove();if(app){if(prior===null)app.removeAttribute('aria-hidden');else app.setAttribute('aria-hidden',prior)}};
+ try{d.body.insertBefore(backdrop,m);m.show();focus();if(app)app.setAttribute('aria-hidden','true');d.addEventListener('keydown',keydown,true);d.addEventListener('focusin',focusin,true);return dispose}catch(e){dispose();throw e}
+}
 function sheet(title,build,playback=null){const full=nextSettingsPage;nextSettingsPage=null;
  const preserve=!full&&playback?.valid()===true;
  const opener=dialog?dialog._mpOpener:d.activeElement;if(dialog)close();if(preserve){playback.cancelGesture();stopPostAudio()}else pause();
  const m=node('dialog','mp-dialog'),h=node('header','mp-head'),heading=node('h2','',title),dismiss=btn('✕',close);
  heading.id='mp-sheet-'+(++sheetSequence);m.setAttribute('aria-labelledby',heading.id);dismiss.setAttribute('aria-label','Close '+title);m._mpOpener=opener;if(preserve){m._mpReelPlayback=playback;m.classList.add('mp-reel-playing-sheet');m.addEventListener('click',()=>playback.checkpoint?.(),true);m.addEventListener('play',()=>{if(reelSheetOwns(m,playback.video))playback.video.pause()},true);for(const name of ['pause','ended','emptied','error'])m.addEventListener(name,notifyReelSheet,true)}
  h.append(heading,dismiss);m.append(h);d.body.append(m);dialog=m;
- let disposeViewport=()=>{};m.addEventListener('mp-close',()=>{if(dialog!==m)return;dialog=null;disposeViewport();A('.mp-editor',m).forEach(x=>x._mpCleanup?.());A('.mp-gif-picker,.mp-voice-record',m).forEach(x=>x._dispose?.());for(const el of A('audio,video',m)){el.pause();el.removeAttribute('src');el.removeAttribute('poster');el.load()}const keep=reelSheetOwns(m,m._mpReelPlayback?.video);m.close();m.remove();if(!keep)pause();notifyReelSheet();if(opener?.isConnected)opener.focus({preventScroll:true})});
+ let disposeViewport=()=>{},disposeOverlay=()=>{};m.addEventListener('mp-close',()=>{if(dialog!==m)return;dialog=null;disposeViewport();disposeOverlay();A('.mp-editor',m).forEach(x=>x._mpCleanup?.());A('.mp-gif-picker,.mp-voice-record',m).forEach(x=>x._dispose?.());for(const el of A('audio,video',m)){el.pause();el.removeAttribute('src');el.removeAttribute('poster');el.load()}const keep=reelSheetOwns(m,m._mpReelPlayback?.video);m.close();m.remove();if(!keep)pause();notifyReelSheet();if(opener?.isConnected)opener.focus({preventScroll:true})});
  m.addEventListener('cancel',e=>{e.preventDefault();close()});
- try{build(m);if(full){m.classList.add('mp-settings-page');dismiss.textContent='‹';dismiss.setAttribute('aria-label','Back');dismiss.onclick=()=>close();m.addEventListener('mp-close',()=>{if(location.hash==='#/me')full.restore()},{once:true})}else if(!m.classList.contains('mp-composer-dialog')){enableSheetDrag(m,h);if(m.classList.contains('mp-comment-sheet')||m.classList.contains('mp-share-sheet'))dismiss.hidden=true}m.showModal();disposeViewport=bindSheetViewport(m);if(m.classList.contains('mp-comment-sheet')||m.classList.contains('mp-share-sheet')){m.tabIndex=-1;m.focus({preventScroll:true})}if(preserve)notifyReelSheet()}catch(e){close();throw e}return m
+ try{build(m);if(full){m.classList.add('mp-settings-page');dismiss.textContent='‹';dismiss.setAttribute('aria-label','Back');dismiss.onclick=()=>close();m.addEventListener('mp-close',()=>{if(location.hash==='#/me')full.restore()},{once:true})}else if(!m.classList.contains('mp-composer-dialog')){enableSheetDrag(m,h);if(m.classList.contains('mp-comment-sheet')||m.classList.contains('mp-share-sheet'))dismiss.hidden=true}if(preserve)disposeOverlay=openReelPlaybackSheet(m);else m.showModal();disposeViewport=bindSheetViewport(m);if(m.classList.contains('mp-comment-sheet')||m.classList.contains('mp-share-sheet')){m.tabIndex=-1;m.focus({preventScroll:true})}if(preserve)notifyReelSheet()}catch(e){close();throw e}return m
 }
 function enableSheetDrag(m,h){
  m.classList.add('mp-drag-sheet');const handle=btn('',e=>{if(!suppress||e?.detail===0)requestClose()},'mp-sheet-handle');handle.setAttribute('aria-label','Dismiss sheet');h.prepend(handle);
