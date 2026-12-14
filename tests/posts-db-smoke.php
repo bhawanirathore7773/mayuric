@@ -722,4 +722,32 @@ q('DELETE FROM mv_posts WHERE pk IN (?,?)',[$k1,$k2]);
  q('INSERT INTO follows(follower_id,followee_id,status) VALUES(96,95,1)');check(count(action(96,'p_user',null,['u'=>'profilefixture'])['items'])===3,'approved follower can see eligible profile posts');check(!action(96,'p_user',null,['u'=>'profilefixture','kind'=>'quotes'])['items'],'quotes tab does not return ordinary posts');
  q('INSERT INTO blocks VALUES(95,96)');check(!action(96,'p_user',null,['u'=>'profilefixture'])['items'],'blocked profile denied even with accepted follow');
  q('DELETE FROM blocks WHERE blocker=95 AND blocked=96');q('DELETE FROM follows WHERE follower_id=96 AND followee_id=95');q('DELETE FROM mv_posts WHERE user_id=95');q('DELETE FROM users WHERE id IN(95,96)');
+
+// Phase 3.1: separate public social feeds and Reel-only ranking inclusion.
+check(!p_reel_tabs_enabled(),'Reel tabs default off');
+q("INSERT INTO settings(k,v) VALUES('mv_reels_enabled','1'),('mv_reel_tabs_on','1') ON DUPLICATE KEY UPDATE v='1'");
+foreach([[970,'tabviewer'],[971,'tabmutual'],[972,'tabfollow'],[973,'tabstranger'],[974,'tabprivate'],[975,'tabpending']] as [$id,$name])q('INSERT INTO users(id,username,name,avatar,priv) VALUES(?,?,?,?,?)',[$id,$name,$name,'',$id===974?1:0]);
+foreach([[970,971,1],[971,970,1],[970,972,1],[970,974,1],[970,975,0]] as $edge)q('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,?)',$edge);
+$tabKeys=[];$now=time()-60;
+foreach([971,972,973,974,975] as $author){
+ $pk='T'.sprintf('%010d',$author);$tabKeys[$author]=$pk;
+ q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,?,?,?)',[$pk,$author,bin2hex(random_bytes(16)),'Reel tab fixture',$now+$author-970,$now+$author-970]);
+ $id=$db->lastInsertId();$file=str_repeat('d',32).'.mp4';q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,320,480,?)',[$id,$file,$file,$file,'fixture']);
+}
+$following=action(970,'p_reels_recent',null,['feed'=>'following']);check(array_column($following['items'],'pk')===[$tabKeys[972],$tabKeys[971]],'Following public accepted accounts newest first');
+$friends=action(970,'p_reels_recent',null,['feed'=>'friends']);check(array_column($friends['items'],'pk')===[$tabKeys[971]],'Friends mutual follows only');
+action(970,'p_reels_recent',null,['feed'=>'friends','cursor'=>'following:1:'.$tabKeys[971]],400);
+action(970,'p_reels_recent',null,['feed'=>'invalid'],400);
+action(970,'p_reels_recent',null,['feed'=>'friends','stage'=>'recent'],400);
+action(970,'p_reel_get',null,['pk'=>$tabKeys[972],'feed'=>'friends'],404);
+$followed=q('SELECT p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_reel_rank_where(970,true).p_reel_filter(),[$tabKeys[971]])->fetchColumn();check($followed===$tabKeys[971],'Reels For You includes followed creators');
+check(!q('SELECT p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_discover_where(970),[$tabKeys[971]])->fetchColumn(),'Explore discovery excludes followed creators unchanged');
+q('INSERT INTO mv_post_mutes VALUES(970,971)');check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'muted mutual excluded');q('DELETE FROM mv_post_mutes WHERE user_id=970');
+q('INSERT INTO blocks VALUES(971,970)');check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'blocked mutual excluded');q('DELETE FROM blocks WHERE blocker=971 AND blocked=970');
+q('UPDATE mv_posts SET audience=3 WHERE pk=?',[$tabKeys[971]]);check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'private transition excluded');q('UPDATE mv_posts SET audience=0 WHERE pk=?',[$tabKeys[971]]);
+q('DELETE FROM follows WHERE follower_id=971 AND followee_id=970');check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'unfollow revalidated');action(970,'p_reel_get',null,['pk'=>$tabKeys[971],'feed'=>'friends'],404);
+q("UPDATE settings SET v='0' WHERE k='mv_reel_tabs_on'");action(970,'p_reels_recent',null,['feed'=>'following'],503);
+q("UPDATE settings SET v='0' WHERE k='mv_reels_enabled'");
+q('DELETE FROM mv_posts WHERE user_id BETWEEN 970 AND 975');q('DELETE FROM follows WHERE follower_id BETWEEN 970 AND 975 OR followee_id BETWEEN 970 AND 975');q('DELETE FROM users WHERE id BETWEEN 970 AND 975');
+
 echo "Migration, visibility and handler smoke complete. Disposable DB only.\n";

@@ -198,3 +198,5 @@ Install matching api.php, posts.php, posts.js, posts.css and index.html only as 
 Back up and rehearse cumulative migration before installing matching runtime/schema. Keep `mv_reel_qoe_enabled` off until staging checks pass. Aggregate-only UTC daily table; rollback by disabling flag and restoring prior matched runtime, leaving additive table intact. Existing CLI maintenance supports `--reel-qoe 7` with explicit database target. No production changes.
 
 Phase 2.10 legacy settings compatibility: use `mv_reel_cache_on`, `mv_reel_cache_ttl`, and `mv_reel_faststart`; all fit VARCHAR(20). Keep disabled until staging passes. Do not widen settings or enable live acceleration.
+
+Phase 3.1: optional `mv_reel_tabs_on=1` enables public For You/Following/Friends tabs after staging. Set to 0 for rollback; no new migration.

@@ -325,3 +325,11 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  await q.flush();assert.equal(q.size(),0);await q.flush();assert.equal(sends,1);
  console.log('PASS QoE never persists or retries an uncertain aggregate submission')
 })().catch(e=>{console.error(e);process.exitCode=1});
+{
+ const {reelFeedChoice,reelFeedRead,reelFeedWrite}=new Function(section('function reelFeedChoice(','function reelRouteKey(')+';return {reelFeedChoice,reelFeedRead,reelFeedWrite}')();
+ const data=new Map(),storage=()=>({getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)});
+ assert.equal(reelFeedRead(1,storage),'for_you');reelFeedWrite(1,'friends',storage);reelFeedWrite(2,'following',storage);
+ assert.equal(reelFeedRead(1,storage),'friends');assert.equal(reelFeedRead(2,storage),'following');
+ assert.equal(reelFeedChoice('invalid'),'for_you');assert.equal(reelFeedRead(3,()=>{throw Error('storage disabled')}),'for_you');
+ console.log('PASS account-isolated Reel feed preference and invalid storage fallback')
+}

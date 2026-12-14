@@ -618,6 +618,9 @@ function reelSoundRead(account,storage){try{return storage().getItem('mpreelsoun
 function reelSoundWrite(account,on,storage){try{storage().setItem('mpreelsound:'+account,on?'on':'off')}catch{}}
 
 // Route and history data carry only an opaque key and a bounded playback checkpoint.
+function reelFeedChoice(raw){return ['for_you','following','friends'].includes(raw)?raw:'for_you'}
+function reelFeedRead(account,storage){try{return reelFeedChoice(storage().getItem('mpreelfeed:'+account))}catch{return 'for_you'}}
+function reelFeedWrite(account,feed,storage){try{storage().setItem('mpreelfeed:'+account,reelFeedChoice(feed))}catch{}}
 function reelRouteKey(hash){if(hash==='#/reels')return null;const m=/^#\/reels\/([A-Za-z0-9]{11})$/.exec(hash);return m?m[1]:undefined}
 function reelReturnState(state,route,account,generation,now){
  const r=state?.mpReelReturn;if(!r||r.route!==route||r.account!==account||r.generation!==generation||typeof r.pk!=='string'||!/^[A-Za-z0-9]{11}$/.test(r.pk)||!Number.isFinite(r.time)||r.time<0||r.time>120||typeof r.paused!=='boolean'||!Number.isFinite(r.saved)||r.saved>now||now-r.saved>1800000)return null;
@@ -683,9 +686,24 @@ function reelVisibleSlot(scroller,entries,endCard){
 
 function reelsView(pane,stamp,cfg,fresh=false){
  d.body.dataset.postRoute='reels';const root=node('section','mp-reels'),header=node('header','mp-reels-head'),title=node('h2','','Reels'),reload=btn('↻',()=>{reelDispose?.();reelsView(pane,stamp,cfg,true)},'mp-icon');reload.setAttribute('aria-label','Refresh reels');const reset=btn('⋯',resetRecommendations,'mp-icon');reset.setAttribute('aria-label','Reels recommendation settings');const actions=node('div','mp-actions'),quality=btn('Auto',qualityMenu,'mp-reel-quality');quality.setAttribute('aria-label','Reel video quality');actions.append(quality,reset,reload);header.append(title,actions);const scroller=node('div','mp-reel-scroll'),state=node('p','mp-reel-state','Loading reels…');state.setAttribute('role','status');root.append(header,scroller,state);pane.replaceChildren(root);if(!cfg?.reels){state.textContent='Reels are not enabled yet';return}
- let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,soundUnlocked=false,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto',loadBlocked=false,feedAnchor=null,endCard=null;const watchAccount=me?.id,watchAccountGeneration=accountGeneration,routeHash=location.hash,requested=reelRouteKey(routeHash);let returnState=fresh?null:reelReturnState(history.state,routeHash,watchAccount,watchAccountGeneration,Date.now());const commentBack=!fresh&&history.state?.mpCommentReturn?.route===routeHash&&history.state.mpCommentReturn.account===watchAccount&&valid(history.state.mpCommentReturn.pk)?history.state.mpCommentReturn:null;let initialKey=requested===undefined?undefined:(commentBack?.pk||returnState?.pk||requested),initialDone=requested!==undefined&&!initialKey,lastCheckpoint=0;if(fresh)try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}let soundWanted=reelSoundRead(watchAccount,()=>localStorage);const entries=[],seen=new Set(),pool=createReelVideoPool(()=>node('video','mp-reel-video')),connection=navigator.connection,watchQueue=reelWatchChannelFor(watchAccount,watchAccountGeneration);const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash===routeHash&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
+ let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,soundUnlocked=false,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto',loadBlocked=false,feedAnchor=null,endCard=null;const watchAccount=me?.id,watchAccountGeneration=accountGeneration,routeHash=location.hash,requested=reelRouteKey(routeHash);const feedTab=cfg.reel_tabs&&routeHash==='#/reels'?reelFeedRead(watchAccount,()=>localStorage):'for_you';const social=feedTab!=='for_you';let returnState=fresh||routeHash==='#/reels'&&(history.state?.mpReelReturn?.feed||'for_you')!==feedTab?null:reelReturnState(history.state,routeHash,watchAccount,watchAccountGeneration,Date.now());const commentBack=!fresh&&(!social||!!returnState)&&history.state?.mpCommentReturn?.route===routeHash&&history.state.mpCommentReturn.account===watchAccount&&valid(history.state.mpCommentReturn.pk)?history.state.mpCommentReturn:null;let initialKey=requested===undefined?undefined:(commentBack?.pk||returnState?.pk||requested),initialDone=requested!==undefined&&!initialKey,lastCheckpoint=0;if(fresh)try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}let soundWanted=reelSoundRead(watchAccount,()=>localStorage);const entries=[],seen=new Set(),pool=createReelVideoPool(()=>node('video','mp-reel-video')),connection=navigator.connection,watchQueue=reelWatchChannelFor(watchAccount,watchAccountGeneration);const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash===routeHash&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
  let throughput=null,mediaTimingObserver=null,slideObserver=null,consecutiveFailures=0;const qoeRows=new Map();let qoeLastFlush=performance.now(),qoeDebug=null;
  const preloadPolicy=()=>reelPreloadPolicy(connection,throughput,performance.now(),preference,navigator.onLine!==false);
+ function switchFeed(value){
+  if(!alive()||!cfg.reel_tabs)return;value=reelFeedChoice(value);
+  if(value===feedTab&&routeHash==='#/reels')return;
+  reelFeedWrite(watchAccount,value,()=>localStorage);
+  if(dialog)close();
+  if(routeHash!=='#/reels'){location.hash='#/reels';return}
+  reelDispose?.();reelsView(pane,stamp,cfg,true)
+ }
+ if(cfg.reel_tabs){
+  const tabs=node('div','mp-reel-feed-tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Reel feeds');title.classList.add('mp-reel-title-hidden');
+  for(const [value,label] of [['for_you','For You'],['following','Following'],['friends','Friends']]){
+   const b=btn(label,()=>switchFeed(value),'mp-reel-feed-tab');b.setAttribute('aria-pressed',String(feedTab===value));tabs.append(b)
+  }
+  header.insertBefore(tabs,actions)
+ }
  // Resource Timing is optional (some Safari versions omit video transfers).
  // Observe only this route's current, account-bound Reel media requests.
  if(typeof PerformanceObserver==='function')try{
@@ -745,7 +763,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  }
  function removeSlot(x){slideObserver?.unobserve(x.cardEl);slideObserver?.unobserve(x.placeholder);x.cardEl.remove();x.placeholder.remove()}
 
- function checkpoint(force=false){if(!alive()||!initialDone)return;const x=entries[current],now=Date.now();if(!x||!x.video||!x.authorized||!force&&now-lastCheckpoint<2000)return;const time=x.seekIntent?.time??x.resumeAt??x.restore?.time??x.video.currentTime;if(!Number.isFinite(time))return;try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:{route:routeHash,account:watchAccount,generation:watchAccountGeneration,pk:x.p.pk,time:Math.min(120,Math.max(0,time)),paused:x.manualPause(),saved:now}}),'',location.href);lastCheckpoint=now}catch{}}
+ function checkpoint(force=false){if(!alive()||!initialDone)return;const x=entries[current],now=Date.now();if(!x||!x.video||!x.authorized||!force&&now-lastCheckpoint<2000)return;const time=x.seekIntent?.time??x.resumeAt??x.restore?.time??x.video.currentTime;if(!Number.isFinite(time))return;try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:{route:routeHash,account:watchAccount,generation:watchAccountGeneration,pk:x.p.pk,feed:feedTab,time:Math.min(120,Math.max(0,time)),paused:x.manualPause(),saved:now}}),'',location.href);lastCheckpoint=now}catch{}}
  root.addEventListener('click',()=>checkpoint(true),true);reelSheetLifecycle=resumeSheet;const resizeReels=()=>{if(!alive())return;const x=entries[current];if(x){virtualize(current);scroller.scrollTop+=slotNode(x).getBoundingClientRect().top-scroller.getBoundingClientRect().top}sync(true)};window.addEventListener('resize',resizeReels);
  reelDispose=()=>{checkpoint(true);for(const x of entries)finishQoe(x);flushQoe();if(reelSheetLifecycle===resumeSheet)reelSheetLifecycle=null;for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;slideObserver?.disconnect();slideObserver=null;mediaTimingObserver?.disconnect();mediaTimingObserver=null;throughput=null;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);window.removeEventListener('resize',resizeReels);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)recycleBuffer(x);if(active&&root.contains(active))active=null};
 
@@ -978,19 +996,21 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function showEnd(){
   if(endCard)return;
   state.hidden=true;endCard=node('article','mp-reel mp-reel-end');
-  endCard.append(node('h2','','You are all caught up'),node('p','','No more eligible reels in this session. Explore something new, create a reel, or refresh your interests.'));
+  endCard.append(node('h2','','You are all caught up'),node('p','',social?'No more public Reels from '+(feedTab==='friends'?'mutual follows':'accounts you follow')+'.':'No more eligible reels in this session. Explore something new, create a reel, or refresh your interests.'));
+  if(social)endCard.append(btn('For You',()=>switchFeed('for_you')));
   endCard.append(btn('Explore',()=>location.hash='#/explore'),btn('Create a reel',()=>composer({reel:true})),btn('Reset recommendations',resetRecommendations));scroller.append(endCard);slideObserver?.observe(endCard);
  }
  async function load(){if(!alive()||busy||done||d.hidden||loadBlocked)return;busy=true;
   try{
    if(!initialDone){
     if(!initialKey||!reelLink(initialKey)){unavailableLink();return}
-    let item;try{item=await reelLoadWithRetry(()=>get('p_reel_get',{pk:initialKey}),()=>{},()=>alive()&&!d.hidden)}catch(e){if(e.status===404){unavailableLink();return}throw e}
-    if(!item||!alive()||d.hidden)return;if(item.pk!==initialKey||item.media?.length!==1||Number(item.media[0].kind)!==1||Number(item.sensitive)){unavailableLink();return}
-    initialDone=true;append(item,returnState?.pk===item.pk?returnState:null);state.hidden=true;sync(true);
-    if(commentBack?.pk===item.pk){try{history.replaceState(reelHistoryPatch(history.state,{mpCommentReturn:null}),'',location.href)}catch{}const focus=typeof commentBack.parent==='string'&&/^[1-9]\d{0,18}$/.test(commentBack.parent)?commentBack.parent:null;entries[0]?.openComments(focus)}
+    let item;try{item=await reelLoadWithRetry(()=>get('p_reel_get',{pk:initialKey,...(social?{feed:feedTab}:{})}),()=>{},()=>alive()&&!d.hidden)}catch(e){if(e.status===404&&social&&routeHash==='#/reels'){initialDone=true;initialKey=null;returnState=null}else if(e.status===404){unavailableLink();return}else throw e}
+    if(!alive()||d.hidden)return;if(item){if(item.pk!==initialKey||item.media?.length!==1||Number(item.media[0].kind)!==1||Number(item.sensitive)){unavailableLink();return}
+    initialDone=true;append(item,returnState?.pk===item.pk?returnState:null);state.hidden=true;sync(true);}
+    if(item&&commentBack?.pk===item.pk){try{history.replaceState(reelHistoryPatch(history.state,{mpCommentReturn:null}),'',location.href)}catch{}const focus=typeof commentBack.parent==='string'&&/^[1-9]\d{0,18}$/.test(commentBack.parent)?commentBack.parent:null;entries[0]?.openComments(focus)}
    }
    const r=await reelLoadWithRetry(async()=>{
+    if(social)return get('p_reels_recent',{feed:feedTab,...(cursor?{cursor}:{})});
     if(mode==='ranked'&&!started){const session=await write('p_reels_start',{});if(!alive()||d.hidden)return null;
      const nextGeneration=Number(session.generation);if(watchGeneration!==nextGeneration){watchQueue.retainGeneration(nextGeneration);for(const x of entries)if(x.watch&&x.watch.generation!==nextGeneration){x.watch.invalid=true;x.watch=null;}}
      cursor=session.cursor;watchGeneration=nextGeneration;started=true;
@@ -998,8 +1018,9 @@ function reelsView(pane,stamp,cfg,fresh=false){
     return get(mode==='ranked'?'p_reels':'p_reels_recent',{...(cursor?{cursor}:{}),...(mode!=='ranked'&&cfg.reel_feed_widen?{stage:mode,...(feedAnchor!==null?{anchor:feedAnchor}:{})}:{})})
    },()=>{if(mode==='ranked'){started=false;cursor=null}},()=>alive()&&!d.hidden);
    if(!r||!alive()||d.hidden)return;
-   if(mode!=='ranked'&&cfg.reel_feed_widen){if(!Number.isSafeInteger(r.anchor)||r.stage!==mode||feedAnchor!==null&&r.anchor!==feedAnchor)throw Error('Invalid reel feed page');feedAnchor=r.anchor}
-   for(const p of r.items)append(p);cursor=r.cursor;if(!cursor){const next=reelFallbackNext(mode,!!cfg.reel_feed_widen);if(next){mode=next;done=false}else done=true}
+   if(social){if(r.feed!==feedTab||!Number.isSafeInteger(r.generation))throw Error('Invalid social Reel page');if(watchGeneration!==r.generation){watchQueue.retainGeneration(r.generation);for(const x of entries)if(x.watch&&x.watch.generation!==r.generation){x.watch.invalid=true;x.watch=null}watchGeneration=r.generation}}
+   if(!social&&mode!=='ranked'&&cfg.reel_feed_widen){if(!Number.isSafeInteger(r.anchor)||r.stage!==mode||feedAnchor!==null&&r.anchor!==feedAnchor)throw Error('Invalid reel feed page');feedAnchor=r.anchor}
+   for(const p of r.items)append(p);cursor=r.cursor;if(!cursor){const next=social?null:reelFallbackNext(mode,!!cfg.reel_feed_widen);if(next){mode=next;done=false}else done=true}
    state.classList.remove('mp-reel-load-error');state.hidden=entries.length>0;if(done)showEnd();
    queueMicrotask(()=>{if(!alive())return;sync();if(!done&&entries.length<3)load();const x=entries[current];if(x?.failedPlayback&&entries[current+1]&&consecutiveFailures<3&&!dialog&&!d.hidden&&!x.pausedByUser()){x.failurePending=true;recoverPlayback()}})
   }catch(e){if(alive()){loadBlocked=true;state.hidden=false;state.classList.toggle('mp-reel-load-error',entries.length>0);state.replaceChildren(node('span','','Could not load more. '),btn('Retry',()=>{loadBlocked=false;state.classList.remove('mp-reel-load-error');state.textContent='Loading reels…';state.hidden=entries.length>0;load()}));console.warn(e)}}
