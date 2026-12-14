@@ -873,15 +873,19 @@ test('Phase 6.3 empty rights-cleared catalogue and validator deny invalid metada
 test('Phase 6.3 approved disposable catalogue track: discovery, privacy, save and studio',async({page,browser},testInfo)=>{
  test.setTimeout(180000);
  const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{execFileSync}=require('node:child_process');
- const root=path.resolve(__dirname,'../..'),manifest=path.join(root,'music','tracks.json'),backup=fs.readFileSync(manifest);
+ const root=path.resolve(__dirname,'../..');
+ if(process.env.CI!=='true'||process.env.MV_E2E_CONFIRM!=='DISPOSABLE_CI'||!process.env.RUNNER_TEMP)throw Error('Disposable CI only');
+ const webRoot=path.join(process.env.RUNNER_TEMP,'mayuric-web'),musicRoot=path.join(webRoot,'music');
+ if(!fs.existsSync(path.join(webRoot,'config.php'))||!fs.statSync(musicRoot).isDirectory()||fs.lstatSync(musicRoot).isSymbolicLink())throw Error('Missing isolated HTTP catalogue');
+ const manifest=path.join(musicRoot,'tracks.json'),backup=fs.readFileSync(manifest);
  // Never overwrite a real operator catalogue. This is disposable CI only.
  expect(JSON.parse(backup.toString())).toEqual([]);
- const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-music-approved-')),name='ci-silence-'+attempt()+'.wav',track='l:'+name,id='catalogue:'+track,file=path.join(root,'music',name);let other,pk,mixedPk,changed=false,createdFile=false;
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-music-approved-')),name='ci-silence-'+attempt()+'.wav',track='l:'+name,id='catalogue:'+track,file=path.join(musicRoot,name);let other,pk,mixedPk,changed=false,createdFile=false;
  try{
   // A generated one-second silent PCM WAV, no recording or composition from anyone else.
   const wav=Buffer.alloc(44+16000*2);wav.write('RIFF',0);wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(wav.length-44,40);fs.writeFileSync(file,wav,{flag:'wx'});createdFile=true;
   fs.writeFileSync(manifest,JSON.stringify([{id:track,title:'CI Silent Fixture',artist:'Mayuric CI',license:'Generated silence, disposable test only',source_url:'https://example.invalid/ci-silence',attribution:'Generated CI silence — test only',approved:true}]));changed=true;
-  execFileSync('php',[path.join(root,'tools/music-validate.php')]);
+  execFileSync('php',['-r','define("MAYURIC_POSTS",true);require $argv[1];if(count(p_music_library())!==1)exit(1);',path.join(webRoot,'posts.php')]);
   networkFixture('reels-enable');await uiLogin(page);const ctx=page.context();other=await account(browser,'e2e_follower');
   const catalog=async(c,mode='trending',q='')=>(await (await req(c,'p_audio_catalogue',{params:{mode,q}})).json()).items;
   expect(await catalog(ctx,'all','silent')).toEqual([expect.objectContaining({audio_id:id,title:'CI Silent Fixture',saved:false,recent_uses:0})]);expect(await catalog(ctx,'all','no such title')).toEqual([]);
