@@ -2264,9 +2264,35 @@ function p_publish_receipt($uid,$key){
  if(!$r)return ['committed'=>false,'pk'=>null,'state'=>'missing'];
  return ['committed'=>$r['pk']!==null,'pk'=>$r['pk'],'state'=>$r['receipt_only']?($r['pk']===null?'cancelled':'removed'):($r['deleted_at']?'deleted':($r['archived']?'archived':((int)$r['publish_at']>time()?'scheduled':'published')))];
 }
+// Owner-only structured export. Never return credentials, undo/session tokens,
+// stored filenames, raw ranking snapshots or another viewer's activity.
+function p_reel_data_export($uid,$section,$offset){
+ $u=(int)$uid;
+ if(!is_string($section)||!is_string($offset)&&!is_int($offset)||!preg_match('/^(0|[1-9][0-9]{0,6})$/D',(string)$offset))err('Invalid export page');
+ $offset=(int)$offset;$visible="CASE WHEN p.user_id=$u OR (a.act=1 AND p.sensitive=0 AND ".p_vis($u).") THEN p.pk ELSE NULL END";
+ $join=' JOIN mv_posts p ON p.id=x.post_id JOIN users a ON a.id=p.user_id ';
+ $queries=[
+  'reels'=>['SELECT p.pk,p.caption,p.audience,p.sensitive,p.created,p.publish_at,p.edited_at,p.archived,p.deleted_at,p.view_c,r.duration_ms,r.width,r.height,r.bytes,au.reuse_enabled,au.duration_ms audio_duration_ms,mu.track,ax.start_ms,CASE WHEN src.user_id='.$u.' THEN src.pk ELSE NULL END own_audio_source FROM mv_posts p LEFT JOIN mv_post_reel_meta r ON r.post_id=p.id LEFT JOIN mv_post_audio au ON au.post_id=p.id LEFT JOIN mv_post_music mu ON mu.post_id=p.id LEFT JOIN mv_post_audio_uses ax ON ax.post_id=p.id LEFT JOIN mv_posts src ON src.id=ax.source_id WHERE p.user_id=?'.p_reel_filter().' ORDER BY p.id',[$u]],
+  'watches'=>['SELECT '.$visible.' reel,x.generation,x.duration_ms,x.watch_ms,x.created,x.updated,c.credited_ms FROM mv_post_reel_watches x'.$join.' LEFT JOIN mv_post_reel_stat_watches c ON c.session_key=x.session_key WHERE x.user_id=? ORDER BY x.created,x.session_key',[$u]],
+  'events'=>['SELECT '.$visible.' reel,x.generation,x.event_type,x.value,x.ts FROM mv_post_reel_events x'.$join.' WHERE x.user_id=? ORDER BY x.ts,x.event_key',[$u]],
+  'views'=>['SELECT '.$visible.' reel,x.created,COALESCE(v.last_day,FLOOR(x.created/86400)) last_day,COALESCE(v.extra_count,0) extra_count FROM mv_post_views x'.$join.' LEFT JOIN mv_post_reel_view_counts v ON v.post_id=x.post_id AND v.user_id=x.user_id WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.created,x.post_id',[$u]],
+  'audio_saves'=>["SELECT CASE WHEN x.audio_key LIKE 'original:%' THEN CASE WHEN a.act=1 AND p.sensitive=0 AND ".p_vis($u)." THEN x.audio_key ELSE NULL END ELSE x.audio_key END audio_key,x.created FROM mv_post_audio_saves x LEFT JOIN mv_posts p ON x.audio_key=CONCAT('original:',p.pk) LEFT JOIN users a ON a.id=p.user_id WHERE x.user_id=? ORDER BY x.created,x.audio_key",[$u]],
+  'milestones'=>['SELECT p.pk,x.threshold,x.created FROM mv_post_reel_milestones x JOIN mv_posts p ON p.id=x.post_id WHERE p.user_id=? ORDER BY x.created,x.post_id,x.threshold',[$u]],
+  'discovery'=>['SELECT created,JSON_LENGTH(ranked) candidate_count FROM mv_post_discovery WHERE user_id=? ORDER BY created,token',[$u]],
+  'reports'=>['SELECT reason,created FROM mv_post_reports WHERE reporter=? ORDER BY created,target_type,target_id',[$u]]
+ ];
+ if($section==='preferences'){
+  if($offset!==0)err('Invalid export page');$prefs=p_reel_control_read($u);
+  $feedback=[];foreach($prefs['excluded'] as $item)$feedback[]=['scope'=>$item['scope']??null,'label'=>($item['scope']??null)==='topic'?($item['label']??null):null];
+  return ['section'=>$section,'items'=>[['wellbeing'=>p_wellbeing($u),'milestone_notifications'=>p_reel_milestone_enabled($u),'notification_mask'=>p_notif_mask($u),'generation'=>p_reel_epoch($u),'sensitive'=>$prefs['sensitive'],'interests'=>$prefs['interests'],'feedback'=>$feedback]],'next_offset'=>null];
+ }
+ if(!isset($queries[$section]))err('Invalid export section');
+ [$sql,$args]=$queries[$section];$rows=q($sql.' LIMIT 101 OFFSET '.$offset,$args)->fetchAll();$more=count($rows)>100;if($more)array_pop($rows);
+ return ['section'=>$section,'items'=>$rows,'next_offset'=>$more?$offset+100:null];
+}
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_reel_profile','p_reel_explore','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_reel_search','p_creator_summary','p_reel_algorithm','p_reel_why','p_audio_get','p_audio_saved','p_audio_source','p_audio_catalogue'];
+ $reads=['p_reel_data_export','p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_reel_profile','p_reel_explore','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_reel_search','p_creator_summary','p_reel_algorithm','p_reel_why','p_audio_get','p_audio_saved','p_audio_source','p_audio_catalogue'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -2275,6 +2301,7 @@ function posts_action($a,$in,$post) {
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
  if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_qoe'=>p_reels_enabled()&&p_reel_qoe_enabled(),'reel_events'=>p_reels_enabled()&&p_reel_events_enabled(),'reel_stats'=>p_reels_enabled()&&p_reel_stats_enabled(),'reel_ranker_v2'=>p_reels_enabled()&&p_reel_ranker_enabled(),'reel_session_adapt'=>p_reels_enabled()&&p_reel_session_enabled(),'reel_exploration'=>p_reels_enabled()&&p_reel_explore_enabled(),'reel_diversity'=>p_reels_enabled()&&p_reel_diversity_enabled(),'reel_controls'=>p_reels_enabled()&&p_reel_controls_enabled(),'reel_tabs'=>p_reels_enabled()&&p_reel_tabs_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'reel_audio'=>p_reels_enabled(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_reel_data_export'){if(!p_migration_ready())err('Export unavailable',503);rl('reelexport:'.$uid,30,60);header('Cache-Control: private, no-store');if(isset($_GET['user_id'])||isset($_GET['uid']))err('Export is account scoped');out(p_reel_data_export($uid,$_GET['section']??'preferences',$_GET['offset']??'0'));}
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_reel_qoe')p_reel_qoe_action($in,$uid);
  if($a==='p_reel_events')p_reel_events_action($in,$uid);
@@ -2548,6 +2575,23 @@ function p_deleted_account_cleanup($target){
   if(q('SELECT 1 FROM users WHERE id=? FOR UPDATE',[$target])->fetchColumn())throw new RuntimeException('Account exists');
   $files=q('SELECT m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id WHERE p.user_id=?',[$target])->fetchAll();
   $files=array_merge($files,q('SELECT file,thumb,fullfile FROM mv_post_stage WHERE user_id=?',[$target])->fetchAll());
+  // Clear references to owned original audio before its source is removed.
+  q("DELETE s FROM mv_post_audio_saves s JOIN mv_posts p ON s.audio_key=CONCAT('original:',p.pk) WHERE p.user_id=?",[$target]);
+  // A discovery snapshot is transient; revoke only snapshots that contain an
+  // owned Reel key, never unrelated accounts' sessions.
+  $ownedKeys=q('SELECT pk FROM mv_posts WHERE user_id=?',[$target])->fetchAll(PDO::FETCH_COLUMN);
+  foreach($ownedKeys as $key)q("DELETE FROM mv_post_discovery WHERE JSON_SEARCH(ranked,'one',?) IS NOT NULL",[$key]);
+  // Remove exact excluded creator / Reel / original audio references from other
+  // accounts' preferences. Preserve unrelated interests and feedback.
+  $ownedSet=array_fill_keys($ownedKeys,true);
+  foreach(q("SELECT k,v FROM settings WHERE k LIKE 'mra:%' AND k<>? FOR UPDATE",[p_reel_control_key($target)])->fetchAll() as $row){
+   $prefs=json_decode($row['v'],true);if(!is_array($prefs)||!is_array($prefs['excluded']??null))continue;
+   $before=count($prefs['excluded']);$prefs['excluded']=array_values(array_filter($prefs['excluded'],function($item)use($target,$ownedSet){
+    $scope=$item['scope']??null;$value=(string)($item['value']??'');
+    return !(($scope==='creator'&&$value===(string)$target)||($scope==='reel'&&isset($ownedSet[$value]))||($scope==='audio'&&str_starts_with($value,'original:')&&isset($ownedSet[substr($value,9)])));
+   }));
+   if(count($prefs['excluded'])!==$before)q('UPDATE settings SET v=? WHERE k=?',[json_encode($prefs,JSON_THROW_ON_ERROR),$row['k']]);
+  }
   // Record affected surviving post IDs before deleting interactions and comments.
   $affected=q('SELECT DISTINCT post_id FROM (SELECT post_id FROM mv_post_reacts WHERE user_id=? UNION SELECT post_id FROM mv_post_saves WHERE user_id=? UNION SELECT post_id FROM mv_post_views WHERE user_id=? UNION SELECT post_id FROM mv_post_shares WHERE user_id=? UNION SELECT post_id FROM mv_post_votes WHERE user_id=? UNION SELECT post_id FROM mv_post_comments WHERE user_id=?) x',array_fill(0,6,$target))->fetchAll(PDO::FETCH_COLUMN);
   // Scope moderation and exact-event removal to owned posts and selected subtrees.
