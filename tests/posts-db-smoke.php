@@ -996,7 +996,34 @@ q('INSERT INTO mv_post_reel_stat_watches(session_key,credited_ms) VALUES(?,1000)
 q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$deletedViewer,$deletedEvent,$otherPost,$deletedWatch,0,'impression',2]);
 q('INSERT INTO mv_post_reel_epochs(user_id,generation) VALUES(?,1)',[$deletedViewer]);
 p_reel_control_save($deletedViewer,['interests'=>['test'=>'boost'],'excluded'=>[],'sensitive'=>'strict']);
+// A disposable viewer owns a Reel, saves audio, and has independent preferences.
+$ownedExportPk='Export97901';q("INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,'Private export fixture',UNIX_TIMESTAMP(),UNIX_TIMESTAMP())",[$ownedExportPk,$deletedViewer,bin2hex(random_bytes(16))]);
+$ownedExportId=$db->lastInsertId();$file=str_repeat('e',32).'.mp4';q("INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,64,64,'fixture')",[$ownedExportId,$file,$file,$file]);
+q('INSERT INTO mv_post_audio(post_id,reuse_enabled,duration_ms,created) VALUES(?,1,1000,UNIX_TIMESTAMP())',[$ownedExportId]);
+q('INSERT INTO mv_post_audio_saves VALUES(?,?,UNIX_TIMESTAMP())',[970,'original:'.$ownedExportPk]);
+q('INSERT INTO mv_post_audio_saves VALUES(?,?,UNIX_TIMESTAMP())',[$deletedViewer,'original:'.$tabKeys[972]]);
+q('INSERT INTO mv_post_reel_milestones VALUES(?,100,UNIX_TIMESTAMP())',[$ownedExportId]);
+q('INSERT INTO mv_post_wellbeing VALUES(?,1,0,1,15)',[$deletedViewer]);
+q('INSERT INTO settings(k,v) VALUES(?,?)',[p_reel_milestone_pref_key($deletedViewer),'0']);
+$refToken=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$refToken,971,json_encode([['pk'=>$ownedExportPk]])]);
+$otherPrefs=p_reel_control_read(971);$refPrefs=$otherPrefs;$refPrefs['excluded'][]=['scope'=>'creator','value'=>(string)$deletedViewer,'label'=>'Deleted fixture','undo'=>bin2hex(random_bytes(16))];p_reel_control_save(971,$refPrefs);
+$export=action($deletedViewer,'p_reel_data_export',null,['section'=>'reels']);check(array_column($export['items'],'pk')===[$ownedExportPk]&&!isset($export['items'][0]['file']),'Personal export returns only own Reel metadata, no storage paths');
+$watchExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'watches']);check(count($watchExport['items'])===1&&!isset($watchExport['items'][0]['session_key'])&&(int)$watchExport['items'][0]['credited_ms']===1000,'Watch export contains own metrics without session credentials');
+$eventExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'events']);check(count($eventExport['items'])===1&&!isset($eventExport['items'][0]['event_key']),'Event export omits internal event identifiers');
+$prefExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'preferences']);check($prefExport['items'][0]['wellbeing']['reminder']===15&&$prefExport['items'][0]['milestone_notifications']===false,'Export includes wellbeing and notification preferences');
+foreach(['views','audio_saves','milestones','discovery','reports'] as $section)check(action($deletedViewer,'p_reel_data_export',null,['section'=>$section])['section']===$section,'Export section '.$section);
+check(!in_array($ownedExportPk,array_column(action(970,'p_reel_data_export',null,['section'=>'reels'])['items'],'pk'),true),'Another account cannot export creator metadata');
+action(970,'p_reel_data_export',null,['section'=>'reels','user_id'=>$deletedViewer],400);
+action(970,'p_reel_data_export',null,['section'=>'invalid'],400);action(970,'p_reel_data_export',null,['section'=>'watches','offset'=>'-1'],400);
 q('DELETE FROM users WHERE id=?',[$deletedViewer]);p_deleted_account_cleanup($deletedViewer);p_deleted_account_cleanup($deletedViewer);
+check(!q('SELECT 1 FROM mv_post_audio_saves WHERE audio_key=?',['original:'.$ownedExportPk])->fetchColumn(),'Deleted source removes other users saved-audio reference');
+check(!q('SELECT 1 FROM mv_post_reel_milestones WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned milestone ledger cascades');
+check(!q('SELECT 1 FROM mv_post_audio WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned original audio cascades');
+check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$refToken])->fetchColumn(),'Deleted source invalidates other account discovery reference');
+check(p_reel_control_read(971)===$otherPrefs,'Deleted creator exclusion removed without disturbing unrelated preferences');
+check(!q('SELECT 1 FROM settings WHERE k=?',[p_reel_milestone_pref_key($deletedViewer)])->fetchColumn(),'Deleted milestone preference removed');
+foreach(['mv_post_wellbeing','mv_post_audio_saves'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE user_id=?',[$deletedViewer])->fetchColumn(),'Deleted viewer removes '.$table);
+
 foreach(['mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE user_id=?',[$deletedViewer])->fetchColumn(),'Deleted viewer removes '.$table);
 check(!q('SELECT 1 FROM mv_post_reel_stat_watches WHERE session_key=?',[$deletedWatch])->fetchColumn(),'Deleted viewer watch checkpoint cascade');
 check(!q('SELECT 1 FROM settings WHERE k=?',[p_reel_control_key($deletedViewer)])->fetchColumn(),'Deleted viewer recommendation preferences removed');
