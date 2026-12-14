@@ -870,6 +870,14 @@ action(971,'p_reel_feedback_undo',['undo'=>$feedback['undo']]);check(str_contain
 action(970,'p_reel_feedback_undo',['undo'=>$feedback['undo']]);check(p_reel_control_gate(970)==='','Undo removes only owned preference');
 action(970,'p_reel_sensitive',['level'=>'strict']);check(p_reel_control_read(970)['sensitive']==='strict','Strict preference persisted');
 action(970,'p_reel_sensitive',['level'=>'more'],[],400);
+check(str_contains(p_reel_control_gate(970),'sr.target_type=0'),'Strict filters actual post moderation type');
+action(970,'p_reel_sensitive',['level'=>'standard']);
+$topicId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[971]])->fetchColumn();q("INSERT IGNORE INTO mv_post_tags(post_id,tag) VALUES(?,'controlfixture')",[$topicId]);
+$card=action(970,'p_reel_get',null,['pk'=>$tabKeys[971]]);check(in_array('controlfixture',$card['reel_topics'],true),'Reel topic options sourced from server');
+$topicFeedback=action(970,'p_reel_feedback',['pk'=>$tabKeys[971],'scope'=>'topic','topic'=>'controlfixture']);
+check(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=?'.p_reel_control_gate(970),[$tabKeys[971]])->fetchColumn(),'Topic preference excludes matching Reel');
+action(970,'p_reel_feedback_undo',['undo'=>$topicFeedback['undo']]);
+q("DELETE FROM mv_post_tags WHERE post_id=? AND tag='controlfixture'",[$topicId]);
 q('DELETE FROM settings WHERE k IN (?,?)',[p_reel_control_key(970),p_reel_control_key(971)]);
 q("UPDATE settings SET v='0' WHERE k IN ('mv_reel_controls_on','mv_reel_diverse_on','mv_reel_explore_on','mv_reel_session_on','mv_reel_rank_on','mv_reel_sources_on')");
 q('DELETE FROM mv_post_reel_watches WHERE session_key=?',[$watchKey]);

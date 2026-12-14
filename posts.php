@@ -1212,7 +1212,7 @@ function p_reel_control_gate($uid){
   if($vals)$where.=' AND NOT EXISTS(SELECT 1 FROM '.$table.' rc WHERE rc.post_id=p.id AND rc.'.$column.' IN ('.implode(',',array_unique($vals)).'))';
  }
  // Standard already excludes all marked-sensitive content. Strict also excludes reported content.
- if($prefs['sensitive']==='strict')$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type='post' AND sr.target_id=p.id AND sr.state=0)";
+ if($prefs['sensitive']==='strict')$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type=0 AND sr.target_id=p.id AND sr.state=0)";
  return $where;
 }
 function p_reel_control_profile(&$profile,$uid){
@@ -1225,15 +1225,15 @@ function p_reel_control_action($a,$in,$uid){
  $u=(int)$uid;
  if($a==='p_reel_algorithm'){
   $prefs=p_reel_control_read($u);$profile=p_reel_rank_profile($u,p_reel_epoch($u),time());$topics=[];
-  foreach(array_slice($profile['tags'],0,20,true) as $tag=>$weight)$topics[]=['tag'=>$tag,'mode'=>$prefs['interests'][$tag]??'auto'];
-  foreach($prefs['interests'] as $tag=>$mode)if(!in_array($tag,array_column($topics,'tag'),true))$topics[]=['tag'=>$tag,'mode'=>$mode];
+  foreach(array_slice($profile['tags'],0,20,true) as $tag=>$weight)$topics[]=['tag'=>(string)$tag,'mode'=>$prefs['interests'][$tag]??'auto'];
+  foreach($prefs['interests'] as $tag=>$mode)if(!in_array((string)$tag,array_column($topics,'tag'),true))$topics[]=['tag'=>(string)$tag,'mode'=>$mode];
   out(['topics'=>$topics,'sensitive'=>$prefs['sensitive'],'feedback'=>array_values(array_map(fn($r)=>['scope'=>$r['scope'],'label'=>$r['label'],'undo'=>$r['undo']],$prefs['excluded']))]);
  }
  if($a==='p_reel_why'){
   $pk=$_GET['pk']??'';$token=p_key($_GET['rank_token']??'');
   if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_discovery_public_where($u).p_reel_filter().p_reel_control_gate($u),[$pk])->fetchColumn())err('Reel unavailable',404);
   $raw=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$token,$u])->fetchColumn();if(!$raw)err('Recommendation expired',404);
-  foreach(json_decode($raw,true,512,JSON_THROW_ON_ERROR) as $r)if($r['pk']===$pk){out(['reasons'=>$r['why_factors']??[],'exploration'=>!empty($r['exploration_slot'])]);}
+  $ranked=json_decode($raw,true,512,JSON_THROW_ON_ERROR);$limit=count($ranked);if(!empty($ranked[0]['session_adapt'])){$limit=0;while($limit<count($ranked)&&isset($ranked[$limit]['page_end'])){$end=(int)$ranked[$limit]['page_end'];if($end<=$limit||$end>count($ranked))break;$limit=$end;}}foreach(array_slice($ranked,0,$limit) as $r)if($r['pk']===$pk){out(['reasons'=>$r['why_factors']??[],'exploration'=>!empty($r['exploration_slot'])]);}
   err('Recommendation unavailable',404);
  }
  rl('reelcontrols:'.$u,40,60);$db->beginTransaction();mv_lock_accounts($u);$prefs=p_reel_control_read($u);
@@ -1252,7 +1252,7 @@ function p_reel_control_action($a,$in,$uid){
   if($scope==='reel'){$value=$row['pk'];$label='This reel';}
   elseif($scope==='creator'){$value=(string)$row['user_id'];$label='@'.$row['username'];}
   elseif($scope==='audio'){$value=q('SELECT track FROM mv_post_music WHERE post_id=?',[$row['id']])->fetchColumn();if(!$value)err('Audio unavailable',404);$label='This audio';}
-  else{$value=$in['topic']??null;if(!is_string($value)||!q('SELECT 1 FROM mv_post_tags WHERE post_id=? AND tag=?',[$row['id'],$value])->fetchColumn())err('Topic unavailable',404);$label='#'.$value;}
+  else{$topic=$in['topic']??null;if(!is_string($topic)||mb_strlen($topic)>60)err('Topic unavailable',404);$value=q('SELECT tag FROM mv_post_tags WHERE post_id=? AND tag=?',[$row['id'],$topic])->fetchColumn();if($value===false)err('Topic unavailable',404);$label='#'.$value;}
   foreach($prefs['excluded'] as $r)if($r['scope']===$scope&&(string)$r['value']===(string)$value){$db->commit();out(['undo'=>$r['undo'],'existing'=>true]);}
   if(count($prefs['excluded'])>=100)err('Too many feedback preferences',409);
   $undo=bin2hex(random_bytes(16));$prefs['excluded'][]=compact('scope','value','label','undo');p_reel_control_save($u,$prefs);$db->commit();out(['undo'=>$undo,'existing'=>false]);
@@ -1572,7 +1572,9 @@ function p_reel_variant_available($name,$quality){
  $path=p_reel_variant_path($name,$quality);return $path&&is_file($path)&&filesize($path)>0?$path:null;
 }
 function p_reel_cards($rows,$uid){
- $cards=p_cards($rows,$uid);if(!$cards||!p_reel_meta_enabled())return $cards;
+ $cards=p_cards($rows,$uid);if(!$cards)return $cards;
+ if(p_reel_controls_enabled()){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$topics=[];foreach(q('SELECT t.post_id,t.tag FROM mv_post_tags t JOIN mv_posts p ON p.id=t.post_id JOIN users a ON a.id=p.user_id WHERE t.post_id IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter().' ORDER BY t.post_id,t.tag',$ids)->fetchAll() as $r)$topics[$r['post_id']][]=$r['tag'];$byPk=array_column($rows,'id','pk');foreach($cards as &$card)$card['reel_topics']=array_slice($topics[$byPk[$card['pk']]]??[],0,12);unset($card);}
+ if(!p_reel_meta_enabled())return $cards;
  $keys=array_column($rows,'id');if(count($keys)>12)return $cards;$ph=implode(',',array_fill(0,count($keys),'?'));
  $meta=q('SELECT p.pk,m.file,r.duration_ms,r.width,r.height,r.bytes,r.moov_first FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN mv_post_reel_meta r ON r.post_id=p.id WHERE p.id IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter(),$keys)->fetchAll();
  $variants=p_reel_variants_enabled();$by=[];foreach($meta as $r){$qualities=['original'];if($variants)foreach(['low','medium'] as $quality)if(p_reel_variant_available($r['file'],$quality))$qualities[]=$quality;$by[$r['pk']]=['qualities'=>$qualities,'duration_ms'=>(int)$r['duration_ms'],'width'=>(int)$r['width'],'height'=>(int)$r['height'],'bytes'=>(int)$r['bytes'],'moov_first'=>(bool)$r['moov_first'],'url'=>'api.php?a=p_media&pk='.$r['pk'].'&pos=0&v=feed&account='.(int)$uid.'&reel=1'];}
