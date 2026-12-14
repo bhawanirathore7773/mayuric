@@ -1039,3 +1039,32 @@ test('Phase 8.1 report confirmation, independent threshold and non-destructive r
   finally{for(const c of [creator,second,third,viewer])if(c)await c.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
  }
 });
+
+
+test('Phase 8.2 exact digest, daily publish limit and counted public views',async({page,browser})=>{
+ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{execFileSync}=require('node:child_process');
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-reel-abuse-')),prefix='rr_'+attempt().slice(0,8);let creator,keys=[];
+ try{
+  networkFixture('reels-enable');networkFixture('reel-report-accounts',prefix);await uiLogin(page);const ctx=page.context();creator=await account(browser,prefix+'_third');
+  const file=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=purple:s=64x64:r=10:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);const video=fs.readFileSync(file),poster=await png(page);
+  const stage=async()=> (await (await req(creator,'p_up',{multipart:{media:{name:'clip.mp4',mimeType:'video/mp4',buffer:video},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json()).token;
+  const publish=async data=> (await (await req(creator,'p_create',{data})).json()).pk;
+  networkFixture('reel-abuse-limit','1');
+  const first=post('Abuse fixture one '+attempt(),{media:[{token:await stage()}]});const pk=await publish(first);keys.push(pk);expect(await publish(first)).toBe(pk);
+  const duplicate=post('Abuse fixture two '+attempt(),{media:[{token:await stage()}]});
+  await req(creator,'p_create',{data:duplicate,status:429});networkFixture('reel-abuse-limit','default');const second=await publish(duplicate);keys.push(second);
+  const state=k=>JSON.parse(networkFixture('reel-abuse-state',k));
+  expect(state(pk).content_sha256).toMatch(/^[a-f0-9]{64}$/);expect(state(pk).content_sha256).toBe(state(second).content_sha256);expect(Number(state(pk).matches)).toBeGreaterThanOrEqual(2);
+  expect(JSON.stringify(await (await req(ctx,'p_reel_get',{params:{pk}})).json())).not.toContain(state(pk).content_sha256);
+  const view=who=>req(who,'p_view',{data:{keys:[pk,pk]}});await view(creator);expect(Number(state(pk).view_c)).toBe(0);
+  await view(ctx);await view(ctx);expect(Number(state(pk).view_c)).toBe(1);networkFixture('reel-abuse-yesterday',pk);
+  await view(ctx);await view(ctx);expect(Number(state(pk).view_c)).toBe(2);expect(Number(state(pk).repeats)).toBe(1);
+  const generation=(await (await req(creator,'p_reels_start',{data:{}})).json()).generation,session=attempt();
+  await req(creator,'p_reel_watch_start',{data:{pk,session,generation}});await req(creator,'p_reel_watch',{data:{session,generation,seq:1,watch_ms:500}});
+  const insights=await (await req(creator,'p_reel_insights',{params:{pk}})).json();expect(insights.reach).toBe(0);expect(insights.plays).toBe(0);
+ }finally{
+  networkFixture('reel-abuse-limit','default');
+  try{for(const pk of keys)if(creator){await req(creator,'p_del',{data:{pk}});await req(creator,'p_purge',{data:{pk}})}if(keys.length)networkFixture('reel-report-clean',prefix,keys[0]);}
+  finally{if(creator)await creator.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+ }
+});
