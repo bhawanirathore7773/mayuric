@@ -372,8 +372,8 @@ function creatorDashboard(){sheet('Creator dashboard',m=>{const root=node('div',
 
 function reelDataExport(){
  sheet('Download Reel data',m=>{
-  const box=node('div','mp-pad'),sections=['preferences','reels','watches','events','views','audio_saves','milestones','discovery','reports'];
-  const labels=['Preferences','My Reels and metadata','Watch history','Interaction events','Counted views','Saved audio','Milestones','Discovery session history','Reports I submitted'];
+  const box=node('div','mp-pad'),sections=['preferences','reels','watches','events','views','reactions','saved_reels','comments','comment_likes','shares','hidden_reels','audio_saves','milestones','discovery','reports'];
+  const labels=['Preferences','My Reels and metadata','Watch history','Interaction events','Counted views','Reactions','Saved Reels','My comments','Comment likes','Shares','Hidden Reels','Saved audio','Milestones','Discovery session history','Reports I submitted'];
   box.append(node('p','mp-muted','Download retained account data as JSON, one section at a time. Media files, other viewers’ identities and anonymous aggregate telemetry are not included. Keep downloads private.'));
   const choice=select(box,'Data section',labels),status=node('p','mp-muted','Choose a section to download.');status.setAttribute('role','status');
   let offset=0;const owner=me?.id,generation=accountGeneration,current=()=>m.isConnected&&owner===me?.id&&generation===accountGeneration;
