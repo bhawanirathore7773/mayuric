@@ -46,6 +46,16 @@ if(($argv[1]??'')==='reel-widen-age'){
  $pk=$argv[2]??'';$days=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!in_array($days,['10','20','45'],true))throw new RuntimeException('Invalid disposable age');
  $s=$db->prepare('UPDATE mv_posts SET publish_at=UNIX_TIMESTAMP()-?,created=UNIX_TIMESTAMP()-? WHERE pk=?');$s->execute([(int)$days*86400,(int)$days*86400,$pk]);if($s->rowCount()!==1)throw new RuntimeException('Missing fixture reel');exit;
 }
+if(($argv[1]??'')==='reel-insights-seed'){
+ $pk=$argv[2]??'';$mode=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!in_array($mode,['full','sparse'],true))throw new RuntimeException('Invalid insights fixture');
+ $s=$db->prepare('SELECT id FROM mv_posts WHERE pk=?');$s->execute([$pk]);$id=$s->fetchColumn();if(!$id)throw new RuntimeException('Missing Reel');
+ $at=intdiv(time()-86400,3600)*3600+60;$db->beginTransaction();
+ $w=$db->prepare('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) VALUES(?,?,?,0,1000,?,?,?)');
+ $e=$db->prepare("INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,0,'watch_source',?,?)");
+ $count=$mode==='full'?20:1;
+ for($i=0;$i<$count;$i++){$uid=900000000+$i+($mode==='sparse'?100:0);$key=bin2hex(random_bytes(16));$w->execute([$key,$uid,$id,$mode==='full'?800:1000,$at,$at]);$e->execute([$uid,$key,$id,$key,$mode==='full'?3:5,$at]);}
+ $db->commit();exit;
+}
 if(($argv[1]??'')==='reel-widen-watch'){
  $pk=$argv[2]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new RuntimeException('Invalid fixture reel');
  $s=$db->prepare("INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) SELECT ?,u.id,p.id,COALESCE(e.generation,0),1000,900,UNIX_TIMESTAMP()-345600,UNIX_TIMESTAMP()-345600 FROM mv_posts p JOIN users u ON u.username='e2e_owner' LEFT JOIN mv_post_reel_epochs e ON e.user_id=u.id WHERE p.pk=?");$s->execute([bin2hex(random_bytes(16)),$pk]);if($s->rowCount()!==1)throw new RuntimeException('Missing fixture reel or user');exit;
