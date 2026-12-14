@@ -6,7 +6,7 @@ Run these commands with PHP CLI from a private application directory, never from
 
 - php tools/reels-admin.php --daily 7: UTC calendar days (1–30), existing uploads and retained non-owner watch sessions of at least 250 ms. Not historical lifetime view counts; deleted/purged posts and expired watch records are not available.
 - php tools/reels-admin.php --storage 0: up to 50 user aggregates after the provided numeric user ID; use next_after_user_id to page. Video metadata bytes, not physical quota usage. Missing metadata is reported explicitly.
-- php tools/reels-admin.php --storage-files USER_ID 0: up to 100 Reel posts for a single user; use next_after_post_id to page. Actual original and cover file sizes, deduplicated within a page, with missing/invalid file counts. Excludes derived renditions, staged uploads and other Posts files. A shared file may be counted on multiple pages.
+- php tools/reels-admin.php --storage-files USER_ID 0: up to 100 Reel posts for a single user; use next_after_post_id to page. Actual original, cover and existing low/medium rendition file sizes, deduplicated within a page, with missing/invalid file counts and separate rendition bytes. Excludes staged uploads, orphan files and other Posts files. A shared file may be counted on multiple pages.
 - php tools/reels-admin.php --reported 7: up to 50 ranked reported Reels in the last 1–60 UTC days, review state and aggregate report counts, without reporter identities or captions. No automatic sanctions.
 - php tools/reels-admin.php --qoe 7: aggregate quality/network telemetry over 1–60 UTC days, weighted time to first frame, stall rate and dropped-frame percentage. Client telemetry is not authoritative view count data.
 
