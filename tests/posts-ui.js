@@ -364,3 +364,15 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const c={video_bytes:24000000,max_bytes:12000000,video_seconds:120,reel_editor:true},edit={clips:[{start:0,end:10,blob:{size:1000000}}],music:{size:500000}};assert.deepEqual(studioCaptureBudget(c,edit),{seconds:50,bytes:10500000,slots:4});assert.deepEqual(studioCaptureBudget({...c,reel_editor:false},edit),{seconds:50,bytes:22500000,slots:4});assert.equal(studioCaptureBudget({...c,video_seconds:5},edit).seconds,0);assert.equal(studioCaptureBudget(c,{clips:Array.from({length:5},()=>({start:0,end:20,blob:{size:3000000}}))}).slots,0);
  console.log('PASS studio recorder MIME feature detection, source budgets and segment bounds');
 }
+
+{
+ const {reelLocalPlan,reelLocalMux,reelPlainMp4,reelLocalSupported}=new Function(section('function reelLocalPlan(','// REELS BEGIN: timeline editor')+';return {reelLocalPlan,reelLocalMux,reelPlainMp4,reelLocalSupported}')();
+ const clip={blob:new Blob(['synthetic']),start:0,end:2,duration:2,filter:'original',transition:'cut'},edit={clips:[clip],original:1,musicGain:.5,musicStart:0};
+ const p=reelLocalPlan(edit,{max_bytes:700000,video_bytes:2000000,video_seconds:60});
+ assert.equal(p.budget,630000);assert(p.bitrate<=2500000);assert(p.reduced);assert.throws(()=>reelLocalPlan({...edit,clips:[{...clip,end:121}]},{max_bytes:1000000}));assert.throws(()=>reelLocalPlan(edit,{max_bytes:90000}));
+ assert.equal(reelLocalSupported({isSecureContext:false}),false);
+ const video={description:new Uint8Array([1,66,0,31,255,225,0]),samples:[{data:new Uint8Array([0,0,0,1,0x65]),duration:2000000,timestamp:0,key:true}]};
+ const audio={description:new Uint8Array([0x11,0x90]),samples:[{data:new Uint8Array([1,2,3]),duration:96000,timestamp:0,key:true}]};
+ const out=reelLocalMux(video,audio,p);assert(out.size<p.budget);assert.equal(out.type,'video/mp4');assert.throws(()=>reelLocalMux({...video,samples:[video.samples[0],video.samples[0]]},audio,p));assert.throws(()=>reelLocalMux(video,audio,{...p,budget:20}));
+ (async()=>{assert(await reelPlainMp4(out,60));assert(!await reelPlainMp4(new Blob(['not a video']),60));const b=new Uint8Array(await out.arrayBuffer());const dv=new DataView(b.buffer);const types=[];for(let at=0;at<b.length;at+=dv.getUint32(at))types.push(String.fromCharCode(...b.slice(at+4,at+8)));assert.deepEqual(types,['ftyp','moov','mdat']);assert(!await reelPlainMp4(out,1));console.log('PASS local export limits, mux structure, sample order and fallback gate')})().catch(e=>{console.error(e);process.exitCode=1});
+}

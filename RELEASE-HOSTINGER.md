@@ -256,3 +256,5 @@ Phase 5.1: runtime posts.js V135, posts.css V74 and matching index.html. No sche
 Phase 5.2: posts.js V136, posts.css V75, index.html. No migration. Camera capture uses local raw drafts; browser encoding remains Phase 5.3. Verify CI and physical camera permissions, front/rear and microphone behavior in staging before deployment. No deployment.
 
 Phase 5.2 follow-up: posts.js V137 and index.html; no schema changes. Browser CI, native device capture and Phase 5.3 export remain outstanding. No deployment.
+
+Phase 5.3: posts.js V138 and index.html; no dependency or schema change. Verify actual AVC/AAC output, server parser, Tier B regression, unsupported codec fallback and cancellation before deployment.
