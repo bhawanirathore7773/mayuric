@@ -26,3 +26,30 @@ try{
  check_meta(p_reel_cache_etag($stream,32000001,7,'AbC12345678','original')===null,'oversized media no-store fallback');
 }finally{fclose($stream);}
 echo "PASS Reel media cache TTL, strong validators, account isolation and conditional ranges\n";
+function fast_fixture($wide=false,$invalid=false,$fragmented=false){
+ $ftyp=box('ftyp','isom'.pack('N',0).'isommp42');
+ $data=box('mdat',str_repeat('media-bytes-',8));$offset=strlen($ftyp)+8;
+ $table=box($wide?'co64':'stco',str_repeat("\0",4).pack('N',1).($wide?pack('NN',0,$invalid?1:$offset):pack('N',$invalid?1:$offset)));
+ $dref=box('dref',str_repeat("\0",4).pack('N',1).box('url ',"\0\0\0\1"));
+ $header=box('mvhd',str_repeat("\0",12).pack('NN',1000,1000));
+ $track=box('trak',box('tkhd',str_repeat("\0",76).pack('NN',320*65536,180*65536)).box('mdia',box('hdlr',str_repeat("\0",8).'vide').box('minf',box('dinf',$dref).box('stbl',$table))));
+ $movie=box('moov',$header.$track);
+ return [$ftyp.$data.$movie.($fragmented?box('moof','x'):''),$ftyp,$data,$movie,$offset];
+}
+$path=tempnam(sys_get_temp_dir(),'mvfast');
+try{
+ foreach([false,true] as $wide){
+  [$original,$ftyp,$data,$movie,$offset]=fast_fixture($wide);file_put_contents($path,$original);clearstatcache(true,$path);
+  check_meta(p_reel_faststart($path)==='rewritten','faststart rewrite');
+  $rewritten=file_get_contents($path);$meta=p_reel_meta_read($path);
+  check_meta(strlen($rewritten)===strlen($original)&&$meta['moov_first']===1&&$meta['duration_ms']===1000,'verified movie first');
+  check_meta(substr($rewritten,strlen($ftyp)+strlen($movie))===$data,'mdat bytes unchanged');
+  $at=strpos($rewritten,$wide?'co64':'stco');$value=$wide?unpack('Nhi/Nlo',substr($rewritten,$at+12,8))['lo']:unpack('N',substr($rewritten,$at+12,4))[1];
+  check_meta($value===$offset+strlen($movie),'chunk offset relocated');
+  check_meta(p_reel_faststart($path)==='already'&&file_get_contents($path)===$rewritten,'idempotent');
+ }
+ foreach([fast_fixture(false,true)[0],fast_fixture(false,false,true)[0],substr(fast_fixture()[0],0,-1)] as $bad){
+  file_put_contents($path,$bad);clearstatcache(true,$path);check_meta(p_reel_faststart($path)==='skipped'&&file_get_contents($path)===$bad,'invalid input unchanged');
+ }
+}finally{unlink($path);}
+echo "PASS faststart stco/co64 relocation, byte preservation, idempotence and unsupported input fallback\n";

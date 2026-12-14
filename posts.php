@@ -581,6 +581,118 @@ function p_reel_meta_read($file){
   return null;
  }finally{fclose($f);}
 }
+// Shared-host faststart: bounded, conservative ISO BMFF subset. Unknown
+// top-level layouts and offset-bearing extensions are left untouched.
+function p_reel_faststart_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_faststart_enabled'")->fetchColumn()==='1';}
+function p_faststart_boxes($read,$start,$end,&$budget,$deadline){
+ $boxes=[];
+ for($at=$start;$at<$end;){
+  if(--$budget<0||microtime(true)>$deadline||$end-$at<8)throw new RuntimeException('Unsupported MP4 layout');
+  $raw=$read($at,8);if(strlen($raw)!==8)throw new RuntimeException('Truncated MP4');
+  $b=unpack('Nsize/a4type',$raw);$n=$b['size'];
+  // Extended/zero sizes are intentionally not rewritten by this bounded subset.
+  if($n<8||$n>$end-$at)throw new RuntimeException('Unsupported MP4 box');
+  $boxes[]=[$b['type'],$at,$n];$at+=$n;
+ }
+ return $boxes;
+}
+function p_faststart_patch_moov($movie,$ranges,$insert,$oldMoov,$deadline,&$budget){
+ $movieSize=strlen($movie);$read=fn($at,$n)=>substr($movie,$at,$n);$patches=[];$total=0;
+ $walk=function($start,$end,$parent,$depth)use(&$walk,$read,$ranges,$insert,$oldMoov,$movieSize,$deadline,&$budget,&$patches,&$total){
+  if($depth>6)throw new RuntimeException('Unsupported MP4 depth');
+  $allowed=[
+   'moov'=>['mvhd','trak','udta','meta','free','skip','iods'],
+   'trak'=>['tkhd','edts','mdia','udta','meta','free','skip','tref'],
+   'mdia'=>['mdhd','hdlr','minf','elng','free','skip'],
+   'minf'=>['vmhd','smhd','hmhd','nmhd','dinf','stbl','free','skip'],
+   'stbl'=>['stsd','stts','ctts','stsc','stsz','stz2','stco','co64','stss','stps','sdtp','sbgp','sgpd','subs','padb','stdp','free','skip'],
+   'dinf'=>['dref']
+  ];
+  $tables=0;
+  foreach(p_faststart_boxes($read,$start,$end,$budget,$deadline) as [$type,$at,$size]){
+   if(!in_array($type,$allowed[$parent]??[],true))throw new RuntimeException('Unsupported MP4 metadata');
+   if(in_array($type,['trak','mdia','minf','stbl','dinf'],true)){
+    $walk($at+8,$at+$size,$type,$depth+1);continue;
+   }
+   if($type==='dref'){
+    // Only self-contained data references are safe for absolute chunk offsets.
+    if($size<16||$read($at+8,4)!=="\0\0\0\0")throw new RuntimeException('Unsupported data reference');
+    $count=unpack('N',$read($at+12,4))[1];
+    $refs=p_faststart_boxes($read,$at+16,$at+$size,$budget,$deadline);
+    if(count($refs)!==$count||$count<1)throw new RuntimeException('Invalid data reference');
+    foreach($refs as [$rt,$ra,$rs])if($rt!=='url '||$rs!==12||$read($ra+8,4)!=="\0\0\0\1")throw new RuntimeException('External data reference');
+    continue;
+   }
+   if($type!=='stco'&&$type!=='co64')continue;
+   if(++$tables!==1||$size<16||$read($at+8,4)!=="\0\0\0\0")throw new RuntimeException('Invalid chunk offsets');
+   $width=$type==='stco'?4:8;$count=unpack('N',$read($at+12,4))[1];
+   if($count<1||$count>100000||$size!==16+$count*$width||($total+=$count)>100000)throw new RuntimeException('Chunk offset limit');
+   $replacement='';
+   for($i=0;$i<$count;$i++){
+    if(($i&255)===0&&microtime(true)>$deadline)throw new RuntimeException('MP4 deadline');
+    $raw=$read($at+16+$i*$width,$width);
+    if($width===8){$p=unpack('Nhi/Nlo',$raw);if($p['hi']!==0)throw new RuntimeException('Chunk offset outside file');$offset=$p['lo'];}
+    else $offset=unpack('N',$raw)[1];
+    $valid=false;foreach($ranges as [$a,$b])if($offset>=$a&&$offset<$b){$valid=true;break;}
+    if(!$valid)throw new RuntimeException('Chunk offset outside media payload');
+    // Moving the unchanged-size moov shifts boxes before its original
+    // location by the movie length; later media retains its old offset.
+    $next=$offset>=$insert&&$offset<$oldMoov?$offset+$movieSize:$offset;
+    $replacement.=$width===4?pack('N',$next):pack('NN',0,$next);
+   }
+   $patches[]=[$at+16,$count*$width,$replacement];
+  }
+  if($parent==='stbl'&&$tables!==1)throw new RuntimeException('Missing chunk table');
+ };
+ $walk(8,strlen($movie),'moov',0);
+ if($total<1)throw new RuntimeException('Missing chunk offsets');
+ foreach($patches as [$at,$n,$value])$movie=substr_replace($movie,$value,$at,$n);
+ return $movie;
+}
+// All failure paths retain the original bytes. No external executable or
+// whole-video allocation. Use an exclusive temporary file in private storage.
+function p_reel_faststart($path,$seconds=2.0){
+ if(PHP_INT_SIZE<8||!is_string($path)||is_link($path))return 'skipped';
+ $deadline=microtime(true)+max(.1,min(5.0,(float)$seconds));$src=null;$dst=null;$tmp=null;
+ try{
+  $before=p_reel_meta_read($path);if(!$before)return 'skipped';if($before['moov_first'])return 'already';
+  if(memory_get_usage(true)+12000000>p_size(ini_get('memory_limit'))*.8)return 'skipped';
+  $src=@fopen($path,'rb');if(!$src||!flock($src,LOCK_EX|LOCK_NB))return 'skipped';
+  $stat=fstat($src);$len=$stat['size']??0;if($len!==$before['bytes']||($stat['mode']&0170000)!==0100000)return 'skipped';
+  $read=function($at,$n)use($src){if(fseek($src,$at)!==0)throw new RuntimeException('MP4 seek failed');$b='';while(strlen($b)<$n&&!feof($src)){$part=fread($src,min(65536,$n-strlen($b)));if($part===false||$part==='')break;$b.=$part;}return $b;};
+  $budget=4096;$top=p_faststart_boxes($read,0,$len,$budget,$deadline);$movie=null;$ranges=[];$insert=null;
+  if(($top[0][0]??null)!=='ftyp')return 'skipped';
+  foreach($top as [$type,$at,$size]){
+   if(!in_array($type,['ftyp','free','skip','wide','mdat','moov'],true))return 'skipped';
+   if($type==='moov'){if($movie!==null||$size>2000000)return 'skipped';$movie=[$at,$size];}
+   if($type==='mdat'){if(count($ranges)>=16)return 'skipped';$insert??=$at;$ranges[]=[$at+8,$at+$size];}
+  }
+  if(!$movie||$insert===null||$movie[0]<$insert)return 'skipped';
+  [$oldMoov,$movieSize]=$movie;$data=$read($oldMoov,$movieSize);if(strlen($data)!==$movieSize)return 'skipped';
+  $patched=p_faststart_patch_moov($data,$ranges,$insert,$oldMoov,$deadline,$budget);
+  if(strlen($patched)!==$movieSize)return 'skipped';
+  $tmp=dirname($path).'/.faststart-'.bin2hex(random_bytes(16)).'.tmp';
+  $dst=@fopen($tmp,'x+b');if(!$dst)return 'skipped';if(!chmod($tmp,0600))return 'skipped';
+  $write=function($bytes)use($dst,$deadline){if(microtime(true)>$deadline||fwrite($dst,$bytes)!==strlen($bytes))throw new RuntimeException('MP4 write failed');};
+  foreach($top as [$type,$at,$size]){
+   if($at===$insert)$write($patched);
+   if($at===$oldMoov)continue;
+   for($off=0;$off<$size;){$n=min(65536,$size-$off);$b=$read($at+$off,$n);if(strlen($b)!==$n)throw new RuntimeException('MP4 copy failed');$write($b);$off+=$n;}
+  }
+  if(ftell($dst)!==$len||!fflush($dst))return 'skipped';
+  if(function_exists('fsync')&&!fsync($dst))return 'skipped';
+  fclose($dst);$dst=null;clearstatcache(true,$tmp);
+  $after=p_reel_meta_read($tmp);$expected=$before;$expected['moov_first']=1;
+  if($after!==$expected||microtime(true)>$deadline)return 'skipped';
+  clearstatcache(true,$path);$current=@lstat($path);
+  if(!$current||is_link($path)||$current['dev']!==$stat['dev']||$current['ino']!==$stat['ino']||$current['size']!==$stat['size']||$current['mtime']!==$stat['mtime']||$current['ctime']!==$stat['ctime'])return 'skipped';
+  if(!@rename($tmp,$path))return 'skipped';$tmp=null;clearstatcache(true,$path);return 'rewritten';
+ }catch(Throwable $e){return 'skipped';}
+ finally{if(is_resource($dst))fclose($dst);if(is_resource($src)){flock($src,LOCK_UN);fclose($src);}if($tmp!==null&&is_file($tmp))@unlink($tmp);}
+}
+function p_reel_faststart_upload($name){
+ if(p_reel_faststart_enabled())p_reel_faststart(p_path($name));
+}
 function p_reel_meta_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_meta_enabled'")->fetchColumn()==='1';}
 // Called while the publishing transaction owns the post. Metadata is optional.
 function p_reel_meta_store($postId,$name){
@@ -1173,7 +1285,7 @@ function p_upload_actions($a,$in,$uid){
      $at=0;$total=(int)$r['total'];while($at<$total){$b=q('SELECT data FROM mv_post_chunks WHERE token=? AND off=?',[$token,$at])->fetchColumn();if(!is_string($b)||$b===''||strlen($b)>p_chunk_size()||$at+strlen($b)>$total||fwrite($tmp,$b)!==strlen($b))throw new RuntimeException('Chunk assembly failed');$at+=strlen($b);}
      fflush($tmp);$path=stream_get_meta_data($tmp)['uri'];$mime=(new finfo(FILEINFO_MIME_TYPE))->file($path);$dur=p_mp4_duration($path);if($mime!=='video/mp4'||$dur<=0||$dur>120){fclose($tmp);err('Use a standard MP4 video up to 2 minutes');}
      [$unused,$thumb,$full,$w,$h]=p_image($poster,$made);unlink(p_path($unused));$made=array_values(array_diff($made,[$unused]));
-     $file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!copy($path,p_path($file)))throw new RuntimeException('Video store failed');
+     $file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!copy($path,p_path($file)))throw new RuntimeException('Video store failed');p_reel_faststart_upload($file);
      $bytes=0;foreach($made as $name)$bytes+=filesize(p_path($name));
      if(p_stage_bytes($uid)+p_pending_bytes($uid,$token)+$bytes>100000000){foreach($made as $name)if(is_file(p_path($name)))unlink(p_path($name));fclose($tmp);$db->rollBack();err('Upload quota reached',429);}
      q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,1,$file,$thumb,$full,$w,$h,$bytes]);
@@ -1374,7 +1486,7 @@ function posts_action($a,$in,$post) {
    if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+filesize($f['tmp_name'])>100000000)err('Upload quota reached',429);
    try{
      if($mime==='video/mp4'){$dur=p_mp4_duration($f['tmp_name']);if($dur<=0||$dur>120)err('Use a standard MP4 video up to 2 minutes');$poster=$_FILES['poster']??null; // Validate before generating any files.
-       p_upload_file($poster,min(p_limit(),10000000));[$unused,$thumb,$full,$w,$h]=p_image($poster,$made);unlink(p_path($unused));$made=array_values(array_diff($made,[$unused]));$file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!move_uploaded_file($f['tmp_name'],p_path($file)))throw new RuntimeException('Video store failed');$kind=1;
+       p_upload_file($poster,min(p_limit(),10000000));[$unused,$thumb,$full,$w,$h]=p_image($poster,$made);unlink(p_path($unused));$made=array_values(array_diff($made,[$unused]));$file=bin2hex(random_bytes(16)).'.mp4';$made[]=$file;if(!move_uploaded_file($f['tmp_name'],p_path($file)))throw new RuntimeException('Video store failed');p_reel_faststart_upload($file);$kind=1;
      }else{[$file,$thumb,$full,$w,$h]=p_image($f,$made);}
      $token=$attempt??bin2hex(random_bytes(16));$bytes=0;foreach($made as $n)$bytes+=filesize(p_path($n));if((int)q('SELECT COALESCE(SUM(bytes),0) FROM mv_post_stage WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_pending_bytes($uid)+$bytes>100000000){$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));err('Upload quota reached',429);}q('INSERT INTO mv_post_stage VALUES(?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$token,$uid,$kind,$file,$thumb,$full,$w,$h,$bytes]);if($attempt!==null)q('INSERT INTO mv_post_stage_receipts VALUES(?,?)',[$token,$digest]);$db->commit();out(['token'=>$token]);
    }catch(Throwable $e){if($db->inTransaction())$db->rollBack();foreach($made as $n)if(is_file(p_path($n)))unlink(p_path($n));throw $e;}
