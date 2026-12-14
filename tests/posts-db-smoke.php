@@ -1001,6 +1001,25 @@ q("UPDATE settings SET v='0' WHERE k='mv_reel_stats_on'");
 q("UPDATE settings SET v='0' WHERE k='mv_reel_events_on'");
 q('DELETE FROM mv_post_reel_events WHERE user_id=970');
 q("UPDATE settings SET v='0' WHERE k='mv_reel_tabs_on'");action(970,'p_reels_recent',null,['feed'=>'following'],503);
+// Phase 8.4: a post lock and persistent ledger claim milestones only once.
+$milestonePk=$tabKeys[973];$milestoneId=q('SELECT id FROM mv_posts WHERE pk=?',[$milestonePk])->fetchColumn();
+q('DELETE FROM mv_post_reel_view_counts WHERE post_id=?',[$milestoneId]);q('DELETE FROM mv_post_views WHERE post_id=?',[$milestoneId]);
+q('UPDATE mv_posts SET view_c=99 WHERE id=?',[$milestoneId]);
+action(973,'p_view',['keys'=>[$milestonePk]]);check((int)q('SELECT view_c FROM mv_posts WHERE id=?',[$milestoneId])->fetchColumn()===99,'Owner views cannot trigger milestone');
+$milestoneJobs=[start_action(970,'p_view',['keys'=>[$milestonePk]]),start_action(971,'p_view',['keys'=>[$milestonePk]])];foreach($milestoneJobs as $job)collect_action($job);
+$milestoneCount=fn($type)=>(int)q('SELECT COUNT(*) FROM notifs WHERE user_id=973 AND type=? AND actor=0 AND data=?',[$type,$milestonePk])->fetchColumn();
+check($milestoneCount('prview100')===1,'Concurrent public views emit first 100-view alert exactly once');
+check((int)q('SELECT COUNT(*) FROM notifs n WHERE n.user_id=973 AND n.type=? AND n.data=?'.p_notif_where(973),['prview100',$milestonePk])->fetchColumn()===1,'Owner sees milestone in notification gate');
+check(!(int)q('SELECT COUNT(*) FROM notifs n WHERE n.type=? AND n.data=?'.p_notif_where(970),['prview100',$milestonePk])->fetchColumn(),'Other viewer cannot see milestone');
+q('UPDATE mv_posts SET audience=3 WHERE id=?',[$milestoneId]);check(!(int)q('SELECT COUNT(*) FROM notifs n WHERE n.user_id=973 AND n.type=? AND n.data=?'.p_notif_where(973),['prview100',$milestonePk])->fetchColumn(),'Private Reel suppresses prior milestone');
+q('UPDATE mv_posts SET audience=0,view_c=999 WHERE id=?',[$milestoneId]);action(973,'p_prefs',['hidden_words'=>'','quiet'=>false,'reel_milestones'=>false]);
+action(972,'p_view',['keys'=>[$milestonePk]]);check($milestoneCount('prview1000')===0,'Disabled milestone preference suppresses notification');
+check((int)q('SELECT COUNT(*) FROM mv_post_reel_milestones WHERE post_id=?',[$milestoneId])->fetchColumn()===2,'Disabled milestone still claimed permanently');
+action(973,'p_prefs',['hidden_words'=>'','quiet'=>false,'reel_milestones'=>true]);q('UPDATE mv_posts SET view_c=999 WHERE id=?',[$milestoneId]);action(975,'p_view',['keys'=>[$milestonePk]]);
+check($milestoneCount('prview1000')===0,'Recrossing threshold cannot resurrect skipped milestone');
+$secondMilestone=$tabKeys[972];$secondId=q('SELECT id FROM mv_posts WHERE pk=?',[$secondMilestone])->fetchColumn();q('DELETE FROM mv_post_views WHERE post_id=?',[$secondId]);q('UPDATE mv_posts SET view_c=999 WHERE id=?',[$secondId]);action(970,'p_view',['keys'=>[$secondMilestone]]);action(970,'p_view',['keys'=>[$secondMilestone]]);
+check((int)q("SELECT COUNT(*) FROM notifs WHERE user_id=972 AND type='prview1000' AND data=?",[$secondMilestone])->fetchColumn()===1,'First 1,000-view notification emitted once');
+q("DELETE FROM notifs WHERE type IN('prview100','prview1000') AND user_id IN(972,973)");q('DELETE FROM settings WHERE k=?',[p_reel_milestone_pref_key(973)]);
 q("UPDATE settings SET v='0' WHERE k='mv_reels_enabled'");
 q('DELETE FROM mv_posts WHERE user_id BETWEEN 970 AND 975');q('DELETE FROM follows WHERE follower_id BETWEEN 970 AND 975 OR followee_id BETWEEN 970 AND 975');q('DELETE FROM users WHERE id BETWEEN 970 AND 975');
 
