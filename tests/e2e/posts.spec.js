@@ -782,13 +782,18 @@ test('Phase 5.3 browser timeline checks codecs and exports without a server rend
   await studio.getByRole('button',{name:'Browser timeline',exact:true}).click();const editor=studio.locator('.mp-reel-editor');
   if(!supported){await expect(page.getByText(/Browser editing unavailable/)).toBeVisible();await expect(editor).toHaveCount(0);expect(remote).toBe(0);return}
   await expect(editor).toBeVisible();
-  const clip=path.join(tmp,'clip.mp4'),music=path.join(tmp,'audio.wav');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=red:s=64x64:r=24:d=0.5','-c:v','libx264','-pix_fmt','yuv420p','-y',clip]);execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:duration=0.5','-y',music]);
+  const clip=path.join(tmp,'clip.mp4'),music=path.join(tmp,'audio.wav');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=red:s=64x64:r=24:d=1','-c:v','libx264','-pix_fmt','yuv420p','-y',clip]);execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:duration=0.5','-y',music]);
   await editor.getByLabel('Timeline clips').setInputFiles({name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(clip)});await expect(editor.locator('.mp-reel-clip')).toHaveCount(1);
+  await expect(editor.getByLabel('Clip thumbnails').locator('img')).toHaveCount(4,{timeout:30000});
+  await editor.getByLabel('Speed',{exact:true}).evaluate(el=>{el.value='1.25';el.dispatchEvent(new Event('input',{bubbles:true}))});
+  await editor.getByLabel('Video filter',{exact:true}).selectOption('2');
+  await editor.getByRole('button',{name:'Add text',exact:true}).click();await editor.getByLabel('Overlay content').fill('<b>literal overlay</b>');await editor.getByLabel('Overlay content').press('Tab');await expect(editor.locator('.mp-local-layer b')).toHaveCount(0);
+  await editor.getByRole('button',{name:'Add timed caption',exact:true}).click();await expect(editor.getByLabel('Overlay content')).toHaveCount(2);
   await editor.getByLabel('Original sound').evaluate(el=>{el.value='0';el.dispatchEvent(new Event('input',{bubbles:true}))});
   await editor.getByLabel('Timeline music file').setInputFiles({name:'audio.wav',mimeType:'audio/wav',buffer:fs.readFileSync(music)});await expect(editor.getByLabel('Music volume')).toBeEnabled();
   await editor.getByRole('button',{name:'Export on this device'}).click();await expect(editor).toHaveCount(0,{timeout:60000});await expect(studio.locator('.mp-slide-edit')).toHaveCount(1);expect(remote).toBe(0);
   const bytes=await page.evaluate(async account=>{const db=await new Promise((ok,no)=>{const r=indexedDB.open('mayuric-post-drafts',1);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});try{for(let i=0;i<40;i++){const row=await new Promise((ok,no)=>{const r=db.transaction('drafts','readonly').objectStore('drafts').get(String(account));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});const blob=row?.slides?.[0]?.blob;if(blob&&!row.reelEdit?.dirty)return Array.from(new Uint8Array(blob instanceof Blob?await blob.arrayBuffer():blob.bytes));await new Promise(ok=>setTimeout(ok,100))}throw Error('Export draft not persisted')}finally{db.close()}},uid);
-  const result=path.join(tmp,'result.mp4');fs.writeFileSync(result,Buffer.from(bytes));execFileSync('ffmpeg',['-v','error','-xerror','-i',result,'-map','0:v','-map','0:a','-f','null','-']);const poster=await png(page);
+  const result=path.join(tmp,'result.mp4');fs.writeFileSync(result,Buffer.from(bytes));execFileSync('ffmpeg',['-v','error','-xerror','-i',result,'-map','0:v','-map','0:a','-f','null','-']);const seconds=Number(execFileSync('ffprobe',['-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',result]).toString().trim());expect(seconds).toBeGreaterThanOrEqual(.79);expect(seconds).toBeLessThan(.91);const poster=await png(page);
   await req(ctx,'p_up',{multipart:{media:{name:'result.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(result)},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}});expect(remote).toBe(0);
  }finally{networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
 });
