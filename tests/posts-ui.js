@@ -382,3 +382,9 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const {reelLocalAwait}=new Function(section('function reelLocalAwait(','function reelLocalMediaEvent(')+';return {reelLocalAwait}')();
  const controller=new AbortController(),waiting=reelLocalAwait(new Promise(()=>{}),controller.signal,5000);controller.abort();await assert.rejects(waiting,/cancelled/);assert.equal(await reelLocalAwait(Promise.resolve(7),new AbortController().signal),7);console.log('PASS local export asynchronous cancellation and settled operation')
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+{
+ const {reelEditLength,reelEditSplit,reelEditValidClip,reelEditValidLayers,reelEditFilter,reelEditLocalOnly}=new Function(section('function reelEditPresets(','function reelLocalSupported(')+';return {reelEditLength,reelEditSplit,reelEditValidClip,reelEditValidLayers,reelEditFilter,reelEditLocalOnly}')();
+ const clips=[{start:0,end:4,speed:2}];assert.equal(reelEditLength(clips[0]),2);assert(reelEditSplit(clips,0,2));assert.equal(clips.reduce((n,x)=>n+reelEditLength(x),0),2);assert(!reelEditSplit(clips,0,.1));assert(!reelEditValidClip({speed:3}));assert(!reelEditValidClip({brightness:Infinity}));assert.equal(reelEditFilter({filter:'mono',intensity:0}),'none');assert(reelEditFilter({filter:'mono',intensity:.5}).includes('grayscale(0.500)'));
+ const layer={kind:'text',text:'<script>',font:'sans-serif',color:'#ffffff',background:true,x:.5,y:.5,start:0,end:1};assert(reelEditValidLayers([layer]));assert(!reelEditValidLayers([{...layer,font:'url(bad)'}]));assert(!reelEditValidLayers([{...layer,end:61}]));assert(!reelEditValidLayers(Array(9).fill(layer)));assert(reelEditLocalOnly({clips,layers:[layer]}));console.log('PASS bounded local timeline split, speed, filters and overlay validation');
+}

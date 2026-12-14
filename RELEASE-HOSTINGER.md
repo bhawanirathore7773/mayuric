@@ -262,3 +262,5 @@ Phase 5.3: posts.js V138 and index.html; no dependency or schema change. Verify 
 Phase 5.3 follow-up: posts.js V139 and index.html; additional regression tests require passing CI. No deployment.
 
 Phase 5.3 verification follow-up: posts.js V140, index.html. No schema change. Verify new CI and real devices before deployment.
+
+Phase 5.4 incremental local editor: posts.js V141, posts.css V76, index.html. No schema changes. CI and physical device acceptance pending; no deployment.

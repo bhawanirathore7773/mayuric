@@ -322,3 +322,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 
 /* Phase 5.2 capture */
 .mp-studio-capture{display:flex;flex-direction:column;gap:10px}.mp-capture-stage{position:relative;width:min(100%,300px);aspect-ratio:9/16;max-height:48dvh;margin:auto;background:#121317;border-radius:16px;overflow:hidden}.mp-capture-stage video{display:block;width:100%;height:100%;max-height:none!important;object-fit:cover}.mp-capture-clock,.mp-capture-frame-guide{position:absolute;color:#fff;background:#000b;border-radius:12px;padding:5px 9px;margin:0;pointer-events:none}.mp-capture-clock{top:10px;left:10px;font-variant-numeric:tabular-nums}.mp-capture-frame-guide{bottom:10px;right:10px}.mp-studio-capture>.mp-actions{flex-wrap:wrap}.mp-studio-capture .mp-btn{min-height:44px}.mp-captured-clips{display:grid;gap:6px}.mp-studio-capture [hidden]{display:none!important}
+
+/* Phase 5.4 browser-only editing */
+.mp-local-preview{position:relative;width:min(100%,320px);aspect-ratio:9/16;margin:auto;background:#000;overflow:hidden}.mp-local-preview>video{width:100%;height:100%;object-fit:contain;display:block}.mp-local-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.mp-local-layers,.mp-local-layer{display:grid;gap:8px}.mp-local-layer{border:1px solid var(--line,#8885);padding:10px;border-radius:12px}
