@@ -1005,3 +1005,37 @@ test('Phase 7.4 creator caption and cover edit preserves video and owner lifecyc
 
  }finally{try{if(pk){await req(page.context(),'p_del',{data:{pk}});await req(page.context(),'p_purge',{data:{pk}})}}finally{if(other)await other.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}}
 });
+
+
+test('Phase 8.1 report confirmation, independent threshold and non-destructive review',async({page,browser})=>{
+ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{execFileSync}=require('node:child_process');
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-reel-report-')),prefix='rr_'+attempt().slice(0,8);let creator,second,third,viewer,pk;
+ try{
+  networkFixture('reels-enable');networkFixture('reel-report-accounts',prefix);await uiLogin(page);const ctx=page.context();
+  creator=await account(browser,'e2e_outsider');second=await account(browser,'e2e_follower');third=await account(browser,prefix+'_third');viewer=await account(browser,prefix+'_viewer');
+  const file=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=blue:s=64x64:r=10:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);
+  const upload=await (await req(creator,'p_up',{multipart:{media:{name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(file)},poster:{name:'poster.png',mimeType:'image/png',buffer:await png(page)}}})).json();
+  pk=(await (await req(creator,'p_create',{data:post('Report cohort '+attempt(),{media:[{token:upload.token}]})})).json()).pk;
+  const state=()=>JSON.parse(networkFixture('reel-report-state',prefix,pk));
+  const report=(who,reason='dangerous_acts')=>req(who,'p_report',{data:{pk,reason,reel:true}});
+  await req(creator,'p_report',{data:{pk,reason:'spam',reel:true},status:400});
+  await req(ctx,'p_report',{data:{pk,reason:'invalid',reel:true},status:400});
+  const frozen=(await (await req(viewer,'p_reel_explore_start',{data:{}})).json()).cursor;
+  const token=frozen.split(':')[0];
+  await req(viewer,'p_reel_get',{params:{pk,explore:token}});
+  await page.goto('/#/reels/'+pk);const card=page.locator('.mp-reel[data-pk="'+pk+'"]');await expect(card).toBeVisible();
+  const open=async()=>{await card.getByRole('button',{name:'Reel options'}).click();await page.getByRole('button',{name:'Report reel',exact:true}).click();return page.getByRole('dialog',{name:'Report reel',exact:true})};
+  let dialog=await open();await expect(dialog.getByRole('button',{name:'Submit report'})).toBeDisabled();await dialog.getByRole('button',{name:'Dangerous acts'}).click();await dialog.getByRole('button',{name:'Cancel',exact:true}).click();expect(Number(state().reports)).toBe(0);
+  dialog=await open();await dialog.getByRole('button',{name:'Dangerous acts'}).click();await dialog.getByRole('button',{name:'Submit report'}).click();await expect(dialog).toHaveCount(0);await expect(card).toHaveCount(0);
+  await req(ctx,'p_reel_get',{params:{pk},status:404});expect(Number(state().reports)).toBe(1);
+  await report(ctx);expect(Number(state().reports)).toBe(1);
+  await report(second,'hate_speech');expect(Number(state().reports)).toBe(2);await req(viewer,'p_reel_get',{params:{pk,explore:token}});
+  await report(third,'misinformation');const review=state();expect(Number(review.reports)).toBe(3);expect(Number(review.state)).toBe(0);expect(review.case_key).toMatch(/^[a-f0-9]{32}$/);expect(review.deleted_at).toBeNull();expect(Number(review.archived)).toBe(0);
+  const refreshed=await (await req(viewer,'p_reel_explore',{params:{cursor:frozen}})).json();expect(refreshed.items.map(x=>x.pk)).not.toContain(pk);
+  await req(viewer,'p_reel_get',{params:{pk,explore:token},status:404});
+  await req(viewer,'p_reel_get',{params:{pk}});await req(creator,'p_get',{params:{pk}});await req(viewer,'p_review_list',{status:404});
+ }finally{
+  try{if(pk&&creator){networkFixture('reel-report-clean',prefix,pk);await req(creator,'p_del',{data:{pk}});await req(creator,'p_purge',{data:{pk}})}}
+  finally{for(const c of [creator,second,third,viewer])if(c)await c.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+ }
+});
