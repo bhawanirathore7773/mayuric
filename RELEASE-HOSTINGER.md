@@ -232,3 +232,5 @@ Phase 4.1: JS 124 and CSS 69 cache bumps, matching posts.php payload. No migrati
 Phase 4.2: matching posts.js V125, posts.css V70 and index.html cache refs; no migration or production deployment. Validate comments playback, keyboard and reading position on real iOS/Android before release.
 
 Phase 4.3: JS 126 and matching index.html, posts.php. No schema migration. Verify private/public Reel share/story transitions, chat and real-device native sharing before upload. No deployment.
+
+Phase 4.4: JS 127 and matching index.html only runtime changes; schema and CSS unchanged. Validate save long-press and offline replay on devices; outstanding WebKit clock failure blocks release. No deployment.
