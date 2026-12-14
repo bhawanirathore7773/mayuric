@@ -454,6 +454,21 @@ test('anonymous public Reel share preview is escaped and revocable',async({page,
  }finally{networkFixture('reels-disable');if(anonymous)await anonymous.close();if(owner)await owner.close();fs.rmSync(tmp,{recursive:true,force:true})}
 });
 
+test('Reel notifications reuse existing groups, exact comments and privacy gates',async({page,browser})=>{
+ const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-reel-notifs-'));let actor,peer,pk,prefs;
+ try{networkFixture('reels-enable');await uiLogin(page);const ctx=page.context();prefs=await (await req(ctx,'p_prefs_get')).json();await req(ctx,'p_prefs',{data:{hidden_words:prefs.hidden_words,quiet:false,notif_mask:31}});actor=await account(browser,'e2e_follower');peer=await account(browser,'e2e_outsider');const filename=path.join(tmp,'fixture.mp4');execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=s=320x480:r=24:d=2','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-movflags','+faststart','-y',filename]);const cover=await png(page),token=(await (await req(ctx,'p_up',{multipart:{media:{name:'fixture.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(filename)},poster:{name:'poster.png',mimeType:'image/png',buffer:cover}}})).json()).token;
+ pk=(await (await req(ctx,'p_create',{data:post('Reel notification fixture '+attempt(),{media:[{token,alt:'Notification Reel'}]})})).json()).pk;
+ await req(actor,'p_react',{data:{pk,emoji:1}});await req(peer,'p_react',{data:{pk,emoji:1}});const events=async()=>(await (await req(ctx,'notifs')).json()).filter(n=>n.data===pk);
+ let likes=(await events()).filter(n=>n.type==='plike');expect(likes).toHaveLength(1);expect(Number(likes[0].mpOthers)).toBe(1);expect(likes[0].post_reel).toBe(true);
+ const body='Exact Reel comment '+attempt();await req(actor,'p_cmt_add',{data:{pk,parent:0,body,client_key:attempt()}});const comment=(await (await req(ctx,'p_cmt_list',{params:{pk}})).json()).items.find(x=>x.body===body);const event=(await events()).find(n=>n.type==='pcomment');expect(event.comment_id).toBe(String(comment.id));expect(event.post_reel).toBe(true);expect(Number(event.post_thumb_pos)).toBe(0);
+ await page.goto('/#/alerts');const row=page.locator('.mp-post-notif').filter({has:page.locator('a.mp-notif-body[href="#/reels/'+pk+'/'+comment.id+'"]')});await expect(row).toHaveCount(1);await expect(row.locator('.mp-notif-body')).toContainText('commented on your Reel');await expect(row.locator('.mp-notif-profile')).toHaveAttribute('href','#/u/e2e_follower');await expect(row.locator('.mp-notif-open img')).toHaveAttribute('src',/a=p_media/);await row.locator('.mp-notif-body').click();await expect(page.getByRole('dialog',{name:'Comments'})).toContainText(body);
+ await req(ctx,'p_edit',{data:{pk,sensitive:true}});const restricted=(await events()).find(n=>n.type==='pcomment');expect(restricted).toBeTruthy();expect(restricted.post_reel).toBeUndefined();expect(restricted.post_thumb_pos).toBeUndefined();await req(ctx,'p_edit',{data:{pk,sensitive:false}});
+ await req(actor,'p_cmt_del',{data:{pk,comment:comment.id}});expect((await events()).some(n=>n.type==='pcomment')).toBe(false);
+ await req(peer,'p_react',{data:{pk,emoji:0}});likes=(await events()).filter(n=>n.type==='plike');expect(likes).toHaveLength(1);expect(Number(likes[0].mpOthers)).toBe(0);
+ await req(ctx,'p_del',{data:{pk}});expect(await events()).toHaveLength(0);pk=null;
+ }finally{if(pk)try{await req(page.context(),'p_del',{data:{pk}})}catch{}if(prefs)await req(page.context(),'p_prefs',{data:{hidden_words:prefs.hidden_words,quiet:!!Number(prefs.quiet),notif_mask:Number(prefs.notif_mask??31)}});networkFixture('reels-disable');if(peer)await peer.close();if(actor)await actor.close();fs.rmSync(tmp,{recursive:true,force:true})}
+});
+
 test('Reel playback stress: measured preloaded frame, 200 selections, retry and skip',async({page,browser},testInfo)=>{
  test.skip(testInfo.project.name!=='chromium','Long media benchmark runs on desktop Chromium');test.setTimeout(300000);
  const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');

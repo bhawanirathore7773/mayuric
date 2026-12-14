@@ -184,9 +184,9 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
 }
 
 {
- const {reelRouteKey,reelReturnState,reelHistoryPatch,reelLink}=new Function(section('function reelRouteKey(','function reelsView(')+';return {reelRouteKey,reelReturnState,reelHistoryPatch,reelLink}')();
+ const {reelRouteKey,reelRouteComment,reelReturnState,reelHistoryPatch,reelLink}=new Function(section('function reelRouteKey(','function reelsView(')+';return {reelRouteKey,reelRouteComment,reelReturnState,reelHistoryPatch,reelLink}')();
  const pk='AbC12345678',route='#/reels/'+pk,now=2000000;
- assert.equal(reelRouteKey('#/reels'),null);assert.equal(reelRouteKey(route),pk);assert.equal(reelRouteKey(route+'/extra'),undefined);assert.equal(reelRouteKey('#/reels/%3Cscript%3E'),undefined);assert.equal(reelLink(pk),route);assert.equal(reelLink('bad'),null);
+ assert.equal(reelRouteKey('#/reels'),null);assert.equal(reelRouteKey(route),pk);assert.equal(reelRouteKey(route+'/extra'),undefined);assert.equal(reelRouteKey(route+'/9007199254740993'),pk);assert.equal(reelRouteComment(route+'/9007199254740993'),'9007199254740993');assert.equal(reelRouteComment(route),null);for(const suffix of ['/0','/012','/42?x=1','/1/2']){assert.equal(reelRouteKey(route+suffix),undefined);assert.equal(reelRouteComment(route+suffix),null)}assert.equal(reelRouteKey('#/reels/%3Cscript%3E'),undefined);assert.equal(reelLink(pk),route);assert.equal(reelLink('bad'),null);
  const state={other:1,mpReelReturn:{route,account:7,generation:2,pk,time:3.25,paused:true,saved:now}};
  assert.deepEqual(reelReturnState(state,route,7,2,now),{pk,time:3.25,paused:true});assert.equal(reelReturnState(state,route,8,2,now),null);assert.equal(reelReturnState(state,route,7,3,now),null);assert.equal(reelReturnState(state,'#/reels',7,2,now),null);assert.equal(reelReturnState(state,route,7,2,now+1800001),null);assert.equal(reelReturnState({...state,mpReelReturn:{...state.mpReelReturn,time:121}},route,7,2,now),null);assert.equal(reelHistoryPatch(state,{mpCommentReturn:null}).other,1);
  const chat=new Function(section('function chatToken(','function hydrateChat(')+';return chatToken')();assert(chat('[[reel:'+pk+']]').includes(route));assert(chat('[[post:'+pk+']]').includes('#/p/'+pk));assert.equal(chat('[[reel:<script>]]'),null);
