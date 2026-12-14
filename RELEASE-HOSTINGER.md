@@ -260,3 +260,5 @@ Phase 5.2 follow-up: posts.js V137 and index.html; no schema changes. Browser CI
 Phase 5.3: posts.js V138 and index.html; no dependency or schema change. Verify actual AVC/AAC output, server parser, Tier B regression, unsupported codec fallback and cancellation before deployment.
 
 Phase 5.3 follow-up: posts.js V139 and index.html; additional regression tests require passing CI. No deployment.
+
+Phase 5.3 verification follow-up: posts.js V140, index.html. No schema change. Verify new CI and real devices before deployment.

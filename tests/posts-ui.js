@@ -194,7 +194,8 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
 }
 
 {
- const {reelSeekTarget,reelSeekStatus}=new Function(section('function reelSeekTarget(','function reelClockProbe(')+';return {reelSeekTarget,reelSeekStatus}')();
+ const {reelSeekTarget,reelSeekStatus,reelApplySeek}=new Function(section('function reelSeekTarget(','function reelClockProbe(')+';return {reelSeekTarget,reelSeekStatus,reelApplySeek}')();
+ const loopVideo={loop:true,set currentTime(time){assert.equal(this.loop,false);this.at=time}};reelApplySeek(loopVideo,.75);assert.equal(loopVideo.at,.75);assert.equal(loopVideo.loop,false);
  assert.equal(reelSeekTarget(10,2),1.95);assert.equal(reelSeekTarget(-1,2),0);assert.equal(reelSeekTarget(1,NaN),null);
  const intent={time:.75,started:100};const video={readyState:4,seeking:true,currentTime:0};
  assert.equal(reelSeekStatus(intent,video,200),'pending');assert.equal(reelSeekStatus(intent,video,2600),'timeout');
