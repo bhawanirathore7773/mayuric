@@ -831,6 +831,13 @@ function p_music_validate($dir,$rows,&$errors) {
   if(!is_array($r)||!is_string($r['id']??null)||!preg_match('/^l:([A-Za-z0-9_-][A-Za-z0-9_.-]{0,55}\.(mp3|m4a|aac|ogg|wav))$/Di',$r['id'],$m)){$bad('Invalid local audio ID');continue;}
   $key=strtolower($r['id']);if(isset($seen[$key])){$bad('Duplicate ID');continue;}$seen[$key]=true;
   $path=$dir.'/'.$m[1];if(!is_file($path)||is_link($path)||!is_readable($path)||filesize($path)<1||filesize($path)>24000000){$bad('Missing or invalid local audio file');continue;}
+  // Fileinfo checks media type, not the authenticity of rights or full codec validity.
+  $ext=strtolower(pathinfo($path,PATHINFO_EXTENSION));
+  $types=['mp3'=>['audio/mpeg','audio/mp3'],'m4a'=>['audio/mp4','audio/x-m4a','audio/m4a'],'aac'=>['audio/aac','audio/x-aac'],'ogg'=>['audio/ogg'],'wav'=>['audio/wav','audio/x-wav','audio/vnd.wave','audio/wave']];
+  // Disallow ambiguous multi-extension filenames that some web servers treat as scripts.
+  if(preg_match('/\.(?:php[0-9]*|phtml|phar|cgi|pl|asp|aspx|jsp|shtml)\./i',$m[1])){$bad('Unsafe audio filename');continue;}
+  $mime=function_exists('finfo_open')?(new finfo(FILEINFO_MIME_TYPE))->file($path):false;
+  if(!in_array($mime,$types[$ext]??[],true)){$bad('Audio MIME does not match extension');continue;}
   $valid=true;foreach(['title'=>80,'artist'=>80,'license'=>240,'source_url'=>1000,'attribution'=>500] as $field=>$max){
    $v=$r[$field]??null;if(!is_string($v)||!mb_check_encoding($v,'UTF-8')||trim($v)===''||mb_strlen($v)>$max||preg_match('/[\x00-\x1f\x7f]/',$v)){$bad('Invalid or missing '.$field);$valid=false;}
   }
