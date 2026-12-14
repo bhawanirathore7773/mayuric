@@ -194,6 +194,15 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
 }
 
 {
+ const {reelSeekTarget,reelSeekStatus}=new Function(section('function reelSeekTarget(','function reelClockProbe(')+';return {reelSeekTarget,reelSeekStatus}')();
+ assert.equal(reelSeekTarget(10,2),1.95);assert.equal(reelSeekTarget(-1,2),0);assert.equal(reelSeekTarget(1,NaN),null);
+ const intent={time:.75,started:100};const video={readyState:4,seeking:true,currentTime:0};
+ assert.equal(reelSeekStatus(intent,video,200),'pending');assert.equal(reelSeekStatus(intent,video,2600),'timeout');
+ video.seeking=false;video.currentTime=.75;assert.equal(reelSeekStatus(intent,video,2600),'settled');
+ video.readyState=1;assert.equal(reelSeekStatus(intent,video,200),'pending');
+ console.log('PASS bounded seek target and actual decoded seek settlement')
+}
+{
  const probe=new Function(section('function reelClockProbe(','function reelVisibleSlot(')+';return reelClockProbe')();
  let state=null,r;for(let t=0;t<=2500;t+=250){r=probe(state,0,t,true);state=r.state;assert.equal(r.stalled,t===2500)}
  r=probe(state,.2,2750,true);assert.equal(r.stalled,false);assert.equal(r.state.since,2750);
