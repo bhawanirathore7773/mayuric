@@ -18,7 +18,7 @@ if(in_array($argv[1]??'',['reel-network-arm','reel-network-status','reel-network
  try{
   $mode=$argv[1];
   if($mode==='reel-network-arm'){
-   $kind=$argv[2]??'';$pk=$argv[3]??'';if(!in_array($kind,['stale','watch'],true)||($kind==='watch'&&!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)))throw new RuntimeException('Invalid network fixture');
+   $kind=$argv[2]??'';$pk=$argv[3]??'';if(!in_array($kind,['stale','watch','reject-reaction'],true)||(in_array($kind,['watch','reject-reaction'],true)&&!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)))throw new RuntimeException('Invalid network fixture');
    $owner=(int)$db->query("SELECT id FROM users WHERE username='e2e_owner'")->fetchColumn();if(!$owner)throw new RuntimeException('Missing fixture viewer');
    $state=['kind'=>$kind,'owner'=>$owner,'pk'=>$pk];
   }elseif($mode==='reel-network-clear'){$state=[];}

@@ -250,3 +250,5 @@ Phase 4.9: update api.php, posts.js V133, index.html and sw.js V16 together. No 
 Phase 4.9 follow-up: posts.php, posts.js V134 and matching index.html also changed. Existing transaction retry preserves committed side-effect order. No schema change. Pending browser verification; no deployment.
 
 Phase 4.10: acceptance audit and additional independent browser regression tests only. No runtime version or schema change. Do not deploy until full CI and staging device checks pass.
+
+Phase 5.1: runtime posts.js V135, posts.css V74 and matching index.html. No schema change. Existing Tier B editor retained; Phase 5.2–5.4 capture/export/editing upgrades not included. Verify full browser CI, route and drafts on real devices before deployment. No deployment.
