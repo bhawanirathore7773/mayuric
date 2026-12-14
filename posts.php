@@ -2573,11 +2573,17 @@ function p_deleted_account_guard($target){
  if(PHP_SAPI!=='cli'||!is_int($target)||$target<1||!p_migration_ready())throw new RuntimeException('Invalid deleted-account cleanup context');
  if(q('SELECT 1 FROM users WHERE id=?',[$target])->fetchColumn())throw new RuntimeException('Account still exists; no changes made');
 }
+// Include historical hard-purge receipts before erasing them. A cancelled
+// attempt has no key; do not touch a key now owned by another live post.
+function p_deleted_account_post_keys($target){
+ return q('SELECT pk FROM mv_posts WHERE user_id=? UNION SELECT r.pk FROM mv_post_publish_attempts r WHERE r.user_id=? AND r.pk IS NOT NULL AND NOT EXISTS(SELECT 1 FROM mv_posts p WHERE p.pk=r.pk AND p.user_id<>r.user_id)',[$target,$target])->fetchAll(PDO::FETCH_COLUMN);
+}
 // Read-only estimate, never disclose content or file paths.
 function p_deleted_account_preview($target){
  p_deleted_account_guard($target);$counts=[];
  foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_audio_saves','mv_post_wellbeing','mv_post_discovery','mv_post_tag_policy','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags','mv_post_hidden','mv_post_prefs','mv_post_voice_policy','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
  foreach(['mv_post_reel_meta','mv_post_reel_stats','mv_post_audio','mv_post_audio_uses','mv_post_reel_milestones'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' x JOIN mv_posts p ON p.id=x.post_id WHERE p.user_id=?',[$target])->fetchColumn();
+ $counts['owned_and_historical_post_keys']=count(p_deleted_account_post_keys($target));
  $counts['audio_source_references']=(int)q('SELECT COUNT(*) FROM mv_post_audio_uses x JOIN mv_posts p ON p.id=x.source_id WHERE p.user_id=?',[$target])->fetchColumn();
  $counts['watch_checkpoints']=(int)q('SELECT COUNT(*) FROM mv_post_reel_stat_watches x JOIN mv_post_reel_watches w ON w.session_key=x.session_key WHERE w.user_id=?',[$target])->fetchColumn();
  $counts['own_preferences']=(int)q('SELECT COUNT(*) FROM settings WHERE k IN (?,?,?)',[p_notif_pref_key($target),p_reel_control_key($target),p_reel_milestone_pref_key($target)])->fetchColumn();
@@ -2594,12 +2600,13 @@ function p_deleted_account_cleanup($target){
   if(q('SELECT 1 FROM users WHERE id=? FOR UPDATE',[$target])->fetchColumn())throw new RuntimeException('Account exists');
   $files=q('SELECT m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id WHERE p.user_id=?',[$target])->fetchAll();
   $files=array_merge($files,q('SELECT file,thumb,fullfile FROM mv_post_stage WHERE user_id=?',[$target])->fetchAll());
-  // Clear references to owned original audio before its source is removed.
-  q("DELETE s FROM mv_post_audio_saves s JOIN mv_posts p ON s.audio_key=CONCAT('original:',p.pk) WHERE p.user_id=?",[$target]);
-  // A discovery snapshot is transient; revoke only snapshots that contain an
-  // owned Reel key, never unrelated accounts' sessions.
-  $ownedKeys=q('SELECT pk FROM mv_posts WHERE user_id=?',[$target])->fetchAll(PDO::FETCH_COLUMN);
-  foreach($ownedKeys as $key)q("DELETE FROM mv_post_discovery WHERE JSON_SEARCH(IF(JSON_VALID(ranked),ranked,'[]'),'one',?) IS NOT NULL",[$key]);
+  // Retained receipts identify previously purged content too. Clear only
+  // exact original-audio and discovery references while the write freeze holds.
+  $ownedKeys=p_deleted_account_post_keys($target);
+  foreach($ownedKeys as $key){
+   q('DELETE FROM mv_post_audio_saves WHERE audio_key=?',['original:'.$key]);
+   q("DELETE FROM mv_post_discovery WHERE JSON_SEARCH(IF(JSON_VALID(ranked),ranked,'[]'),'one',?) IS NOT NULL",[$key]);
+  }
   // Remove exact excluded creator / Reel / original audio references from other
   // accounts' preferences. Preserve unrelated interests and feedback.
   $ownedSet=array_fill_keys($ownedKeys,true);

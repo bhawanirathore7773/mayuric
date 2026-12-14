@@ -1014,6 +1014,18 @@ $derivativePk='Export97902';q("INSERT INTO mv_posts(pk,user_id,client_key,captio
 q('INSERT INTO mv_post_audio_uses(post_id,source_id,start_ms) VALUES(?,?,?)',[$derivativeId,$ownedExportId,50]);
 q('INSERT INTO settings(k,v) VALUES(?,?)',[p_notif_pref_key($deletedViewer),'0']);
 $otherPrefs=p_reel_control_read(971);$refPrefs=$otherPrefs;$refPrefs['excluded'][]=['scope'=>'creator','value'=>(string)$deletedViewer,'label'=>'Deleted fixture','undo'=>bin2hex(random_bytes(16))];p_reel_control_save(971,$refPrefs);
+// A previously purged Reel can still be named in another account's preferences
+// or historical discovery/audio rows. Its publish receipt establishes ownership.
+// A receipt with a key currently owned by somebody else must not erase that reference.
+$purgedExportPk='Purged97901';$reusedExportPk=$tabKeys[972];
+foreach([$purgedExportPk,$reusedExportPk,null] as $receiptPk)q('INSERT INTO mv_post_publish_attempts(user_id,client_key,pk,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$deletedViewer,bin2hex(random_bytes(16)),$receiptPk]);
+$otherPrefs['excluded'][]=['scope'=>'reel','value'=>$reusedExportPk,'label'=>'Preserve live source','undo'=>bin2hex(random_bytes(16))];
+$refPrefs['excluded'][]=$otherPrefs['excluded'][count($otherPrefs['excluded'])-1];
+foreach(['reel','audio'] as $scope)$refPrefs['excluded'][]=['scope'=>$scope,'value'=>$scope==='audio'?'original:'.$purgedExportPk:$purgedExportPk,'label'=>'Historical source','undo'=>bin2hex(random_bytes(16))];
+p_reel_control_save(971,$refPrefs);
+$purgedDiscovery=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$purgedDiscovery,971,json_encode([['pk'=>$purgedExportPk]])]);
+$reusedDiscovery=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$reusedDiscovery,971,json_encode([['pk'=>$reusedExportPk]])]);
+q('INSERT INTO mv_post_audio_saves VALUES(?,?,UNIX_TIMESTAMP())',[971,'original:'.$purgedExportPk]);
 // Direct retained interaction fixtures, all scoped to the disposable identity.
 q('INSERT INTO mv_post_reacts(post_id,user_id,emoji) VALUES(?,?,1)',[$otherPost,$deletedViewer]);
 q('INSERT INTO mv_post_saves(user_id,post_id,created) VALUES(?,?,UNIX_TIMESTAMP())',[$deletedViewer,$otherPost]);
@@ -1061,6 +1073,11 @@ foreach(['mv_post_reacts','mv_post_saves','mv_post_hidden','mv_post_shares','mv_
 action($deletedViewer,'p_reel_data_export',null,['section'=>'preferences'],401);
 
 check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$refToken])->fetchColumn(),'Deleted source invalidates other account discovery reference');
+check($preview['direct_rows']['owned_and_historical_post_keys']===2,'Preview includes purged receipt but excludes cancelled and reused keys');
+check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$purgedDiscovery])->fetchColumn(),'Historical purged source discovery removed');
+check(q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$reusedDiscovery])->fetchColumn(),'Reused key of other creator preserves discovery');
+check(!q('SELECT 1 FROM mv_post_audio_saves WHERE audio_key=?',['original:'.$purgedExportPk])->fetchColumn(),'Historical purged source audio saves removed');
+check(!q('SELECT 1 FROM mv_post_publish_attempts WHERE user_id=?',[$deletedViewer])->fetchColumn(),'Historical and cancelled publish receipts erased');
 check(p_reel_control_read(971)===$otherPrefs,'Deleted creator exclusion removed without disturbing unrelated preferences');
 check(!q('SELECT 1 FROM settings WHERE k=?',[p_reel_milestone_pref_key($deletedViewer)])->fetchColumn(),'Deleted milestone preference removed');
 foreach(['mv_post_wellbeing','mv_post_audio_saves'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE user_id=?',[$deletedViewer])->fetchColumn(),'Deleted viewer removes '.$table);
