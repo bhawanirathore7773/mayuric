@@ -144,3 +144,22 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  rejected.enqueue('p_reel_watch',body);await rejected.flush();assert.equal(rejected.size(),0);assert(reasons.includes('watch event rejected (404)'));
  console.log('PASS Reel watch checkpoint restoration, independent post cap, expiry and revoked visibility')
 })().catch(e=>{console.error(e);process.exitCode=1});
+
+{
+ const {createReelGesture,reelSoundRead,reelSoundWrite}=new Function(section('function createReelGesture(','function reelsView(')+';return {createReelGesture,reelSoundRead,reelSoundWrite}')();
+ let clock=0,id=0,active=true,playing=true,events=[];const timers=new Map();
+ const advance=ms=>{const end=clock+ms;while(true){const due=[...timers].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!due)break;clock=due[1].at;timers.delete(due[0]);due[1].fn()}clock=end};
+ const g=createReelGesture({active:()=>active,now:()=>clock,schedule:(fn,ms)=>{timers.set(++id,{fn,at:clock+ms});return id},unschedule:n=>timers.delete(n),single:()=>{events.push('single');playing=!playing},double:()=>events.push('double'),hold:()=>{events.push('hold');const was=playing;playing=false;return was},release:(resume,allowed)=>{events.push('release');if(resume&&allowed)playing=true}});
+ const event=(x=20,y=20,pointerId=1,isPrimary=true)=>({pointerId,isPrimary,button:0,clientX:x,clientY:y});
+ const tap=()=>{g.down(event());advance(30);g.up(event())};
+ tap();advance(249);assert.equal(events.length,0);advance(1);assert.deepEqual(events,['single']);assert.equal(playing,false);
+ playing=true;events=[];tap();advance(80);tap();advance(300);assert.deepEqual(events,['double']);assert.equal(playing,true);
+ events=[];g.down(event());advance(250);assert.equal(playing,false);g.up(event());advance(300);assert.deepEqual(events,['hold','release']);assert.equal(playing,true);
+ playing=false;events=[];g.down(event());advance(300);g.up(event());assert.equal(playing,false);assert.deepEqual(events,['hold','release']);
+ playing=true;events=[];g.down(event());g.move(event(20,70));advance(400);g.up(event(20,70));assert.equal(events.length,0);
+ tap();g.cancel(false);advance(400);assert.equal(events.length,0);
+ g.down(event());advance(260);active=false;g.cancel(false);assert.equal(playing,false);active=true;
+ playing=true;events=[];g.down(event());g.down(event(22,22,2,false));advance(400);assert.equal(events.length,0);
+ const storage=new Map(),access=()=>({getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)});assert.equal(reelSoundRead(1,access),false);reelSoundWrite(1,true,access);assert.equal(reelSoundRead(1,access),true);assert.equal(reelSoundRead(2,access),false);reelSoundWrite(1,false,access);assert.equal(reelSoundRead(1,access),false);assert.equal(reelSoundRead(1,()=>{throw Error('denied')}),false);reelSoundWrite(1,true,()=>{throw Error('denied')});
+ console.log('PASS Reel single/double tap window, hold resume, manual pause, swipe, cancellation, multitouch and sound preference')
+}
