@@ -214,3 +214,5 @@ Phase 3.5: keep `mv_reel_rank_on=0` until staging acceptance; prerequisites are 
 Phase 3.6 optional rollout: `mv_reel_session_on=0` by default, enable only after CI/staging validation with ranker prerequisites. Eight-item adaptive page boundaries stored in existing discovery JSON; no migration. Rollback by disabling flag; existing adaptive sessions retain frozen page boundaries until expiry. No deployment performed.
 
 Phase 3.7 exploration pilot: `mv_reel_explore_on=0` by default; enable only after prerequisite flags, CI and staging verification. No migration or deployment. Disable flag to stop new reserved exploration allocations; existing frozen pages remain replayable under visibility gates.
+
+Phase 3.8: `mv_reel_diverse_on=0` by default. Enable only with adaptive ranker and validated CI/staging. No migration; frozen discovery JSON stores internal per-item diversity metadata until normal expiry. Disable flag for rollback. No deployment.

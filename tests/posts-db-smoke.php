@@ -842,7 +842,23 @@ $expSession=action(970,'p_reels_start',[]);$expPage=action(970,'p_reels',null,['
 $expFrozen=json_decode(q('SELECT ranked FROM mv_post_discovery WHERE token=?',[explode(':',$expSession['cursor'])[0]])->fetchColumn(),true);
 check(count(array_filter(array_slice($expFrozen,0,8),fn($r)=>!empty($r['exploration_slot'])))<=1,'Exploration allocation bounded');
 foreach($expPage['items'] as $item)check($item['pk']!==$tabKeys[974],'Exploration retains public eligibility');
-q("UPDATE settings SET v='0' WHERE k IN ('mv_reel_explore_on','mv_reel_session_on','mv_reel_rank_on','mv_reel_sources_on')");
+check(!p_reel_diversity_enabled(),'Diversity default off');
+$dm=fn($creator,$audio,$tags=[],$duration='short')=>['creator'=>$creator,'audio'=>$audio,'tags'=>$tags,'duration'=>$duration];
+check(!p_reel_diversity_allows($dm('a','z'),[$dm('a','x'),$dm('b','y'),$dm('a','w')]),'Creator cap across page boundary');
+check(!p_reel_diversity_allows($dm('d','x'),[$dm('a','x'),$dm('b','y'),$dm('c','x')]),'Audio cap across page boundary');
+check(p_reel_diversity_allows($dm('d',null),[$dm('a',null),$dm('b',null)]),'Missing audio does not share quota');
+check(!p_reel_diversity_allows($dm('d','d',['topic']),[$dm('a','a',['topic']),$dm('b','b',['topic']),$dm('c','c',['topic'])]),'Four consecutive same-tag reels blocked');
+check(p_reel_diversity_allows($dm('d','d',['topic']),[$dm('a','a',['topic']),$dm('b','b',['other']),$dm('c','c',['topic'])]),'Nonconsecutive tags allowed');
+$dh=[$dm('a','a'),$dm('a','a')];for($di=0;$di<9;$di++)$dh[]=$dm('other'.$di,'other'.$di);
+check(p_reel_diversity_allows($dm('a','a'),$dh),'Caps expire after rolling window');
+check(p_reel_diversity_duration_repeat($dm('c','c'),[$dm('a','a'),$dm('b','b')]),'Duration mix signal');
+q("INSERT INTO settings(k,v) VALUES('mv_reel_diverse_on','1') ON DUPLICATE KEY UPDATE v='1'");
+check(p_reel_diversity_enabled(),'Diversity opt in with prerequisites');
+$fatigueSession=action(970,'p_reels_start',[]);$fatiguePage=action(970,'p_reels',null,['cursor'=>$fatigueSession['cursor']]);
+check(!in_array($tabKeys[971],array_column($fatiguePage['items'],'pk'),true),'Recent impressions/watches excluded');
+$fatigueFrozen=json_decode(q('SELECT ranked FROM mv_post_discovery WHERE token=?',[explode(':',$fatigueSession['cursor'])[0]])->fetchColumn(),true);
+$history=[];foreach($fatigueFrozen as $entry){if(!isset($entry['diversity_meta']))break;check(p_reel_diversity_allows($entry['diversity_meta'],$history),'Delivered diversity invariant');$history[]=$entry['diversity_meta'];}
+q("UPDATE settings SET v='0' WHERE k IN ('mv_reel_diverse_on','mv_reel_explore_on','mv_reel_session_on','mv_reel_rank_on','mv_reel_sources_on')");
 q('DELETE FROM mv_post_reel_watches WHERE session_key=?',[$watchKey]);
 check(!q('SELECT 1 FROM mv_post_reel_stat_watches WHERE session_key=?',[$watchKey])->fetchColumn(),'Watch checkpoint cascades on expiry/deletion');
 q("UPDATE settings SET v='0' WHERE k='mv_reel_stats_on'");
