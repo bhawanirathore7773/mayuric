@@ -280,3 +280,5 @@ Phase 5.6: posts.js V147 and index.html; existing PHP upload/draft APIs and sche
 Phase 5.7: optional private CLI `php tools/reel-variants.php --check-capabilities` with approved MV_APP_DIR/MV_EXPECT_DB; reports real synthetic AVC/AAC encode and faststart, drawtext availability and ASR configured state (not model health). Nonzero exit means failed encode capability. Batch deadline now shared by rendition jobs. Updated posts.php, private CLI and ASR adapter; no automatic cron installation or deployment. Keep FFmpeg/ASR flags disabled until isolated host acceptance.
 
 Phase 5.8: posts.js V148 and index.html, additional tests and real-device checklist in RELEASE-ACCEPTANCE.md. No schema change, new dependency or deployment. New CI and device gates pending.
+
+Phase 6.1: additive V22 mv_post_audio table; deploy only as matched reviewed bundle after backup and V22 migration rehearsal using private posts-release.php. Retain existing music catalogue and credentials. posts.php, posts-schema.sql, posts.js V149, index.html. No audio reuse media endpoint or licensed tracks added; no migration run on production and no deployment.

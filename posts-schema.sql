@@ -263,3 +263,9 @@ CREATE TABLE IF NOT EXISTS mv_post_reel_stat_watches (
  credited_ms INT UNSIGNED NOT NULL,
  FOREIGN KEY(session_key) REFERENCES mv_post_reel_watches(session_key) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_audio (
+ post_id BIGINT UNSIGNED PRIMARY KEY, reuse_enabled TINYINT UNSIGNED NOT NULL DEFAULT 1,
+ duration_ms INT UNSIGNED NULL, created INT UNSIGNED NOT NULL,
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
