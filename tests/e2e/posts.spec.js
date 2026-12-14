@@ -1068,3 +1068,26 @@ test('Phase 8.2 exact digest, daily publish limit and counted public views',asyn
   finally{if(creator)await creator.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
  }
 });
+
+
+test('Phase 8.3 optional wellbeing preferences are isolated and accessible',async({page,browser})=>{
+ let other;
+ try{
+  networkFixture('reels-enable');await uiLogin(page);const ctx=page.context();other=await account(browser,'e2e_outsider');
+  const read=async who=>(await (await req(who,'p_wellbeing_get')).json());
+  const set=(who,data,status=200)=>req(who,'p_wellbeing_set',{data,status});
+  const original=await read(other);await set(ctx,{memories:true,prompts:false,hide_counts:true,reminder:0});
+  await set(ctx,{reminder:7},400);await set(ctx,{memories:'bad'},400);
+  expect(await read(ctx)).toMatchObject({memories:true,hide_counts:true,reminder:0});
+  await page.goto('/#/reels');await page.getByRole('button',{name:'Reel wellbeing'}).click();
+  const dialog=page.getByRole('dialog',{name:'Your wellbeing'});await expect(dialog).toBeVisible();
+  const reminder=dialog.getByLabel('Take a break reminder');await expect(reminder).toHaveValue('0');
+  await reminder.selectOption({label:'15 min'});await dialog.getByRole('button',{name:'Save preferences'}).click();await expect(dialog).toHaveCount(0);
+  expect(await read(ctx)).toMatchObject({memories:true,hide_counts:true,reminder:15});expect(await read(other)).toEqual(original);
+  await set(ctx,{reminder:30});expect(await read(ctx)).toMatchObject({memories:true,hide_counts:true,reminder:30});
+  await page.reload();await page.getByRole('button',{name:'Reel wellbeing'}).click();await expect(dialog.getByLabel('Take a break reminder')).toHaveValue('2');
+  await dialog.getByLabel('Take a break reminder').selectOption({label:'Off'});await dialog.getByRole('button',{name:'Save preferences'}).click();await expect(dialog).toHaveCount(0);expect((await read(ctx)).reminder).toBe(0);
+ }finally{
+  try{await req(page.context(),'p_wellbeing_set',{data:{memories:false,prompts:false,hide_counts:false,reminder:0}})}finally{if(other)await other.close();networkFixture('reels-disable')}
+ }
+});
