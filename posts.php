@@ -827,22 +827,22 @@ function p_reel_watch_actions($a,$in,$uid){
  $key=p_key($in['session']??'');$generation=$in['generation']??null;
  if(!is_int($generation)||$generation<0||$generation>4294967295)err('Invalid recommendation generation');
  if($a==='p_reel_watch_start'){
-  rl('reelwatchstart:'.$uid,120,3600);$pk=$in['pk']??'';
+  rl('reelwatchstart:'.$uid,90,60);rl('reelwatchstartday:'.$uid,1000,86400);$pk=$in['pk']??'';
   $db->beginTransaction();mv_lock_accounts($uid);if($generation!==p_reel_epoch($uid))err('Refresh Reels',409);
   $r=p_available($pk,$uid,true);$id=$r['id'];
-  $file=q('SELECT m.file FROM mv_posts p JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN users a ON a.id=p.user_id WHERE p.id=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0'.p_reel_filter(),[$id])->fetchColumn();
+  $file=q('SELECT m.file FROM mv_posts p JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_discovery_public_where($uid).p_reel_filter(),[$id])->fetchColumn();
   if(!$file)err('Reel unavailable',404);
   $old=q('SELECT post_id,user_id,generation,duration_ms FROM mv_post_reel_watches WHERE session_key=?',[$key])->fetch();
   if($old){if((int)$old['user_id']!==(int)$uid||(string)$old['post_id']!==(string)$id||(int)$old['generation']!==$generation)err('Playback session unavailable',404);$db->commit();out(['duration_ms'=>(int)$old['duration_ms']]);}
-  if((int)q('SELECT COUNT(*) FROM mv_post_reel_watches WHERE user_id=? AND post_id=? AND created>=UNIX_TIMESTAMP()-86400',[$uid,$id])->fetchColumn()>=10)err('Playback sample limit',429);
+  if((int)q('SELECT COUNT(*) FROM mv_post_reel_watches WHERE user_id=? AND post_id=? AND created>=UNIX_TIMESTAMP()-86400',[$uid,$id])->fetchColumn()>=10){$db->rollBack();if(!headers_sent())header('Retry-After: 86400');out(['error'=>'Playback sample limit','code'=>'watch_post_limit'],429);}
   $path=p_path($file);if(!is_file($path))err('Reel unavailable',404);$duration=(int)round(p_mp4_duration($path)*1000);
   if($duration<250||$duration>120000)err('Reel unavailable',404);
   q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,created,updated) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$key,$uid,$id,$generation,$duration]);$db->commit();out(['duration_ms'=>$duration]);
  }
- rl('reelwatch:'.$uid,720,3600);
+ rl('reelwatch:'.$uid,240,60);
  $seq=$in['seq']??null;$watch=$in['watch_ms']??null;if(!is_int($seq)||$seq<1||$seq>1000||!is_int($watch)||$watch<0||$watch>600000)err('Invalid playback sample');
  $db->beginTransaction();mv_lock_accounts($uid);if($generation!==p_reel_epoch($uid))err('Refresh Reels',409);
- $r=q('SELECT rw.*,p.pk FROM mv_post_reel_watches rw JOIN mv_posts p ON p.id=rw.post_id JOIN users a ON a.id=p.user_id WHERE rw.session_key=? AND rw.user_id=? AND rw.generation=? AND rw.created>=UNIX_TIMESTAMP()-1800 AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter().' FOR UPDATE',[$key,$uid,$generation])->fetch();
+ $r=q('SELECT rw.*,p.pk FROM mv_post_reel_watches rw JOIN mv_posts p ON p.id=rw.post_id JOIN users a ON a.id=p.user_id WHERE rw.session_key=? AND rw.user_id=? AND rw.generation=? AND rw.created>=UNIX_TIMESTAMP()-1800 AND '.p_discovery_public_where($uid).p_reel_filter().' FOR UPDATE',[$key,$uid,$generation])->fetch();
  if(!$r)err('Playback session unavailable',404);
  if($seq<=(int)$r['seq']){$db->commit();out(['ok'=>1,'watch_ms'=>(int)$r['watch_ms']]);}
  $max=min((int)$r['duration_ms']*5,600000,max(0,time()-(int)$r['created']+1)*1000);

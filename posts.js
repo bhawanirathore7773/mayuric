@@ -57,7 +57,7 @@ function enableSheetDrag(m,h){
  h.addEventListener('pointerdown',start);h.addEventListener('pointermove',move);h.addEventListener('pointerup',end);h.addEventListener('pointercancel',end);h.addEventListener('lostpointercapture',end);h.addEventListener('click',click,true);m.addEventListener('mp-close',()=>{clearTimeout(timer);clearTimeout(suppressTimer);if(drag){const prior=drag;drag=null;try{if(prior.target.hasPointerCapture?.(prior.id))prior.target.releasePointerCapture(prior.id)}catch{}}},{once:true});
 }
 function ask(title,body,fn){sheet(title,m=>{m.append(node('p','mp-pad',body),btn('Continue',async()=>{try{await fn();close()}catch(e){error(e)}},'mp-primary'),btn('Cancel',close))})}
-async function config(){if(!me)return null;if(who!==me.id){accountGeneration++;stopVoiceSync();stopPublishing();who=me.id;cfg=null;pending=null;clearTimeout(viewTimer);viewTimer=0;views.clear();recordedViews.clear();homeMode='p_feed';homeAnchors.clear();homeAnchor=homeOwner=null;resetWellbeing();disposeDraft(draft);draft=null}if(cfg)return cfg;if(!pending){const w=who,g=accountGeneration;pending=get('p_config').then(c=>{if(w!==who||g!==accountGeneration||w!==me?.id)return null;cfg=c;return c}).catch(e=>{console.warn(e);return null}).finally(()=>{if(w===who&&g===accountGeneration)pending=null})}return pending}
+async function config(){if(!me)return null;if(who!==me.id){stopReelWatchChannel();accountGeneration++;stopVoiceSync();stopPublishing();who=me.id;cfg=null;pending=null;clearTimeout(viewTimer);viewTimer=0;views.clear();recordedViews.clear();homeMode='p_feed';homeAnchors.clear();homeAnchor=homeOwner=null;resetWellbeing();disposeDraft(draft);draft=null}if(cfg)return cfg;if(!pending){const w=who,g=accountGeneration;pending=get('p_config').then(c=>{if(w!==who||g!==accountGeneration||w!==me?.id)return null;cfg=c;return c}).catch(e=>{console.warn(e);return null}).finally(()=>{if(w===who&&g===accountGeneration)pending=null})}return pending}
 function stop(){clearTimeout(timer);if(feed){feed.io?.disconnect();feed.vo?.disconnect();feed.cleanup?.();feed=null}pause()}
 let homeAnchor=null,homeOwner=null,homeAnchors=new Map(),lastHash=location.hash||'#/home',viewerOrigin=null,viewerKeys=[],viewerObserver=null,viewerSource=null,viewerLoadObserver=null,viewerCardObserver=null;
 let viewerGridIntent=null;
@@ -418,10 +418,90 @@ function reelFallbackNext(mode,widen){
  return stages[stages.indexOf(mode)+1]||null;
 }
 
+// Coalesce cumulative samples per session; retain unacknowledged events on transient failure.
+function reelWatchRetryDelay(attempt,retryAfter,now){
+ const raw=typeof retryAfter==='string'?retryAfter.trim():'',seconds=/^\d{1,8}$/.test(raw)?Number(raw)*1000:raw?Date.parse(raw)-now:0;
+ return Math.max(Math.min(1800000,Math.max(0,Number.isFinite(seconds)?seconds:0)),Math.min(60000,1000*2**Math.min(6,Math.max(0,attempt-1))));
+}
+function createReelWatchQueue({send,now=Date.now,online=()=>true,same=()=>true,persist=()=>{},report=()=>{},initial=[]}){
+ const pending=new Map();let running=false,blockedUntil=0,disposed=false;
+ const eventKey=e=>e.action+':'+e.body.session;
+ function validEvent(e){
+  const b=e?.body;return !!b&&/^[a-f0-9]{32}$/.test(b.session)&&Number.isInteger(b.generation)&&b.generation>=0&&b.generation<=4294967295&&Number.isFinite(e.created)&&e.created<=now()+1000&&e.created>now()-1800000&&
+   (e.action==='p_reel_watch_start'&&typeof b.pk==='string'&&/^[A-Za-z0-9]{11}$/.test(b.pk)||e.action==='p_reel_watch'&&Number.isInteger(b.seq)&&b.seq>=1&&b.seq<=1000&&Number.isInteger(b.watch_ms)&&b.watch_ms>=0&&b.watch_ms<=600000);
+ }
+ for(const e of (Array.isArray(initial)?initial:[]).slice(0,256)){if(!validEvent(e))continue;pending.set(eventKey(e),{action:e.action,body:{...e.body},created:e.created,attempt:Math.max(0,Math.min(30,Number(e.attempt)||0)),retryAt:Math.min(now()+1800000,Math.max(0,Number(e.retryAt)||0))})}
+ function save(){if(!disposed&&same())persist([...pending.values()].map(({action,body,created,attempt,retryAt})=>({action,body,created,attempt,retryAt})))}
+ function remove(k,e,reason){if(pending.get(k)!==e)return;pending.delete(k);if(reason){report(reason);e.complete?.(null)}}
+ function prune(){for(const [k,e] of pending)if(e.created<=now()-1800000)remove(k,e,'watch event expired');save()}
+ function enqueue(action,body,complete){
+  if(disposed||!same())return false;const candidate={action,body:{...body},created:now(),attempt:0,retryAt:0,complete};
+  if(!validEvent(candidate))return false;
+  prune();const k=eventKey(candidate),old=pending.get(k);
+  if(old){if(action==='p_reel_watch_start'||old.body.seq>=body.seq)return true;candidate.created=old.created;candidate.attempt=old.attempt;candidate.retryAt=old.retryAt}
+  else if(pending.size>=256){report('watch queue full; sampling paused for this event');return false}
+  pending.set(k,candidate);save();return true;
+ }
+ async function flush(){
+  if(disposed||running||!same()||!online())return;running=true;
+  try{prune();for(let i=0;i<12&&same()&&online()&&!disposed&&now()>=blockedUntil;i++){
+   const next=[...pending.entries()].find(([,e])=>e.retryAt<=now()&&(e.action!=='p_reel_watch'||!pending.has('p_reel_watch_start:'+e.body.session)));
+   if(!next)break;const [k,e]=next;
+   try{
+    const data=await send(e.action,e.body);if(disposed||!same())break;
+    if(pending.get(k)===e){pending.delete(k);e.complete?.(data)}
+    save();
+   }catch(ex){
+    if(disposed||!same())break;const current=pending.get(k);if(!current)continue;
+    if(ex?.status===429||!ex?.status||ex.status>=500){
+     current.attempt++;const wait=reelWatchRetryDelay(current.attempt,ex?.retryAfter,now());current.retryAt=now()+wait;
+     // The hard per-post/day cap is not a global throttle for unrelated Reels.
+     if(ex?.code!=='watch_post_limit')blockedUntil=current.retryAt;
+     save();if(ex?.code!=='watch_post_limit')break;
+    }else{
+     remove(k,current,'watch event rejected ('+ex.status+')');
+     if(e.action==='p_reel_watch_start'){const sk='p_reel_watch:'+e.body.session,sample=pending.get(sk);if(sample)remove(sk,sample,'watch start rejected')}
+     save();
+    }
+   }
+  }}finally{running=false}
+ }
+ function retainGeneration(g){for(const [k,e] of pending)if(e.body.generation!==g)remove(k,e,'watch generation changed');save()}
+ function dispose(){disposed=true;pending.clear()}
+ return {enqueue,flush,retainGeneration,dispose,size:()=>pending.size};
+}
+let reelWatchChannel=null;
+function stopReelWatchChannel(preserve=false){
+ const q=reelWatchChannel;reelWatchChannel=null;if(!q)return;clearInterval(q.timer);q.queue.dispose();
+ if(!preserve)try{sessionStorage.removeItem(q.storage)}catch(e){console.debug(e)}
+}
+function reelWatchChannelFor(account,generation){
+ if(reelWatchChannel?.account===account&&reelWatchChannel.generation===generation)return reelWatchChannel.queue;
+ stopReelWatchChannel();const storage='mpreelwatch:'+account,same=()=>me?.id===account&&accountGeneration===generation;
+ let initial=[];try{initial=JSON.parse(sessionStorage.getItem(storage)||'[]')}catch(e){console.debug(e)}
+ const queue=createReelWatchQueue({initial,same,online:()=>navigator.onLine!==false,persist:items=>{try{if(items.length)sessionStorage.setItem(storage,JSON.stringify(items));else sessionStorage.removeItem(storage)}catch(e){console.debug('Reel watch checkpoint unavailable',e)}},report:reason=>console.warn('Reel watch queue:',reason),
+ send:async(action,body)=>{
+  if(!same())throw Object.assign(Error('Account changed'),{status:409});
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
+  try{
+   const r=await fetch('api.php?a='+action,{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,signal:controller.signal,headers:{'X-Req':'1','X-Posts-Account':String(account),'X-Mayuric-Account':String(account),'Content-Type':'application/json'},body:JSON.stringify(body)});
+   if(!same())throw Object.assign(Error('Account changed'),{status:409});
+   let data;try{data=await r.json()}catch(e){if(r.ok)throw e;data={}}
+   if(!r.ok)throw Object.assign(Error('Watch request failed'),{status:r.status,code:data.code,retryAfter:r.headers.get('Retry-After')});
+   return data;
+  }finally{clearTimeout(timeout)}
+ }});
+ reelWatchChannel={account,generation,storage,queue,timer:setInterval(()=>{if(!same()){stopReelWatchChannel();return}queue.flush()},10000)};
+ return queue;
+}
+window.addEventListener('online',()=>reelWatchChannel?.queue.flush());
+window.addEventListener('pagehide',()=>reelWatchChannel?.queue.flush());
+d.addEventListener('visibilitychange',()=>reelWatchChannel?.queue.flush());
+
 function reelsView(pane,stamp,cfg){
  d.body.dataset.postRoute='reels';const root=node('section','mp-reels'),header=node('header','mp-reels-head'),title=node('h2','','Reels'),reload=btn('↻',()=>{reelDispose?.();reelsView(pane,stamp,cfg)},'mp-icon');reload.setAttribute('aria-label','Refresh reels');const reset=btn('⋯',resetRecommendations,'mp-icon');reset.setAttribute('aria-label','Reels recommendation settings');const actions=node('div','mp-actions'),quality=btn('Auto',qualityMenu,'mp-reel-quality');quality.setAttribute('aria-label','Reel video quality');actions.append(quality,reset,reload);header.append(title,actions);const scroller=node('div','mp-reel-scroll'),state=node('p','mp-reel-state','Loading reels…');state.setAttribute('role','status');root.append(header,scroller,state);pane.replaceChildren(root);if(!cfg?.reels){state.textContent='Reels are not enabled yet';return}
- let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto',loadBlocked=false,feedAnchor=null,endCard=null;const watchAccount=me?.id,watchAccountGeneration=accountGeneration;const entries=[],seen=new Set(),connection=navigator.connection;const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash==='#/reels'&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
- reelDispose=()=>{for(const x of entries)flushWatch(x,true);closed=true;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)releaseBuffer(x);if(active&&root.contains(active))active=null};
+ let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto',loadBlocked=false,feedAnchor=null,endCard=null;const watchAccount=me?.id,watchAccountGeneration=accountGeneration;const entries=[],seen=new Set(),connection=navigator.connection,watchQueue=reelWatchChannelFor(watchAccount,watchAccountGeneration);const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash==='#/reels'&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
+ reelDispose=()=>{for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)releaseBuffer(x);if(active&&root.contains(active))active=null};
 
 
  function qualityMenu(){
@@ -462,22 +542,22 @@ function reelsView(pane,stamp,cfg){
  function compact(){if(current<18||entries.length<=24)return;const n=current-12,removed=entries.splice(0,n),height=scroller.clientHeight;for(const x of removed){resetWatch(x);releaseBuffer(x);x.cardEl.remove()}current-=n;scroller.scrollTop=Math.max(0,scroller.scrollTop-n*height);/* Keep keys for this route so widening and stale restarts cannot replay earlier slides. */}
  connection?.addEventListener?.('change',networkChange);bufferTimer=setInterval(maintainBuffers,750);
  function resetRecommendations(){
-  sheet('Reels recommendations',m=>{const text=node('p','mp-pad','Reset your Reel watch-time interests and start fresh. Your likes, follows, hidden posts and existing creator analytics stay unchanged.'),confirm=btn('Reset recommendations',async()=>{confirm.disabled=true;try{await write('p_reel_reset',{});if(!alive())return;for(const x of entries)if(x.watch)x.watch.invalid=true;close();reelDispose?.();reelsView(pane,stamp,cfg);toast('Reels recommendations reset')}catch(e){error(e);confirm.disabled=false}},'mp-primary');m.append(text,confirm,btn('Cancel',close))})
+  sheet('Reels recommendations',m=>{const text=node('p','mp-pad','Reset your Reel watch-time interests and start fresh. Your likes, follows, hidden posts and existing creator analytics stay unchanged.'),confirm=btn('Reset recommendations',async()=>{confirm.disabled=true;try{const resetResult=await write('p_reel_reset',{});if(!alive())return;watchQueue.retainGeneration(Number(resetResult.generation));for(const x of entries)if(x.watch)x.watch.invalid=true;close();reelDispose?.();reelsView(pane,stamp,cfg);toast('Reels recommendations reset')}catch(e){error(e);confirm.disabled=false}},'mp-primary');m.append(text,confirm,btn('Cancel',close))})
  }
  function eligibleBeforeSeek(x){return !!x&&alive()&&watchAccount===me?.id&&watchAccountGeneration===accountGeneration&&entries[current]===x&&!d.hidden&&!dialog&&!x.video.paused&&x.video.readyState>=2}
  function eligible(x){return eligibleBeforeSeek(x)&&!x.video.seeking}
- function beginWatch(x){if(x.watch||watchGeneration===null||!eligible(x))return;const w=x.watch={session:key(),generation:watchGeneration,watch:0,seq:0,sent:0,lastSent:0,ready:false,invalid:false,position:null,clock:0,duration:0};
-  write('p_reel_watch_start',{pk:x.p.pk,session:w.session,generation:w.generation}).then(r=>{if(!alive()||x.watch!==w)return;w.duration=Number(r.duration_ms);w.ready=Number.isFinite(w.duration)&&w.duration>=250;w.position=null;w.clock=0}).catch(()=>{w.invalid=true})
+ function beginWatch(x){if(x.watch||watchGeneration===null||!eligible(x))return;const w=x.watch={session:key(),generation:watchGeneration,watch:0,seq:0,queued:0,lastQueued:0,ready:false,invalid:false,position:null,clock:0,duration:0};
+  if(!watchQueue.enqueue('p_reel_watch_start',{pk:x.p.pk,session:w.session,generation:w.generation},r=>{if(x.watch!==w||w.invalid)return;if(!r){w.invalid=true;return}w.duration=Number(r.duration_ms);w.ready=Number.isFinite(w.duration)&&w.duration>=250&&w.duration<=120000;w.invalid=!w.ready;w.position=null;w.clock=0})){x.watch=null;return}watchQueue.flush()
  }
- function flushWatch(x,final=false){const w=x?.watch;if(!w?.ready||w.invalid||watchAccount!==me?.id||watchAccountGeneration!==accountGeneration||w.watch-w.sent<250||!navigator.onLine)return;const now=performance.now();if(!final&&now-w.lastSent<5000)return;
-  const amount=Math.floor(w.watch),seq=++w.seq;w.lastSent=now;w.sent=amount;
-  fetch('api.php?a=p_reel_watch',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,headers:{'X-Req':'1','X-Posts-Account':String(watchAccount),'Content-Type':'application/json'},body:JSON.stringify({session:w.session,generation:w.generation,seq,watch_ms:amount})}).then(r=>{if(r.ok)return;if(r.status===401||r.status===403||r.status===404||r.status===409||r.status===429)w.invalid=true;else if(w.seq===seq)w.sent=0}).catch(()=>{if(w.seq===seq)w.sent=0});
+ function flushWatch(x,final=false){const w=x?.watch;if(!w?.ready||w.invalid||watchAccount!==me?.id||watchAccountGeneration!==accountGeneration||w.watch-w.queued<250)return;const now=performance.now();if(!final&&now-w.lastQueued<10000)return;
+  const amount=Math.floor(w.watch),seq=w.seq+1;if(seq>1000){w.invalid=true;console.warn('Reel watch session sample cap reached');return}
+  if(watchQueue.enqueue('p_reel_watch',{session:w.session,generation:w.generation,seq,watch_ms:amount},r=>{if(!r)w.invalid=true})){w.seq=seq;w.queued=amount;w.lastQueued=now;if(final)watchQueue.flush()}
  }
  function resetWatch(x,flush=true){if(!x?.watch)return;if(flush)flushWatch(x,true);x.watch.position=null;x.watch.clock=0}
  function sampleWatch(){const x=entries[current];if(!x)return;if(!eligible(x)){if(!eligibleBeforeSeek(x))resetWatch(x);return}if(!x.watch){beginWatch(x);return}const w=x.watch;if(!w.ready||w.invalid)return;const now=performance.now(),pos=x.video.currentTime,dt=now-w.clock;
   if(w.position!==null){const delta=reelWatchDelta(w.position,pos,dt,w.duration/1000);w.watch=Math.min(w.duration*5,600000,w.watch+delta);}w.position=pos;w.clock=now;flushWatch(x)
  }
- function pagehide(){for(const x of entries){resetWatch(x);releaseBuffer(x)}}
+ function pagehide(){for(const x of entries){resetWatch(x);releaseBuffer(x)}watchQueue.flush()}
  watchTimer=setInterval(sampleWatch,250);window.addEventListener('pagehide',pagehide);
  function append(p){const m=p.media?.[0];if(!m||Number(m.kind)!==1||p.media.length!==1||Number(p.sensitive)||seen.has(p.pk))return;seen.add(p.pk);const cardEl=node('article','mp-reel'),video=node('video','mp-reel-video');cardEl.dataset.pk=p.pk;let reelInteractionBase=interactionState(p),reelSyncTicket=0;Object.assign(p,queuedInteractionState(reelInteractionBase,p.pk,readQueue(me?.id)));video.playsInline=true;video.loop=true;video.muted=muted;video.preload='none';video.setAttribute('aria-label',m.alt||'Reel video');const info=node('div','mp-reel-info'),profile=author(p),caption=node('div','mp-reel-caption');linkify(caption,p.caption);info.append(profile,caption);if(p.reel_rewatch===true)info.prepend(node('span','mp-reel-rewatch','You have seen these'));const sourceLink=node('a','mp-quote-ref');function paintSource(){sourceLink.hidden=!p.quote;if(p.quote){sourceLink.textContent='Response to @'+p.quote.username;sourceLink.href='#/p/'+p.quote.pk}else sourceLink.removeAttribute('href')}info.append(sourceLink);paintSource();const rail=node('div','mp-reel-rail'),heart=btn('',like,'mp-icon'),comment=btn('',()=>{comments(p,node('article'));afterDialog()},'mp-icon'),share=btn('',()=>{sharePost(p);afterDialog()},'mp-icon'),save=btn('',bookmark,'mp-icon'),sound=btn('',toggleSound,'mp-icon'),details=btn('',reelOptions,'mp-reel-details');details.setAttribute('aria-label','Reel options');feedIcon(details,'dots');let manuallyPaused=false;const progress=node('input','mp-reel-progress');progress.type='range';progress.min='0';progress.max='1000';progress.step='1';progress.value='0';progress.disabled=true;progress.setAttribute('aria-label','Seek reel');const fmt=n=>Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0');function paintProgress(){const valid=Number.isFinite(video.duration)&&video.duration>0;progress.disabled=!valid;if(valid){progress.value=String(Math.round(1000*video.currentTime/video.duration));progress.setAttribute('aria-valuetext',fmt(video.currentTime)+' of '+fmt(video.duration))}}video.ontimeupdate=paintProgress;video.onloadedmetadata=()=>{paintProgress();const x=entries.find(e=>e.video===video);if(x?.restore){const time=x.restore.time;x.restore=null;try{video.currentTime=Math.min(time,Math.max(0,video.duration-.05))}catch{}playActive(x)}};progress.oninput=()=>{if(!progress.disabled){resetWatch(entries.find(e=>e.video===video));video.currentTime=Number(progress.value)*video.duration/1000}};const playback=btn('▶',()=>togglePlayback(),'mp-reel-play');playback.setAttribute('aria-label','Play reel');function paintPlayback(){playback.textContent=video.paused?'▶':'Ⅱ';playback.setAttribute('aria-label',video.paused?'Play reel':'Pause reel')}function togglePlayback(){if(!alive()||entries[current]?.video!==video)return;if(video.paused){manuallyPaused=false;const x=entries[current];if(x.authorized)playActive(x);else activate(x,true,true)}else{manuallyPaused=true;video.pause()}paintPlayback()}video.onpause=()=>{paintPlayback();resetWatch(entries.find(e=>e.video===video))};video.onseeking=()=>{const x=entries.find(e=>e.video===video),w=x?.watch;if(w?.position!==null&&w?.ready&&eligibleBeforeSeek(x)&&video.currentTime<w.position&&reelWatchDelta(w.position,video.currentTime,performance.now()-w.clock,w.duration/1000)>0)return;resetWatch(x)};video.onplaying=()=>{const x=entries[current];if(x?.video===video){clearTimeout(x.stallTimer);x.stallTimer=0;beginWatch(x)}};video.onwaiting=()=>stall(entries.find(e=>e.video===video));
  function removeReel(){const at=entries.findIndex(e=>e.cardEl===cardEl);if(at<0)return;resetWatch(entries[at]);releaseBuffer(entries[at]);if(active===video)active=null;entries.splice(at,1);cardEl.remove();current=-1;clearTimeout(viewTimer);if(!entries.length){state.hidden=done;state.textContent='Loading reels…';if(done)showEnd();else load()}else sync(true)}
@@ -508,7 +588,7 @@ function reelsView(pane,stamp,cfg){
   try{
    const r=await reelLoadWithRetry(async()=>{
     if(mode==='ranked'&&!started){const session=await write('p_reels_start',{});if(!alive()||d.hidden)return null;
-     const nextGeneration=Number(session.generation);if(watchGeneration!==null&&nextGeneration!==watchGeneration)for(const x of entries)if(x.watch)x.watch.invalid=true;
+     const nextGeneration=Number(session.generation);if(watchGeneration!==nextGeneration){watchQueue.retainGeneration(nextGeneration);for(const x of entries)if(x.watch&&x.watch.generation!==nextGeneration)x.watch.invalid=true;}
      cursor=session.cursor;watchGeneration=nextGeneration;started=true;
     }
     return get(mode==='ranked'?'p_reels':'p_reels_recent',{...(cursor?{cursor}:{}),...(mode!=='ranked'&&cfg.reel_feed_widen?{stage:mode,...(feedAnchor!==null?{anchor:feedAnchor}:{})}:{})})
@@ -1139,7 +1219,7 @@ function hydrateChat(root){if(!root||!cfg?.enabled)return;const now=Date.now(),a
 function groupNotifs(rows){const grouped=[],map=new Map();for(const n of rows){if(n.type==='plike'&&valid(n.data)){const k=n.type+':'+n.data+':'+Boolean(n.r);if(map.has(k)){const old=map.get(k);old.mpLoaded++;old.mpOthers=Math.max(old.mpOthers,old.mpLoaded-1,Number(n.mpOthers)||0);continue}const copy={...n,mpOthers:Math.max(0,Number(n.mpOthers)||0),mpLoaded:1};map.set(k,copy);grouped.push(copy)}else grouped.push(n)}return grouped}
 function notif(n){const types={plike:'liked your post',pcomment:'commented on your post',preply:'replied on your post',pmention:'mentioned you in a post',pcmention:'mentioned you in a comment',pquote:'quoted your post',pcollab:'invited you to collaborate'};if(!types[n.type]||!valid(n.data))return null;const comment=typeof n.comment_id==='string'&&/^[1-9]\d{0,18}$/.test(n.comment_id)?'/'+n.comment_id:'';const thumb=!['pcomment','preply','pcmention'].includes(n.type)&&Number.isInteger(Number(n.post_thumb_pos))&&n.post_thumb_pos!==null&&n.post_thumb_pos!==undefined&&Number(n.post_thumb_pos)>=0&&Number(n.post_thumb_pos)<=9?'<img class="mp-notif-thumb" loading="lazy" alt="Post preview" src="api.php?a=p_media&amp;pk='+E(n.data)+'&amp;pos='+Number(n.post_thumb_pos)+'&amp;v=thumb'+(typeof me!=='undefined'&&me?.id?'&amp;account='+encodeURIComponent(String(me.id)):'')+'">':'<span class="mp-notif-placeholder" aria-hidden="true">'+ic(feedGlyphs.comment)+'</span>';const profile='#/u/'+encodeURIComponent(n.username||''),post='#/p/'+n.data+comment;return '<div class="nrow mp-post-notif'+(n.new||!n.r?' unr':'')+'"><a class="mp-notif-profile" href="'+profile+'" aria-label="View profile">'+av({name:n.name,username:n.username,avatar:n.avatar})+'</a><div class="nt"><a class="mp-notif-name" href="'+profile+'"><b>'+E(n.username||n.name||'Someone')+'</b></a> <a class="mp-notif-body" href="'+post+'">'+(n.mpOthers?'and '+Number(n.mpOthers)+' others ':'')+types[n.type]+' <span class="mp-notif-time">'+E(ago2(n.t))+'</span></a></div><a class="mp-notif-open" href="'+post+'" aria-label="Open post">'+thumb+'</a></div>'}
 async function restoreCommentReturn(){const state=history.state,back=state?.mpCommentReturn;if(!back||back.account!==me?.id||back.route!==location.hash||!valid(back.pk))return;const clean={...state};delete clean.mpCommentReturn;history.replaceState(clean,'',location.href);const stamp=epoch;try{const p=await get('p_get',{pk:back.pk});if(stamp!==epoch||back.account!==me?.id||location.hash!==back.route||dialog)return;const cardEl=A('.mp-feed-card').find(x=>x.dataset.pk===p.pk)||node('article');comments(p,cardEl,back.parent!=='0'?back.parent:null)}catch(e){console.debug(e)}}
-window.MVPosts={leave,home:homeHook,profile,settings:profileSettings,route,nav,search,restoreCommentReturn,chatToken,hydrateChat,notif,groupNotifs,storyCard,detachHome(){if(home?.isConnected){const list=Q('#list'),edge=list.getBoundingClientRect().top,slot=A('.mp-slot',home).find(x=>!x.hidden&&x.getBoundingClientRect().bottom>edge);home._mpOwner=me?.id;home._mpEpoch=epoch;home._mpTrayAnchor=slot?{slot,offset:slot.getBoundingClientRect().top-edge}:null;home.remove();return home}return null},start(){config().then(c=>{if(c?.enabled){nav();recoverPublishing().catch(console.warn);syncQueue();scheduleVoiceSync();const v=location.hash.split('/')[1];if(['p','tag','explore','reels'].includes(v)&&lm!=='posts'){window.dispatchEvent(new Event('hashchange'));return}if(lm==='home')homeHook();if(['me','u'].includes(v)&&curProf&&!Q('.mp-profile'))profile(curProf);if(v==='search'&&!Q('.mp-search-discovery'))search()}})},logout({preservePending=false}={}){const id=me?.id;accountGeneration++;stopVoiceSync();stopPublishing();leave();recordedViews.clear();viewerGridIntent=null;viewerOrigin=null;viewerKeys=[];viewerSource=null;homeMode='p_feed';resetWellbeing();cfg=null;who=null;disposeDraft(draft);draft=null;homeAnchor=null;homeOwner=null;homeAnchors.clear();// Expiration stops every in-flight generation, but keeps existing account-local checkpoints for reauthentication. Explicit logout and account mismatch purge them.
+window.MVPosts={leave,home:homeHook,profile,settings:profileSettings,route,nav,search,restoreCommentReturn,chatToken,hydrateChat,notif,groupNotifs,storyCard,detachHome(){if(home?.isConnected){const list=Q('#list'),edge=list.getBoundingClientRect().top,slot=A('.mp-slot',home).find(x=>!x.hidden&&x.getBoundingClientRect().bottom>edge);home._mpOwner=me?.id;home._mpEpoch=epoch;home._mpTrayAnchor=slot?{slot,offset:slot.getBoundingClientRect().top-edge}:null;home.remove();return home}return null},start(){config().then(c=>{if(c?.enabled){nav();recoverPublishing().catch(console.warn);syncQueue();scheduleVoiceSync();const v=location.hash.split('/')[1];if(['p','tag','explore','reels'].includes(v)&&lm!=='posts'){window.dispatchEvent(new Event('hashchange'));return}if(lm==='home')homeHook();if(['me','u'].includes(v)&&curProf&&!Q('.mp-profile'))profile(curProf);if(v==='search'&&!Q('.mp-search-discovery'))search()}})},logout({preservePending=false}={}){const id=me?.id;stopReelWatchChannel(preservePending);if(id&&!preservePending)try{sessionStorage.removeItem('mpreelwatch:'+id)}catch(e){console.debug(e)}accountGeneration++;stopVoiceSync();stopPublishing();leave();recordedViews.clear();viewerGridIntent=null;viewerOrigin=null;viewerKeys=[];viewerSource=null;homeMode='p_feed';resetWellbeing();cfg=null;who=null;disposeDraft(draft);draft=null;homeAnchor=null;homeOwner=null;homeAnchors.clear();// Expiration stops every in-flight generation, but keeps existing account-local checkpoints for reauthentication. Explicit logout and account mismatch purge them.
 if(id&&!preservePending){try{localStorage.removeItem('mpvoice-event:'+id);localStorage.removeItem('mpaction-event:'+id);localStorage.removeItem('mpsearch:'+id)}catch{}store('mpdraft:'+id,null);clearDraft(id).catch(e=>console.warn(e));clearVoiceDraft(id).catch(e=>console.warn(e));saveQueue(id,[])}}};
 if(typeof me!=='undefined'&&me&&Q('#nav'))window.MVPosts.start();
 })();
