@@ -213,6 +213,26 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  console.log('PASS frozen media clock detection, loop progress, blocked playback and timer suspension')
 }
 {
+ const {reelThroughputSample,reelPreloadPolicy,reelBufferedFor}=new Function(section('function reelThroughputSample(','async function reelLoadWithRetry(')+';return {reelThroughputSample,reelPreloadPolicy,reelBufferedFor}')();
+ const fast={effectiveType:'4g',downlink:12,rtt:50};
+ assert.deepEqual(reelPreloadPolicy(fast,null,1000),{depth:2,low:false});
+ assert.deepEqual(reelPreloadPolicy({},null,1000),{depth:1,low:false});
+ assert.deepEqual(reelPreloadPolicy({...fast,saveData:true},null,1000),{depth:1,low:true});
+ assert.deepEqual(reelPreloadPolicy(fast,null,1000,'low'),{depth:1,low:true});
+ assert.deepEqual(reelPreloadPolicy(fast,null,1000,'auto',false),{depth:0,low:false});
+ let sample=reelThroughputSample(null,{transferSize:100000,responseStart:100,responseEnd:1100},1100);
+ assert.equal(sample.mbps,.8);assert.deepEqual(reelPreloadPolicy(fast,sample,1100),{depth:1,low:true});
+ assert.equal(reelThroughputSample(sample,{transferSize:0,responseStart:1200,responseEnd:1300},1300),sample);
+ assert.equal(reelThroughputSample(sample,{transferSize:2000,responseStart:1200,responseEnd:1300},1300),sample);
+ assert.equal(reelThroughputSample(sample,{transferSize:100000,responseStart:100,responseEnd:1100},1300),sample);
+ sample=reelThroughputSample(sample,{transferSize:1000000,responseStart:1200,responseEnd:2200},2200);
+ assert(Math.abs(sample.mbps-3.32)<.001);assert.equal(reelPreloadPolicy(fast,sample,2200).depth,1);
+ assert.equal(reelPreloadPolicy(fast,sample,50000).depth,2);
+ const video={readyState:3,currentTime:1,duration:3,buffered:{length:1,start:()=>0,end:()=>1.4}};
+ assert.equal(reelBufferedFor(video),false);video.buffered.end=()=>1.5;assert.equal(reelBufferedFor(video),true);video.readyState=1;assert.equal(reelBufferedFor(video),false);
+ console.log('PASS adaptive preload: real transfer EWMA, expiry, weak/saver/offline policy and half-second buffer gate')
+}
+{
  const {createReelVideoPool,reelPoolVictim}=new Function(section('function createReelVideoPool(','function reelVisibleSlot(')+';return {createReelVideoPool,reelPoolVictim}')();
  let created=0;const pool=createReelVideoPool(()=>({id:++created})),entries=Array.from({length:205},()=>({video:null}));
  for(let current=0;current<200;current++){for(const i of [current,current-1,current+1,current+2]){const x=entries[i];if(!x||x.video)continue;let v=pool.acquire(x);if(!v){const victim=reelPoolVictim(entries,current,x);assert(victim&&victim!==entries[current]);assert(pool.release(victim));victim.video=null;v=pool.acquire(x)}assert(v);x.video=v;assert.equal(pool.acquire(x),v)}

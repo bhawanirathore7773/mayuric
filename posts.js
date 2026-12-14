@@ -404,6 +404,28 @@ function reelBufferPlan(index,current,weak,hidden,ready){
  return 'none';
 }
 
+// Only real transferred media bytes inform the route-local estimate. Tiny
+// Range probes, cache hits and invalid/stale timing entries are excluded.
+function reelThroughputSample(previous,timing,now){
+ const bytes=Number(timing?.transferSize),duration=Number(timing?.responseEnd)-Number(timing?.responseStart),end=Number(timing?.responseEnd);
+ if(!Number.isFinite(now)||!Number.isFinite(bytes)||bytes<32768||!Number.isFinite(duration)||duration<15||duration>15000||!Number.isFinite(end)||end>now||now-end>45000||(previous&&end<=previous.at))return previous;
+ const mbps=Math.min(100,Math.max(.1,bytes*8/(duration*1000)));
+ return {mbps:previous&&end-previous.at<=45000?.65*previous.mbps+.35*mbps:mbps,at:end};
+}
+function reelPreloadPolicy(connection,sample,now,preference='auto',online=true){
+ const n=connection||{},measured=sample&&Number.isFinite(sample.mbps)&&now>=sample.at&&now-sample.at<=45000?sample.mbps:null;
+ const weak=!!(n.saveData||preference==='low'||['slow-2g','2g','3g'].includes(n.effectiveType)||(n.downlink>0&&n.downlink<1.5)||n.rtt>300||measured!==null&&measured<1.5);
+ const fast=!weak&&(measured!==null?measured>=4:n.effectiveType==='4g'&&n.downlink>=4&&!(n.rtt>150));
+ return {depth:online?(fast?2:1):0,low:weak};
+}
+function reelBufferedFor(video,seconds=.5){
+ if(!video||video.readyState<2||!Number.isFinite(video.currentTime))return false;
+ const remaining=Number.isFinite(video.duration)?Math.max(0,video.duration-video.currentTime):seconds;
+ const needed=Math.min(seconds,Math.max(.05,remaining));
+ try{for(let i=0;i<video.buffered.length;i++)if(video.buffered.start(i)<=video.currentTime+.02&&video.buffered.end(i)-video.currentTime>=needed-.01)return true}catch{}
+ return false;
+}
+
 async function reelLoadWithRetry(task,restart,alive,delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
  let retries=0,restarted=false;
  while(alive()){
@@ -582,10 +604,23 @@ function reelVisibleSlot(scroller,entries,endCard){
 function reelsView(pane,stamp,cfg,fresh=false){
  d.body.dataset.postRoute='reels';const root=node('section','mp-reels'),header=node('header','mp-reels-head'),title=node('h2','','Reels'),reload=btn('↻',()=>{reelDispose?.();reelsView(pane,stamp,cfg,true)},'mp-icon');reload.setAttribute('aria-label','Refresh reels');const reset=btn('⋯',resetRecommendations,'mp-icon');reset.setAttribute('aria-label','Reels recommendation settings');const actions=node('div','mp-actions'),quality=btn('Auto',qualityMenu,'mp-reel-quality');quality.setAttribute('aria-label','Reel video quality');actions.append(quality,reset,reload);header.append(title,actions);const scroller=node('div','mp-reel-scroll'),state=node('p','mp-reel-state','Loading reels…');state.setAttribute('role','status');root.append(header,scroller,state);pane.replaceChildren(root);if(!cfg?.reels){state.textContent='Reels are not enabled yet';return}
  let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,soundUnlocked=false,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto',loadBlocked=false,feedAnchor=null,endCard=null;const watchAccount=me?.id,watchAccountGeneration=accountGeneration,routeHash=location.hash,requested=reelRouteKey(routeHash);let returnState=fresh?null:reelReturnState(history.state,routeHash,watchAccount,watchAccountGeneration,Date.now());const commentBack=!fresh&&history.state?.mpCommentReturn?.route===routeHash&&history.state.mpCommentReturn.account===watchAccount&&valid(history.state.mpCommentReturn.pk)?history.state.mpCommentReturn:null;let initialKey=requested===undefined?undefined:(commentBack?.pk||returnState?.pk||requested),initialDone=requested!==undefined&&!initialKey,lastCheckpoint=0;if(fresh)try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}let soundWanted=reelSoundRead(watchAccount,()=>localStorage);const entries=[],seen=new Set(),pool=createReelVideoPool(()=>node('video','mp-reel-video')),connection=navigator.connection,watchQueue=reelWatchChannelFor(watchAccount,watchAccountGeneration);const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash===routeHash&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
+ let throughput=null,mediaTimingObserver=null;
+ const preloadPolicy=()=>reelPreloadPolicy(connection,throughput,performance.now(),preference,navigator.onLine!==false);
+ // Resource Timing is optional (some Safari versions omit video transfers).
+ // Observe only this route's current, account-bound Reel media requests.
+ if(typeof PerformanceObserver==='function')try{
+  mediaTimingObserver=new PerformanceObserver(list=>{if(!alive())return;const now=performance.now();for(const timing of list.getEntries()){
+   let url;try{url=new URL(timing.name,location.href)}catch{continue}
+   if(url.origin!==location.origin||!url.pathname.endsWith('/api.php')||url.searchParams.get('a')!=='p_media'||url.searchParams.get('reel')!=='1'||url.searchParams.get('account')!==String(watchAccount)||!['low','medium','original'].includes(url.searchParams.get('quality')))continue;
+   if(!entries.some(x=>x.video?.src===url.href&&Number.isFinite(x.sourceStarted)&&timing.startTime>=x.sourceStarted))continue;
+   throughput=reelThroughputSample(throughput,timing,now)
+  }});
+  mediaTimingObserver.observe({entryTypes:['resource']})
+ }catch{mediaTimingObserver?.disconnect();mediaTimingObserver=null}
  const resumeSheet=()=>{if(alive())sync(true)};
  function checkpoint(force=false){if(!alive()||!initialDone)return;const x=entries[current],now=Date.now();if(!x||!x.video||!x.authorized||!force&&now-lastCheckpoint<2000)return;const time=x.seekIntent?.time??x.resumeAt??x.restore?.time??x.video.currentTime;if(!Number.isFinite(time))return;try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:{route:routeHash,account:watchAccount,generation:watchAccountGeneration,pk:x.p.pk,time:Math.min(120,Math.max(0,time)),paused:x.manualPause(),saved:now}}),'',location.href);lastCheckpoint=now}catch{}}
  root.addEventListener('click',()=>checkpoint(true),true);reelSheetLifecycle=resumeSheet;const resizeReels=()=>{if(!alive())return;const x=entries[current];if(x)scroller.scrollTop+=x.cardEl.getBoundingClientRect().top-scroller.getBoundingClientRect().top;sync(true)};window.addEventListener('resize',resizeReels);
- reelDispose=()=>{checkpoint(true);if(reelSheetLifecycle===resumeSheet)reelSheetLifecycle=null;for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);window.removeEventListener('resize',resizeReels);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)recycleBuffer(x);if(active&&root.contains(active))active=null};
+ reelDispose=()=>{checkpoint(true);if(reelSheetLifecycle===resumeSheet)reelSheetLifecycle=null;for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;mediaTimingObserver?.disconnect();mediaTimingObserver=null;throughput=null;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);window.removeEventListener('resize',resizeReels);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)recycleBuffer(x);if(active&&root.contains(active))active=null};
 
 
  function qualityMenu(){
@@ -594,7 +629,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   dialog?.addEventListener('mp-close',()=>queueMicrotask(()=>sync(true)),{once:true})
  }
  function releaseBuffer(x){
-  if(!x)return;x.cancelGesture?.();x.ticket=(x.ticket||0)+1;x.authorized=false;x.pending=false;x.pendingKind=null;clearTimeout(x.stallTimer);x.stallTimer=0;x.restore=null;x.seekIntent=null;x.clockProbe=null;const v=x.video;if(!v){x.loaded=null;return}v.pause();if(v.hasAttribute('src')){v.removeAttribute('src');v.load()}v.removeAttribute('poster');x.loaded=null;
+  if(!x)return;x.cancelGesture?.();x.ticket=(x.ticket||0)+1;x.authorized=false;x.pending=false;x.pendingKind=null;clearTimeout(x.stallTimer);x.stallTimer=0;x.restore=null;x.seekIntent=null;x.clockProbe=null;x.sourceStarted=null;const v=x.video;if(!v){x.loaded=null;return}v.pause();if(v.hasAttribute('src')){v.removeAttribute('src');v.load()}v.removeAttribute('poster');x.loaded=null;
  }
  function recycleBuffer(x){if(!x)return;resetWatch(x);releaseBuffer(x);const v=x.video;if(!v)return;if(active===v)active=null;x.unbindVideo();pool.release(x)}
  function acquireBuffer(x){if(!x)return null;if(x.video)return x.video;let v=pool.acquire(x);if(!v){const victim=reelPoolVictim(entries,current,x);if(victim){recycleBuffer(victim);victim.prefetchFailed=false;v=pool.acquire(x)}}if(v)x.bindVideo(v);return v}
@@ -603,7 +638,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function setSource(x,q,activeMode,keepPosition=false){
   const v=x.video;if(x.loaded===q&&v.hasAttribute('src')){if(activeMode)playActive(x);return}
   const time=Number.isFinite(x.resumeAt)?x.resumeAt:keepPosition&&Number.isFinite(v.currentTime)?v.currentTime:0;resetWatch(x);v.pause();clearTimeout(x.stallTimer);x.stallTimer=0;x.loaded=q;x.restore=time>0?{time,active:activeMode}:null;
-  v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q+'&reel=1';v.load();if(activeMode&&!x.restore)playActive(x)
+  x.sourceStarted=performance.now();v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q+'&reel=1';v.load();if(activeMode&&!x.restore)playActive(x)
  }
  async function activate(x,activeMode,keepPosition=false){
   if(!alive()||d.hidden||!x||!acquireBuffer(x))return;if(x.pending&&x.pendingKind===(activeMode?'active':'next'))return;
@@ -612,23 +647,44 @@ function reelsView(pane,stamp,cfg,fresh=false){
    // Fresh unbuffered media uses feed metadata and a strict Reel media gate. Buffered/revisited bytes still recheck visibility.
    const supplied=cfg.reel_meta&&!x.loaded&&!keepPosition&&!x.sourceAttempted?x.p.reel_sources:null;x.sourceAttempted=true;
    const result=supplied||await get('p_reel_sources',{pk:x.p.pk});if(!alive()||x.ticket!==ticket||d.hidden||!entries.includes(x))return;
-   if(activeMode&&entries[current]!==x||!activeMode&&entries[current+1]!==x&&entries[current+2]!==x)return;
+   if(activeMode&&entries[current]!==x||!activeMode&&(entries.indexOf(x)<=current||entries.indexOf(x)>current+preloadPolicy().depth)){if(!activeMode)recycleBuffer(x);return}
    const available=Array.isArray(result.qualities)?result.qualities.filter(q=>['original','low','medium'].includes(q)):[];if(!available.includes('original'))throw Error('Reel unavailable');
-   x.available=available;x.authorized=activeMode;const usable=available.filter(q=>!x.failedQualities?.has(q));const q=reelQuality(usable,preference,connection,x.stalls||0);if(!q)throw Error('No playable rendition');x.video.poster=media(x.p,x.m,'thumb')+'&reel=1';setSource(x,q,activeMode,keepPosition);x.retry.hidden=true;
+   x.available=available;x.authorized=activeMode;const usable=available.filter(q=>!x.failedQualities?.has(q));const policy=preloadPolicy(),q=reelQuality(usable,policy.low&&(!activeMode||preference==='auto')?'low':preference,connection,x.stalls||0);if(!q)throw Error('No playable rendition');x.video.poster=media(x.p,x.m,'thumb')+'&reel=1';setSource(x,q,activeMode,keepPosition);x.retry.hidden=true;
   }catch(e){if(alive()&&x.ticket===ticket){releaseBuffer(x);x.retry.hidden=!activeMode;}}
   finally{if(x.ticket===ticket){x.pending=false;x.pendingKind=null}}
  }
- function networkChange(){if(!alive())return;const x=entries[current];if(x&&preference==='auto'&&x.authorized&&x.available){const next=reelQuality(x.available,preference,connection,x.stalls||0);if(['low','medium','original'].indexOf(next)<['low','medium','original'].indexOf(x.loaded))activate(x,true,true)}maintainBuffers()}
+ function networkChange(){if(!alive())return;const x=entries[current];if(x&&preference==='auto'&&x.authorized&&x.available){const next=reelQuality(x.available,preloadPolicy().low?'low':preference,connection,x.stalls||0);if(['low','medium','original'].indexOf(next)<['low','medium','original'].indexOf(x.loaded))activate(x,true,true)}maintainBuffers()}
  function stall(x){if(!x||x.stallTimer||!alive()||entries[current]!==x||!x.authorized||x.pausedByUser()||d.hidden||reelSheetBlocks(dialog,x.video))return;x.stallTimer=setTimeout(()=>{x.stallTimer=0;if(!alive()||entries[current]!==x||x.video.paused||x.video.readyState>=3||d.hidden||reelSheetBlocks(dialog,x.video))return;x.stalls=(x.stalls||0)+1;if(preference==='auto'&&x.available){const q=reelQuality(x.available,'auto',connection,x.stalls);if(['low','medium','original'].indexOf(q)<['low','medium','original'].indexOf(x.loaded))activate(x,true,true)}},1500)}
  function maintainBuffers(){
-  if(!alive()||current<0)return;const selected=entries[current],v=selected?.video;let ready=false;
-  if(v&&!v.paused&&v.readyState>=3&&!dialog)try{for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)-v.currentTime>=Math.min(1,Math.max(.15,v.duration-v.currentTime)))ready=true}catch{}
-  const weak=constrainedNetwork();
-  entries.forEach((x,i)=>{if(d.hidden||Math.abs(i-current)>3){if(x.video||x.pending)recycleBuffer(x);x.prefetchFailed=false;return}if(i!==current&&x.video){x.authorized=false;x.video.pause();if(x.pending&&i!==current+1&&i!==current+2)releaseBuffer(x)}});
-  if(d.hidden||!ready||weak)return;
-  // Fill the two forward positions in order; the preceding slide stays resident
-  // whenever capacity permits. Never fetch media solely to fill a spare slot.
-  for(const i of [current+1,current+2]){const x=entries[i];if(x&&!x.loaded&&!x.pending&&!x.prefetchFailed){x.prefetchFailed=true;activate(x,false)}}
+  if(!alive()||current<0)return;
+  const selected=entries[current],v=selected?.video,policy=preloadPolicy(),depth=d.hidden?0:policy.depth;
+  entries.forEach((x,i)=>{
+   if(d.hidden||Math.abs(i-current)>3){if(x.video||x.pending)recycleBuffer(x);x.prefetchFailed=false;return}
+   if(i!==current&&x.video){
+    x.authorized=false;if(!x.video.paused)x.video.pause();
+    const distance=i-current;
+    // Cancel unfinished out-of-budget transfers; keep completed nearby
+    // buffers until eviction unless they exceed the Data Saver forward budget.
+    if(distance>0&&(distance>depth&&(x.pending||!reelBufferedFor(x.video)||policy.low)||x.pending&&distance>2)){
+     recycleBuffer(x);x.prefetchFailed=false;return
+    }
+    if(x.pending&&distance<0){releaseBuffer(x);x.prefetchFailed=false}
+    if(policy.low&&distance===1&&x.loaded&&x.available?.includes('low')&&x.loaded!=='low'){
+     recycleBuffer(x);x.prefetchFailed=false
+    }
+   }
+  });
+  if(!depth||dialog||!v||v.paused||selected.pending||selected.restore||selected.seekIntent||!reelBufferedFor(v,.5))return;
+  // Give the active video half a second of runway before prefetching.
+  // The first neighbour gets priority; the second starts only once the
+  // first has a usable buffer. Never queue speculative authorization floods.
+  for(let offset=1;offset<=depth;offset++){
+   const x=entries[current+offset];if(!x)break;
+   if(x.pending)break;
+   if(!x.loaded&&!x.prefetchFailed){x.prefetchFailed=true;activate(x,false);break}
+   if(!x.prefetchFailed&&!reelBufferedFor(x.video,.5))break;
+   if(x.loaded&&!reelBufferedFor(x.video,.5))break
+  }
  }
  function compact(){if(current<18||entries.length<=24)return;const n=current-12,removed=entries.splice(0,n),height=scroller.clientHeight;for(const x of removed){recycleBuffer(x);x.cardEl.remove()}current-=n;scroller.scrollTop=Math.max(0,scroller.scrollTop-n*height);/* Keep keys for this route so widening and stale restarts cannot replay earlier slides. */}
  connection?.addEventListener?.('change',networkChange);bufferTimer=setInterval(maintainBuffers,750);
@@ -699,7 +755,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function bindVideo(v){
   video=v;entry.video=v;video.playsInline=true;video.loop=true;video.muted=muted;video.preload='none';video.setAttribute('aria-label',m.alt||'Reel video');video.setAttribute('playsinline','');video.setAttribute('webkit-playsinline','');video.defaultMuted=muted;video.muted=muted;
   for(const [name,fn] of listeners)video.addEventListener(name,fn);
-  video.ontimeupdate=paintProgress;video.onloadedmetadata=()=>{paintProgress()};video.onloadeddata=()=>{const x=entries.find(e=>e.video===video);if(x?.restore&&entries[current]===x&&x.authorized){const time=x.restore.time;x.restore=null;x.resumeAt=null;const retried=!!x.seekRetry;x.seekRetry=false;seekTo(x,time,retried)}};video.onseeked=()=>{if(entries[current]?.video===video){settleSeek();checkpoint(true)}};video.onpause=()=>{paintPlayback();const x=entries.find(e=>e.video===video);resetWatch(x);const m=dialog;if(!alive()||entries[current]!==x||!reelSheetResumeAllowed(m,x,d.hidden)||m._mpReelPauseRecovery)return;m._mpReelPauseRecovery=true;requestAnimationFrame(()=>{if(alive()&&dialog===m&&entries[current]===x&&reelSheetResumeAllowed(m,x,d.hidden))playActive(x)})};video.onseeking=()=>{const x=entries.find(e=>e.video===video),w=x?.watch;if(w?.position!==null&&w?.ready&&eligibleBeforeSeek(x)&&video.currentTime<w.position&&reelWatchDelta(w.position,video.currentTime,performance.now()-w.clock,w.duration/1000)>0)return;resetWatch(x)};video.onplaying=()=>{const x=entries[current];if(x?.video===video){clearTimeout(x.stallTimer);x.stallTimer=0;beginWatch(x)}};video.onwaiting=()=>stall(entries.find(e=>e.video===video));video.onplay=()=>{if(!alive()||entries[current]?.video!==video||!entries[current]?.authorized||d.hidden||reelSheetBlocks(dialog,video)||holding||manuallyPaused){video.pause();return}if(active&&active!==video)active.pause();active=video;paintPlayback();beginWatch(entries[current])};video.onerror=()=>{const x=entries.find(e=>e.video===video);if(alive()&&x&&entries[current]===x&&video.getAttribute('src')){const failed=x.loaded;x.failedQualities??=new Set();if(failed)x.failedQualities.add(failed);if(x.available?.some(q=>!x.failedQualities.has(q))&&!x.pending){activate(x,true,true);return}retry.hidden=false;x.authorized=false}};
+  video.ontimeupdate=paintProgress;video.onloadedmetadata=()=>{paintProgress()};video.onloadeddata=()=>{const x=entries.find(e=>e.video===video);if(x?.restore&&entries[current]===x&&x.authorized){const time=x.restore.time;x.restore=null;x.resumeAt=null;const retried=!!x.seekRetry;x.seekRetry=false;seekTo(x,time,retried)}else if(x&&entries[current]===x&&x.authorized)playActive(x)};video.onseeked=()=>{if(entries[current]?.video===video){settleSeek();checkpoint(true)}};video.onpause=()=>{paintPlayback();const x=entries.find(e=>e.video===video);resetWatch(x);const m=dialog;if(!alive()||entries[current]!==x||!reelSheetResumeAllowed(m,x,d.hidden)||m._mpReelPauseRecovery)return;m._mpReelPauseRecovery=true;requestAnimationFrame(()=>{if(alive()&&dialog===m&&entries[current]===x&&reelSheetResumeAllowed(m,x,d.hidden))playActive(x)})};video.onseeking=()=>{const x=entries.find(e=>e.video===video),w=x?.watch;if(w?.position!==null&&w?.ready&&eligibleBeforeSeek(x)&&video.currentTime<w.position&&reelWatchDelta(w.position,video.currentTime,performance.now()-w.clock,w.duration/1000)>0)return;resetWatch(x)};video.onplaying=()=>{const x=entries[current];if(x?.video===video){clearTimeout(x.stallTimer);x.stallTimer=0;beginWatch(x)}};video.onwaiting=()=>stall(entries.find(e=>e.video===video));video.onplay=()=>{if(!alive()||entries[current]?.video!==video||!entries[current]?.authorized||d.hidden||reelSheetBlocks(dialog,video)||holding||manuallyPaused){video.pause();return}if(active&&active!==video)active.pause();active=video;paintPlayback();beginWatch(entries[current])};video.onerror=()=>{const x=entries.find(e=>e.video===video);if(alive()&&x&&entries[current]===x&&video.getAttribute('src')){const failed=x.loaded;x.failedQualities??=new Set();if(failed)x.failedQualities.add(failed);if(x.available?.some(q=>!x.failedQualities.has(q))&&!x.pending){activate(x,true,true);return}retry.hidden=false;x.authorized=false}};
   cardEl.prepend(video);paintProgress();paintPlayback()
  }
  function unbindVideo(){
