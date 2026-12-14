@@ -19,7 +19,7 @@ async function postRequest(a,p){
 }
 const get=(a,p={})=>postRequest(a+Object.entries(p).map(([k,v])=>'&'+encodeURIComponent(k)+'='+encodeURIComponent(v)).join(''));
 const write=(a,p)=>postRequest(a,p),key=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
-const valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),media=(p,s,v='feed')=>'api.php?a=p_media&pk='+p.pk+'&pos='+Number(s.pos)+'&v='+v+'&account='+encodeURIComponent(String(me?.id??''));
+const valid=s=>typeof s==='string'&&/^[A-Za-z0-9]{11}$/.test(s),media=(p,s,v='feed')=>'api.php?a=p_media&pk='+p.pk+'&pos='+Number(s.pos)+'&v='+v+'&account='+encodeURIComponent(String(me?.id??''))+((v==='thumb'||v==='full')&&/^[a-f0-9]{24}$/.test(s.cover_rev||'')?'&rev='+s.cover_rev:'');
 const emojis=['','❤️','😂','😮','😢','🔥','👍'],audiences=['Public','Followers','Close Friends','Only me'];
 let cfg=null,who=null,pending=null,epoch=0,feed=null,home=null,dialog=null,active=null,timer=0,views=new Set(),viewTimer=0,draft=null;
 function error(e){console.warn('Posts',e);toast(e?.message||'Please try again')}
@@ -1006,7 +1006,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  }
  function clearPreview(){preview.hidden=true;preview.removeAttribute('src');video?.removeAttribute('poster')}
  function showPoster(){
-  if(!alive()||d.hidden)return;const url=media(p,m,'thumb')+'&reel=1';
+  if(!alive()||d.hidden)return;const url=media(p,p.media[0],'thumb')+'&reel=1';
   if(posterLayer.getAttribute('src')===url)return;const sequence=++posterSequence;posterLayer.hidden=true;
   posterLayer.onload=()=>{if(alive()&&sequence===posterSequence&&posterLayer.getAttribute('src')===url)posterLayer.hidden=false};
   posterLayer.onerror=()=>{if(sequence===posterSequence)posterLayer.hidden=true};posterLayer.src=url
@@ -1046,7 +1046,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
    action('Report reel',()=>{sheet('Report reel',n=>{let reporting=false;for(const reason of ['spam','harassment','violence','nudity','other'])n.append(btn(reason,async()=>{if(reporting||!alive()||!n.isConnected||entries[current]!==entry)return;reporting=true;A('button',n).forEach(b=>b.disabled=true);try{await write('p_report',{pk:p.pk,reason,...session()});if(!alive())return;if(n.isConnected)close();removeReel();toast('Report submitted')}catch(e){if(alive())error(e)}finally{reporting=false;if(n.isConnected)A('button',n).forEach(b=>b.disabled=false)}}))},sheetPlayback);afterDialog()},true)
   }else{
    action('Reel insights',()=>reelInsights(p));
-   action('Edit caption or cover',()=>{reelCreatorEdit(p,()=>alive()&&entries[current]===entry,async()=>{homeAnchors.clear();cardEl._mpInteractionSync?.();if(video)video.poster=media(p,p.media[0],'full');},sheetPlayback);afterDialog()});
+   action('Edit caption or cover',()=>{reelCreatorEdit(p,()=>alive()&&entries[current]===entry,async()=>{homeAnchors.clear();cardEl._mpInteractionSync?.();},sheetPlayback);afterDialog()});
    action(p.pinned_at?'Unpin reel':'Pin reel',()=>mutate(()=>write('p_pin',{pk:p.pk,on:!p.pinned_at}),'Reel updated',true));
    function confirmRemoval(archive){sheet(archive?'Archive reel?':'Delete reel?',n=>{let sending=false;n.append(node('p','mp-pad',archive?'Only you can manage this Reel in Archive.':'You can restore this Reel from Recently deleted for 30 days.'),btn(archive?'Archive reel':'Delete reel',async e=>{if(sending||!n.isConnected||!alive()||entries[current]!==entry)return;sending=true;e.currentTarget.disabled=true;try{await write(archive?'p_archive':'p_del',{pk:p.pk,...(archive?{on:true}:{})});if(!alive())return;homeAnchors.clear();if(n.isConnected)close();removeReel();toast(archive?'Reel archived':'Reel deleted')}catch(e){if(alive())error(e)}finally{sending=false;if(n.isConnected)A('button',n).forEach(b=>b.disabled=false)}},'mp-primary'),btn('Cancel',close))},sheetPlayback);afterDialog()}
    action('Archive reel',()=>confirmRemoval(true));action('Delete reel',()=>confirmRemoval(false),true);
@@ -1055,7 +1055,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   list.append(link)
  },sheetPlayback);afterDialog()}
  function afterDialog(){dialog?.addEventListener('mp-close',()=>queueMicrotask(()=>{if(!alive()||!cardEl.isConnected)return;cardEl._mpInteractionSync?.();get('p_reel_sources',{pk:p.pk}).catch(e=>{if(alive()&&cardEl.isConnected&&e.status===404)removeReel()})}),{once:true})}
- cardEl._mpInteractionSync=()=>{const ticket=++reelSyncTicket;if(heart.disabled||save.disabled||followBusy){setTimeout(()=>{if(alive()&&cardEl.isConnected&&ticket===reelSyncTicket)cardEl._mpInteractionSync()},300);return}if(!navigator.onLine){Object.assign(p,queuedInteractionState(reelInteractionBase,p.pk,readQueue(me?.id)));paint();return}get('p_reel_get',{pk:p.pk}).then(r=>{if(!alive()||!cardEl.isConnected||ticket!==reelSyncTicket)return;if(heart.disabled||save.disabled||followBusy){cardEl._mpInteractionSync();return}if(Number(r.sensitive)||r.media?.length!==1||Number(r.media[0].kind)!==1){removeReel();return}Object.assign(p,r);reelInteractionBase=interactionState(r);Object.assign(p,queuedInteractionState(reelInteractionBase,p.pk,readQueue(me?.id)));paint()}).catch(e=>{if(alive()&&cardEl.isConnected&&ticket===reelSyncTicket&&e.status===404)removeReel()})};
+ cardEl._mpInteractionSync=()=>{const ticket=++reelSyncTicket;if(heart.disabled||save.disabled||followBusy){setTimeout(()=>{if(alive()&&cardEl.isConnected&&ticket===reelSyncTicket)cardEl._mpInteractionSync()},300);return}if(!navigator.onLine){Object.assign(p,queuedInteractionState(reelInteractionBase,p.pk,readQueue(me?.id)));paint();return}get('p_reel_get',{pk:p.pk}).then(r=>{if(!alive()||!cardEl.isConnected||ticket!==reelSyncTicket)return;if(heart.disabled||save.disabled||followBusy){cardEl._mpInteractionSync();return}if(Number(r.sensitive)||r.media?.length!==1||Number(r.media[0].kind)!==1){removeReel();return}const oldCover=p.media?.[0]?.cover_rev;Object.assign(p,r);if(oldCover!==p.media[0].cover_rev){const data=reelPreviewData(p,p.media[0]);if(data){preview.src=data;preview.hidden=false;if(video)video.poster=data}else clearPreview();if(entry.authorized)showPoster()}reelInteractionBase=interactionState(r);Object.assign(p,queuedInteractionState(reelInteractionBase,p.pk,readQueue(me?.id)));paint()}).catch(e=>{if(alive()&&cardEl.isConnected&&ticket===reelSyncTicket&&e.status===404)removeReel()})};
   function paintFollow(){
   follow.hidden=!!p.mine||!Number.isSafeInteger(Number(p.reel_creator_id))||Number(p.reel_creator_id)<1;
   const rel=Number(p.reel_follow_rel)||0;follow.textContent=rel===2?'Following':rel===1?'Requested':'Follow';
