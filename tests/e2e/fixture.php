@@ -46,6 +46,17 @@ if(($argv[1]??'')==='reel-widen-age'){
  $pk=$argv[2]??'';$days=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!in_array($days,['10','20','45'],true))throw new RuntimeException('Invalid disposable age');
  $s=$db->prepare('UPDATE mv_posts SET publish_at=UNIX_TIMESTAMP()-?,created=UNIX_TIMESTAMP()-? WHERE pk=?');$s->execute([(int)$days*86400,(int)$days*86400,$pk]);if($s->rowCount()!==1)throw new RuntimeException('Missing fixture reel');exit;
 }
+if(in_array($argv[1]??'',['reel-report-accounts','reel-report-clean','reel-report-state'],true)){
+ $prefix=$argv[2]??'';if(!preg_match('/^rr_[a-f0-9]{8}$/D',$prefix))throw new RuntimeException('Invalid report fixture');
+ if($argv[1]==='reel-report-accounts'){
+  $s=$db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)');foreach(['_third','_viewer'] as $suffix){$name=$prefix.$suffix;$s->execute([$name,$name,password_hash('Disposable!123',PASSWORD_DEFAULT)]);}exit;
+ }
+ $pk=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))throw new RuntimeException('Invalid report Reel');
+ $s=$db->prepare('SELECT p.id,p.deleted_at,p.archived,r.state,r.case_key,(SELECT COUNT(*) FROM mv_post_reports rp WHERE rp.target_type=0 AND rp.target_id=p.id) reports FROM mv_posts p LEFT JOIN mv_post_review r ON r.target_type=0 AND r.target_id=p.id WHERE p.pk=?');$s->execute([$pk]);$row=$s->fetch(PDO::FETCH_ASSOC);
+ if($argv[1]==='reel-report-state'){echo json_encode($row,JSON_THROW_ON_ERROR);exit;}
+ if($row){$s=$db->prepare('DELETE FROM mv_post_reports WHERE target_type=0 AND target_id=?');$s->execute([$row['id']]);$s=$db->prepare('DELETE FROM mv_post_review WHERE target_type=0 AND target_id=?');$s->execute([$row['id']]);}
+ $s=$db->prepare('DELETE FROM users WHERE username IN (?,?)');$s->execute([$prefix.'_third',$prefix.'_viewer']);exit;
+}
 if(($argv[1]??'')==='reel-insights-seed'){
  $pk=$argv[2]??'';$mode=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!in_array($mode,['full','sparse'],true))throw new RuntimeException('Invalid insights fixture');
  $s=$db->prepare('SELECT id FROM mv_posts WHERE pk=?');$s->execute([$pk]);$id=$s->fetchColumn();if(!$id)throw new RuntimeException('Missing Reel');
