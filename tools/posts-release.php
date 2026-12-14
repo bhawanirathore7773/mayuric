@@ -77,7 +77,7 @@ try{
   posts_init(true);
  }
  if($mode!=='--preflight'){
-  if(!p_migration_ready())fail('Posts V22 migration marker missing');
+  if(!p_migration_ready())fail('Posts V23 migration marker missing');
   $issues=p_migration_issues();if($issues){foreach($issues as $issue)fwrite(STDERR,$issue.PHP_EOL);exit(1);}
   for($i=1;$i<=19;$i++)if(q('SELECT v FROM settings WHERE k=?',['mv_posts_v'.$i])->fetchColumn()!=='1')fail('Missing historical migration marker: V'.$i);
  }

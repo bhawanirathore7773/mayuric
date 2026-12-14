@@ -282,3 +282,5 @@ Phase 5.7: optional private CLI `php tools/reel-variants.php --check-capabilitie
 Phase 5.8: posts.js V148 and index.html, additional tests and real-device checklist in RELEASE-ACCEPTANCE.md. No schema change, new dependency or deployment. New CI and device gates pending.
 
 Phase 6.1: additive V22 mv_post_audio table; deploy only as matched reviewed bundle after backup and V22 migration rehearsal using private posts-release.php. Retain existing music catalogue and credentials. posts.php, posts-schema.sql, posts.js V149, index.html. No audio reuse media endpoint or licensed tracks added; no migration run on production and no deployment.
+
+Phase 6.2: V23 additive audio-use and saved-audio tables. Matching posts.php, posts-schema.sql, posts.js V150, index.html, private release/maintenance tools. Rehearse V1–V23 migration and restore before deploying. No new external dependency, no licensed tracks, no deployment.

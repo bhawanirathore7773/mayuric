@@ -2,7 +2,7 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function p_migration_ready(){
- return q("SELECT v FROM settings WHERE k='mv_posts_v22'")->fetchColumn()==='1';
+ return q("SELECT v FROM settings WHERE k='mv_posts_v23'")->fetchColumn()==='1';
 }
 function p_migration_sql(){
  $sql=file_get_contents(__DIR__.'/posts-schema.sql');
@@ -44,7 +44,7 @@ function p_migration_issues(){
   }
  }
  foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
- $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_meta'=>['PRIMARY'=>'post_id'],'mv_post_reel_qoe'=>['PRIMARY'=>'day_no,quality,network'],'mv_post_reel_events'=>['PRIMARY'=>'user_id,event_key'],'mv_post_reel_stats'=>['PRIMARY'=>'post_id'],'mv_post_reel_stat_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id'],'mv_post_audio'=>['PRIMARY'=>'post_id']];
+ $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_meta'=>['PRIMARY'=>'post_id'],'mv_post_reel_qoe'=>['PRIMARY'=>'day_no,quality,network'],'mv_post_reel_events'=>['PRIMARY'=>'user_id,event_key'],'mv_post_reel_stats'=>['PRIMARY'=>'post_id'],'mv_post_reel_stat_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id'],'mv_post_audio'=>['PRIMARY'=>'post_id'],'mv_post_audio_uses'=>['PRIMARY'=>'post_id'],'mv_post_audio_saves'=>['PRIMARY'=>'user_id,audio_key']];
  foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
   $nonUnique=q('SELECT MAX(non_unique) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
   if(p_index_columns($table,$name)!==$columns||$nonUnique===null||(int)$nonUnique!==0)$issues[]='Missing or incompatible uniqueness: '.$table.'.'.$name;
@@ -53,7 +53,7 @@ function p_migration_issues(){
  if(!$cascade)$issues[]='Missing Reel metadata cascade';
  $eventCascade=q("SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema=DATABASE() AND k.table_name='mv_post_reel_events' AND k.column_name='post_id' AND k.referenced_table_schema=DATABASE() AND k.referenced_table_name='mv_posts' AND k.referenced_column_name='id' AND r.delete_rule='CASCADE' LIMIT 1")->fetchColumn();
  if(!$eventCascade)$issues[]='Missing Reel event cascade';
- foreach([['mv_post_audio','post_id','mv_posts','id'],['mv_post_reel_stats','post_id','mv_posts','id'],['mv_post_reel_stat_watches','session_key','mv_post_reel_watches','session_key']] as [$table,$col,$ref,$refcol]){
+ foreach([['mv_post_audio_uses','post_id','mv_posts','id'],['mv_post_audio','post_id','mv_posts','id'],['mv_post_reel_stats','post_id','mv_posts','id'],['mv_post_reel_stat_watches','session_key','mv_post_reel_watches','session_key']] as [$table,$col,$ref,$refcol]){
   $ok=q("SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema=DATABASE() AND k.table_name=? AND k.column_name=? AND k.referenced_table_schema=DATABASE() AND k.referenced_table_name=? AND k.referenced_column_name=? AND r.delete_rule='CASCADE' LIMIT 1",[$table,$col,$ref,$refcol])->fetchColumn();
   if(!$ok)$issues[]='Missing Reel stats cascade: '.$table;
  }
@@ -74,7 +74,7 @@ function posts_init($manual=false) {
   p_performance_indexes();
   $issues=p_migration_issues();if($issues)throw new RuntimeException(implode('; ',$issues));
   q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0')");
-  $values=[];for($i=1;$i<=22;$i++)$values[]="('mv_posts_v".$i."','1')";
+  $values=[];for($i=1;$i<=23;$i++)$values[]="('mv_posts_v".$i."','1')";
   q('INSERT INTO settings(k,v) VALUES'.implode(',',$values)." ON DUPLICATE KEY UPDATE v='1'");
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -127,7 +127,7 @@ function p_caption_spam_guard($uid,$caption){
  $rows=q('SELECT p.caption FROM mv_posts p WHERE p.user_id=? AND p.created>UNIX_TIMESTAMP()-3600 AND NOT EXISTS(SELECT 1 FROM mv_post_media m WHERE m.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_options o WHERE o.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id) ORDER BY p.id DESC LIMIT 50',[$uid])->fetchAll(PDO::FETCH_COLUMN);
  $matches=0;foreach($rows as $old)if(p_spam_text($old)===$normalized&&++$matches>=3)err('Repeated text post. Please write something different.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v22') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v23') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -912,7 +912,7 @@ function p_cards($rows,$uid) {
     foreach(q('SELECT z.post_id,p.pk,a.username FROM mv_post_quotes z JOIN mv_posts p ON p.id=z.source_id JOIN mv_posts quoted ON quoted.id=z.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_remix_prefs m ON m.post_id=p.id AND m.enabled=1 WHERE z.post_id IN ('.$ph.') AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=p.user_id AND b.blocked=quoted.user_id) OR (b.blocker=quoted.user_id AND b.blocked=p.user_id)) AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid),$ids)->fetchAll() as $m){$quote[$m['post_id']]=['pk'=>$m['pk'],'username'=>$m['username']];}
     foreach(q('SELECT c.post_id,cu.username FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id IN ('.$ph.') AND '.p_collab_active().' AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=cu.id) OR (b.blocker=cu.id AND b.blocked=?)) ORDER BY c.created',array_merge($ids,[$uid,$uid]))->fetchAll() as $m)$collabs[$m['post_id']][]=$m['username'];
     foreach(q('SELECT c.post_id,c.status FROM mv_post_collabs c JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id JOIN users cu ON cu.id=c.user_id WHERE c.post_id IN ('.$ph.') AND c.user_id=? AND '.p_collab_eligible(),array_merge($ids,[$uid]))->fetchAll() as $m)$collabState[$m['post_id']]=(int)$m['status'];
-    $audioMeta=p_audio_metadata($rows,$uid);foreach($rows as &$r){$id=$r['id'];if(isset($audioMeta[$id]))$r['reel_audio']=$audioMeta[$id];$r['collabs']=$collabs[$id]??[];$r['collab_state']=$collabState[$id]??null;$r['quote']=$quote[$id]??null;$r['allow_remix']=($remix[$id]??false);$r['can_quote']=$r['allow_remix']&&!(int)$r['is_quote']&&!(int)$r['author_private']&&(int)$r['audience']===0&&!(int)$r['sensitive']&&!(int)$r['archived']&&!$r['deleted_at']&&(int)$r['publish_at']<=time()&&($r['expires']===null||(int)$r['expires']>time());unset($r['is_quote'],$r['author_private']);$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['seen']=$seenByViewer[$id]??false;$r['vote']=$votes[$id]??null;$r['comment_preview']=$previews[$id]??null;$r['liker_profile']=$likers[$id]??null;$r['followed_liker']=$r['liker_profile']['username']??null;
+    $audioMeta=p_audio_metadata(array_values(array_filter($rows,fn($r)=>count($media[$r['id']]??[])===1&&(int)($media[$r['id']][0]['kind']??0)===1)),$uid);foreach($rows as &$r){$id=$r['id'];if(isset($audioMeta[$id]))$r['reel_audio']=$audioMeta[$id];$r['collabs']=$collabs[$id]??[];$r['collab_state']=$collabState[$id]??null;$r['quote']=$quote[$id]??null;$r['allow_remix']=($remix[$id]??false);$r['can_quote']=$r['allow_remix']&&!(int)$r['is_quote']&&!(int)$r['author_private']&&(int)$r['audience']===0&&!(int)$r['sensitive']&&!(int)$r['archived']&&!$r['deleted_at']&&(int)$r['publish_at']<=time()&&($r['expires']===null||(int)$r['expires']>time());unset($r['is_quote'],$r['author_private']);$r['music']=$music[$id]??null;$r['mine']=(int)$r['user_id']==$uid;$r['media']=$media[$id]??[];$r['poll']=$poll[$id]??[];$r['reaction']=$react[$id]??0;$r['saved']=$save[$id]??false;$r['seen']=$seenByViewer[$id]??false;$r['vote']=$votes[$id]??null;$r['comment_preview']=$previews[$id]??null;$r['liker_profile']=$likers[$id]??null;$r['followed_liker']=$r['liker_profile']['username']??null;
       if(($r['hide_likes']||$hideForViewer)&&!$r['mine']){$r['like_c']=null;$r['followed_liker']=null;$r['liker_profile']=null;}
       if(!$r['mine'])unset($r['save_c'],$r['view_c']);unset($r['id'],$r['user_id']);}unset($r);return $rows;
 }
@@ -970,16 +970,54 @@ function p_audio_store($id,$in,$create=false){
  $duration=null;if($create){$path=p_path($row['file']);if(is_file($path)&&filesize($path)<=24000000){$seconds=p_mp4_duration($path);if(is_finite($seconds)&&$seconds>=.25&&$seconds<=120)$duration=(int)round($seconds*1000);}}
  q('INSERT INTO mv_post_audio(post_id,reuse_enabled,duration_ms,created) VALUES(?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE reuse_enabled=VALUES(reuse_enabled)',[$id,$enabled,$duration]);
 }
+// Reuse references are server checked; derived tracks cannot be re-exported as a new original.
+function p_audio_key($raw){
+ if(!is_string($raw)||!preg_match('/^(?:original:[A-Za-z0-9]{11}|catalogue:l:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,55}\.(?:mp3|m4a|aac|ogg|wav))$/Di',$raw))err('Audio unavailable',404);
+ return $raw;
+}
+function p_audio_original($pk,$uid,$reuse=false,$lock=false){
+ if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err('Audio unavailable',404);
+ $r=q('SELECT p.id,p.pk,p.user_id,a.username,m.file,COALESCE(au.reuse_enabled,1) reuse_enabled,COALESCE(au.duration_ms,rm.duration_ms) duration_ms FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 LEFT JOIN mv_post_audio au ON au.post_id=p.id LEFT JOIN mv_post_reel_meta rm ON rm.post_id=p.id WHERE p.pk=? AND '.p_discovery_public_where($uid).p_reel_filter().' AND NOT EXISTS(SELECT 1 FROM mv_post_audio_uses x WHERE x.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_music mu WHERE mu.post_id=p.id)'.($reuse?' AND COALESCE(au.reuse_enabled,1)=1':'').($lock?' FOR UPDATE':''),[$pk])->fetch();
+ if(!$r)err('Audio unavailable',404);return $r;
+}
+function p_audio_attach($id,$in,$uid){
+ if(!array_key_exists('audio_source',$in))return;
+ if(!p_reels_enabled()||!q('SELECT 1 FROM mv_posts p WHERE p.id=?'.p_reel_filter(),[$id])->fetchColumn()||!empty($in['music']))err('Original audio requires one Reel and no catalogue track');
+ $source=p_audio_original($in['audio_source'],$uid,true,true);
+ $at=$in['audio_start_ms']??0;if(!is_int($at)||$at<0||$at>=60000||($source['duration_ms']!==null&&$at>=(int)$source['duration_ms']))err('Invalid audio start');
+ q('INSERT INTO mv_post_audio_uses(post_id,source_id,start_ms) VALUES(?,?,?)',[$id,$source['id'],$at]);
+}
 function p_audio_metadata($rows,$uid){
- if(!$rows)return [];$ids=array_column($rows,'id');if(count($ids)>100)return [];$ph=implode(',',array_fill(0,count($ids),'?'));$u=(int)$uid;
- $eligible=p_discovery_public_where($u);
- $items=q("SELECT p.id,p.pk,p.user_id,a.username,COALESCE(au.reuse_enabled,1) reuse_enabled,COALESCE(au.duration_ms,rm.duration_ms) duration_ms,mu.track,CASE WHEN $eligible THEN 1 ELSE 0 END public_now FROM mv_posts p JOIN users a ON a.id=p.user_id LEFT JOIN mv_post_audio au ON au.post_id=p.id LEFT JOIN mv_post_reel_meta rm ON rm.post_id=p.id LEFT JOIN mv_post_music mu ON mu.post_id=p.id WHERE p.id IN ($ph) AND (p.user_id=$u OR ($eligible))".p_reel_filter(),$ids)->fetchAll();
- $library=p_music_library();$tracks=[];foreach($items as $r)if($r['public_now']&&isset($library[$r['track']??'']))$tracks[$r['track']]=true;
+ if(!$rows)return [];$ids=array_column($rows,'id');if(count($ids)>100)return [];$ph=implode(',',array_fill(0,count($ids),'?'));$u=(int)$uid;$eligible=p_discovery_public_where($u);
+ $items=q("SELECT p.id,p.pk,p.user_id,a.username,COALESCE(au.reuse_enabled,1) reuse_enabled,COALESCE(au.duration_ms,rm.duration_ms) duration_ms,mu.track,x.post_id derived,x.source_id,CASE WHEN $eligible THEN 1 ELSE 0 END public_now FROM mv_posts p JOIN users a ON a.id=p.user_id LEFT JOIN mv_post_audio au ON au.post_id=p.id LEFT JOIN mv_post_reel_meta rm ON rm.post_id=p.id LEFT JOIN mv_post_music mu ON mu.post_id=p.id LEFT JOIN mv_post_audio_uses x ON x.post_id=p.id WHERE p.id IN ($ph) AND (p.user_id=$u OR ($eligible))".p_reel_filter(),$ids)->fetchAll();
+ $sources=[];$originalIds=[];$library=p_music_library();$tracks=[];
+ foreach($items as $r){if($r['derived']!==null&&$r['source_id']!==null)$sources[$r['source_id']]=true;elseif($r['derived']===null&&$r['track']===null&&$r['public_now'])$originalIds[$r['id']]=true;if($r['public_now']&&isset($library[$r['track']??'']))$tracks[$r['track']]=true;}
+ $orig=[];if($sources){$keys=array_keys($sources);$sp=implode(',',array_fill(0,count($keys),'?'));foreach(q("SELECT p.id,p.pk,a.username,COALESCE(au.reuse_enabled,1) reuse_enabled,COALESCE(au.duration_ms,rm.duration_ms) duration_ms FROM mv_posts p JOIN users a ON a.id=p.user_id LEFT JOIN mv_post_audio au ON au.post_id=p.id LEFT JOIN mv_post_reel_meta rm ON rm.post_id=p.id WHERE p.id IN ($sp) AND $eligible".p_reel_filter().' AND NOT EXISTS(SELECT 1 FROM mv_post_music mu WHERE mu.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_audio_uses x WHERE x.post_id=p.id)',$keys)->fetchAll() as $r){$orig[$r['id']]=$r;$originalIds[$r['id']]=true;}}
+ $uses=[];if($originalIds){$keys=array_keys($originalIds);$sp=implode(',',array_fill(0,count($keys),'?'));$uses=array_column(q("SELECT x.source_id,COUNT(*) uses_count FROM mv_post_audio_uses x JOIN mv_posts p ON p.id=x.post_id JOIN users a ON a.id=p.user_id WHERE x.source_id IN ($sp) AND $eligible".p_reel_filter().' GROUP BY x.source_id',$keys)->fetchAll(),'uses_count','source_id');}
  $counts=[];if($tracks){$args=array_keys($tracks);$tp=implode(',',array_fill(0,count($args),'?'));$counts=array_column(q("SELECT mu.track,COUNT(*) uses_count FROM mv_post_music mu JOIN mv_posts p ON p.id=mu.post_id JOIN users a ON a.id=p.user_id WHERE mu.track IN ($tp) AND $eligible".p_reel_filter().' GROUP BY mu.track',$args)->fetchAll(),'uses_count','track');}
  $out=[];foreach($items as $r){$public=(bool)$r['public_now'];$track=$library[$r['track']??'']??null;
-  $meta=['id'=>$track?'catalogue:'.$track['id']:'original:'.$r['pk'],'kind'=>$track?'catalogue':'original','title'=>$track?$track['title']:'Original audio - @'.$r['username'],'creator'=>$r['username'],'duration_ms'=>$r['duration_ms']===null?null:(int)$r['duration_ms'],'uses_count'=>$public?($track?(int)($counts[$track['id']]??0):1):0,'can_reuse'=>$public&&!$track&&(bool)$r['reuse_enabled']];
+  if($r['derived']!==null){$source=$orig[$r['source_id']]??null;$meta=$source&&$public?['id'=>'original:'.$source['pk'],'kind'=>'original','title'=>'Original audio - @'.$source['username'],'creator'=>$source['username'],'duration_ms'=>$source['duration_ms']===null?null:(int)$source['duration_ms'],'uses_count'=>1+(int)($uses[$source['id']]??0),'can_reuse'=>(bool)$source['reuse_enabled']]:['id'=>null,'kind'=>'unavailable','title'=>'Audio unavailable','uses_count'=>0,'can_reuse'=>false];}
+  elseif($r['track']!==null&&!$track)$meta=['id'=>null,'kind'=>'unavailable','title'=>'Audio unavailable','uses_count'=>0,'can_reuse'=>false];
+  else $meta=['id'=>$track?'catalogue:'.$track['id']:'original:'.$r['pk'],'kind'=>$track?'catalogue':'original','title'=>$track?$track['title']:'Original audio - @'.$r['username'],'creator'=>$r['username'],'duration_ms'=>$r['duration_ms']===null?null:(int)$r['duration_ms'],'uses_count'=>$public?($track?(int)($counts[$track['id']]??0):1+(int)($uses[$r['id']]??0)):0,'can_reuse'=>$public&&!$track&&(bool)$r['reuse_enabled']];
   if((int)$r['user_id']===$u)$meta['allow_audio_reuse']=(bool)$r['reuse_enabled'];$out[$r['id']]=$meta;
  }return $out;
+}
+function p_audio_page_meta($key,$uid){
+ $key=p_audio_key($key);$where=p_discovery_public_where($uid).p_reel_filter();
+ if(str_starts_with($key,'original:')){$source=p_audio_original(substr($key,9),$uid);$clause='(p.id=? OR EXISTS(SELECT 1 FROM mv_post_audio_uses x WHERE x.post_id=p.id AND x.source_id=?))';$args=[$source['id'],$source['id']];$meta=['id'=>$key,'kind'=>'original','title'=>'Original audio - @'.$source['username'],'creator'=>$source['username'],'duration_ms'=>$source['duration_ms']===null?null:(int)$source['duration_ms'],'can_reuse'=>(bool)$source['reuse_enabled']];}
+ else{$track=substr($key,10);$entry=p_music_library()[$track]??null;if(!$entry)err('Audio unavailable',404);$clause='EXISTS(SELECT 1 FROM mv_post_music mu WHERE mu.post_id=p.id AND mu.track=?)';$args=[$track];$meta=['id'=>$key,'kind'=>'catalogue','title'=>$entry['title'],'creator'=>$entry['artist'],'duration_ms'=>null,'can_reuse'=>false];}
+ $meta['uses_count']=(int)q("SELECT COUNT(*) FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE $where AND $clause",$args)->fetchColumn();
+ $meta['saved']=(bool)q('SELECT 1 FROM mv_post_audio_saves WHERE user_id=? AND audio_key=?',[$uid,$key])->fetchColumn();
+ return [$meta,$where.' AND '.$clause,$args];
+}
+function p_audio_action($a,$in,$uid){
+ global $db;if(!p_reels_enabled())err('Reels unavailable',503);rl('reelaudio:'.$uid,60,60);
+ if($a==='p_audio_saved'){$rows=q('SELECT audio_key FROM mv_post_audio_saves WHERE user_id=? ORDER BY created DESC,audio_key LIMIT 50',[$uid])->fetchAll(PDO::FETCH_COLUMN);$items=[];foreach($rows as $key){try{[$m]=p_audio_page_meta($key,$uid);$items[]=$m;}catch(Throwable $e){if($e->getCode()!==404)throw $e;}}out(['items'=>$items]);}
+ if($a==='p_audio_source'){$key=p_audio_key($_GET['id']??'');if(!str_starts_with($key,'original:'))err('Audio unavailable',404);p_media_account($uid);if(!isset($_GET['account']))err('Audio unavailable',404);$r=p_audio_original(substr($key,9),$uid,true);$path=p_path($r['file']);$f=@fopen($path,'rb');if(!$f)err('Audio unavailable',404);$stat=fstat($f);$len=$stat['size']??0;if($len<1||$len>24000000){fclose($f);err('Audio source exceeds browser limit',413);}header('Content-Type: video/mp4');header('Cache-Control: private, no-store');header('X-Content-Type-Options: nosniff');header('Content-Length: '.$len);p_media_stream_bytes($f,0,$len);fclose($f);exit;}
+ $key=p_audio_key($a==='p_audio_save'?($in['id']??''):($_GET['id']??''));
+ if($a==='p_audio_save'){$on=p_audio_preference($in['on']??null);$db->beginTransaction();mv_lock_accounts($uid);if($on){p_audio_page_meta($key,$uid);if((int)q('SELECT COUNT(*) FROM mv_post_audio_saves WHERE user_id=?',[$uid])->fetchColumn()>=50&&!q('SELECT 1 FROM mv_post_audio_saves WHERE user_id=? AND audio_key=?',[$uid,$key])->fetchColumn())err('Saved audio limit reached',429);q('INSERT IGNORE INTO mv_post_audio_saves VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$key]);}else q('DELETE FROM mv_post_audio_saves WHERE user_id=? AND audio_key=?',[$uid,$key]);$db->commit();out(['saved'=>(bool)$on]);}
+ [$meta,$where,$args]=p_audio_page_meta($key,$uid);$before=isset($_GET['before'])?p_comment_id($_GET['before']):null;if($before!==null){$where.=' AND p.id<?';$args[]=$before;}
+ $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' ORDER BY p.id DESC LIMIT 13',$args)->fetchAll();$more=count($rows)>12;$rows=array_slice($rows,0,12);$next=$more?(string)$rows[count($rows)-1]['id']:null;out(['audio'=>$meta,'items'=>p_cards($rows,$uid),'before'=>$next]);
 }
 function p_reel_epoch($uid){return (int)q('SELECT generation FROM mv_post_reel_epochs WHERE user_id=?',[$uid])->fetchColumn();}
 function p_reel_unseen($uid,$generation){
@@ -1918,7 +1956,7 @@ function p_draft_actions($a,$in,$uid){
  if(!is_array($slides)||count($slides)>10||!is_array($poll)||count($poll)>4)err('Invalid draft');
  $media=[];$seen=[];foreach($slides as $m){if(!is_array($m))err('Invalid slide');$token=p_key($m['token']??'');if(isset($seen[$token]))err('Duplicate slide');$seen[$token]=true;if(!q('SELECT 1 FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400',[$token,$uid])->fetchColumn())err('Upload expired or unavailable',409);$media[]=['token'=>$token,'alt'=>p_text($m['alt']??'',300)]+p_media_note($m);}
  $safe=['caption'=>p_text($data['caption']??'',2200),'place'=>p_text($data['place']??'',60),'vibe'=>p_text($data['vibe']??'',24),'audience'=>p_enum($data['audience']??0,3),'comments_mode'=>p_enum($data['comments_mode']??0,2),'hide_likes'=>!empty($data['hide_likes']),'sensitive'=>!empty($data['sensitive']),'allow_remix'=>!empty($data['allow_remix']),'music'=>p_text($data['music']??'',64),'music_start'=>max(0,min(3600,(int)($data['music_start']??0))),'expire_days'=>p_enum($data['expire_days']??0,7),'poll'=>array_map(fn($v)=>p_text($v,40),array_values($poll)),'poll_days'=>p_enum($data['poll_days']??1,7),'schedule'=>p_text($data['schedule']??'',32),'media'=>$media];
- if(array_key_exists('allow_audio_reuse',$data))$safe['allow_audio_reuse']=(bool)p_audio_preference($data['allow_audio_reuse']);
+ if(array_key_exists('allow_audio_reuse',$data))$safe['allow_audio_reuse']=(bool)p_audio_preference($data['allow_audio_reuse']);if(isset($data['audio_source'])){$source=p_audio_original($data['audio_source'],$uid,true);$at=$data['audio_start_ms']??0;if(!is_int($at)||$at<0||$at>=60000)err('Invalid audio start');$safe['audio_source']=$source['pk'];$safe['audio_start_ms']=$at;}
  $sourceKey=$data['remix_source']??'';if($sourceKey!==''){if(!is_string($sourceKey)||!preg_match('/^[A-Za-z0-9]{11}$/D',$sourceKey))err('Invalid remix source');$safe['remix_source']=$sourceKey;}
  $new=bin2hex(random_bytes(16));q('INSERT INTO mv_post_drafts VALUES(?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE client_key=VALUES(client_key),revision=VALUES(revision),payload=VALUES(payload),updated=VALUES(updated)',[$uid,$key,$new,json_encode($safe,JSON_THROW_ON_ERROR|JSON_UNESCAPED_UNICODE)]);$db->commit();out(['revision'=>$new,'updated'=>time()]);
 }
@@ -1987,7 +2025,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary','p_reel_algorithm','p_reel_why'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary','p_reel_algorithm','p_reel_why','p_audio_get','p_audio_saved','p_audio_source'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -2014,6 +2052,7 @@ function posts_action($a,$in,$post) {
  }
  if($a==='p_media')p_media($uid);
  if($a==='p_reel_sources')p_reel_sources($uid);
+ if(in_array($a,['p_audio_get','p_audio_save','p_audio_saved','p_audio_source'],true))p_audio_action($a,$in,$uid);
  if($a==='p_reel_get')p_reel_get($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
  if($a==='p_voice_media')p_voice_media($uid);
@@ -2126,13 +2165,13 @@ function posts_action($a,$in,$post) {
    foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$note=p_media_note($sl);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
      if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));$mediaId=$db->lastInsertId();p_media_note_save($mediaId,$note,$uid);if($pos===0&&count($slides)===1&&(int)$m['kind']===1&&p_reel_meta_enabled())p_reel_meta_store($id,$m['file']);q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
-   if($source)q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in,true);$targets=p_caption_mentions($id,$pk,$caption,$uid);if($source){$to=(int)$source['user_id'];if($to!=$uid&&q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($to),[$id])->fetchColumn()&&p_notify($to,'pquote',$pk))array_unshift($targets,$to);}q('INSERT INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,$key,$pk]);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk,'state'=>$publish>time()?'scheduled':'published']);
+   if($source)q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in,true);p_audio_attach($id,$in,$uid);$targets=p_caption_mentions($id,$pk,$caption,$uid);if($source){$to=(int)$source['user_id'];if($to!=$uid&&q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($to),[$id])->fetchColumn()&&p_notify($to,'pquote',$pk))array_unshift($targets,$to);}q('INSERT INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,$key,$pk]);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk,'state'=>$publish>time()?'scheduled':'published']);
  }
  $pk=$post?($in['pk']??''):($_GET['pk']??'');
  if(in_array($a,['p_edit','p_del','p_restore','p_archive','p_pin','p_purge','p_insights'],true)){
    if($a==='p_insights'){$r=p_owner($pk,$uid);out(q('SELECT like_c,cmt_c,save_c,share_c,view_c FROM mv_posts WHERE id=?',[$r['id']])->fetch());}
    [$files,$targets]=mv_db_transaction(function()use($a,$in,$uid,$pk){mv_lock_accounts($uid);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];$targets=[];
-   if($a==='p_edit'){if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??$r['caption'],2200);if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,`sensitive`=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??$r['audience'],3),p_enum($in['comments_mode']??$r['comments_mode'],2),!empty($in['hide_likes']??$r['hide_likes'])?1:0,!empty($in['sensitive']??$r['sensitive'])?1:0,p_text($in['place']??$r['place'],60),p_text($in['vibe']??$r['vibe'],24),$id]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);}
+   if($a==='p_edit'){if(array_key_exists('audio_source',$in)||array_key_exists('audio_start_ms',$in))err('Published audio attribution cannot be changed');if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??$r['caption'],2200);if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,`sensitive`=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??$r['audience'],3),p_enum($in['comments_mode']??$r['comments_mode'],2),!empty($in['hide_likes']??$r['hide_likes'])?1:0,!empty($in['sensitive']??$r['sensitive'])?1:0,p_text($in['place']??$r['place'],60),p_text($in['vibe']??$r['vibe'],24),$id]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);}
    if($a==='p_del')q('UPDATE mv_posts SET deleted_at=COALESCE(deleted_at,UNIX_TIMESTAMP()),pinned_at=NULL WHERE id=?',[$id]);
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL,pinned_at=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
@@ -2257,7 +2296,7 @@ function p_deleted_account_cleanup($target){
    q('DELETE c0 FROM mv_post_comments c0'.$joins.$where,[$target]);
   }
   q('DELETE FROM mv_post_comment_likes WHERE user_id=?',[$target]);
-  foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_media_tags','mv_post_tag_policy'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
+  foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_media_tags','mv_post_tag_policy','mv_post_audio_saves'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
   foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);
   q('DELETE FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target]);
   q('DELETE FROM mv_post_review WHERE target_type=2 AND target_id=?',[$target]);

@@ -269,3 +269,14 @@ CREATE TABLE IF NOT EXISTS mv_post_audio (
  duration_ms INT UNSIGNED NULL, created INT UNSIGNED NOT NULL,
  FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS mv_post_audio_uses (
+ post_id BIGINT UNSIGNED PRIMARY KEY,source_id BIGINT UNSIGNED NULL,
+ start_ms INT UNSIGNED NOT NULL DEFAULT 0, KEY source_posts(source_id,post_id),
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE,
+ FOREIGN KEY(source_id) REFERENCES mv_posts(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+CREATE TABLE IF NOT EXISTS mv_post_audio_saves (
+ user_id BIGINT UNSIGNED NOT NULL,audio_key VARCHAR(80) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ created INT UNSIGNED NOT NULL, PRIMARY KEY(user_id,audio_key)
+) ENGINE=InnoDB;
