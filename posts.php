@@ -770,6 +770,26 @@ function p_remove_files($r){
  // Compatibility for operator tooling. Prefer p_queue_files inside its transaction.
  global $db;$db->beginTransaction();try{p_queue_files([$r]);$db->commit();}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}p_gc_files();
 }
+// Shared bounded retention policy for scheduled and opportunistic maintenance.
+// Only fixed internal identifiers are used; all time cutoffs derive from the DB.
+function p_reel_retention_batch($apply=false){
+ global $db;if($apply&&!$db->inTransaction())throw new LogicException('Retention requires transaction');
+ $now=(int)q('SELECT UNIX_TIMESTAMP()')->fetchColumn();
+ $policies=['discovery'=>['mv_post_discovery','created',$now-1800,100],
+  'reel_watches'=>['mv_post_reel_watches','created',$now-2592000,500],
+  'reel_events'=>['mv_post_reel_events','ts',$now-5184000,500],
+  'reel_qoe'=>['mv_post_reel_qoe','day_no',intdiv($now,86400)-60,500]];
+ $stats=[];foreach($policies as $key=>[$table,$column,$cutoff,$limit]){
+  $stats[$key]=$apply?q("DELETE FROM $table WHERE $column<? ORDER BY $column LIMIT $limit",[$cutoff])->rowCount():(int)q("SELECT COUNT(*) FROM (SELECT $column FROM $table WHERE $column<? ORDER BY $column LIMIT $limit) candidates",[$cutoff])->fetchColumn();
+ }return $stats;
+}
+function p_reel_retention_run($apply=false){
+ global $db;if(!$apply)return p_reel_retention_batch(false);
+ $lock='mv_gc_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
+ if((int)q('SELECT GET_LOCK(?,0)',[$lock])->fetchColumn()!==1)return null;
+ try{return mv_db_transaction(fn()=>p_reel_retention_batch(true));}
+ finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
+}
 // Nonblocking singleton lease: no simultaneous opportunistic/CLI cleanup.
 function p_cleanup($force=false){
  global $db;if(!$force&&random_int(1,20)!==1)return null;
@@ -779,12 +799,9 @@ function p_cleanup($force=false){
   $claimed=(int)q('SELECT GET_LOCK(?,0)',[$lock])->fetchColumn()===1;
   if(!$claimed)return null;
   $db->beginTransaction();
-  $stats=['discovery'=>q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 ORDER BY created LIMIT 100')->rowCount(),
+  $stats=p_reel_retention_batch(true)+[
    'drafts'=>q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 50')->rowCount(),
-   'uploads'=>q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 10')->rowCount(),
-   'reel_watches'=>q('DELETE FROM mv_post_reel_watches WHERE created<UNIX_TIMESTAMP()-2592000 ORDER BY created LIMIT 500')->rowCount(),
-   'reel_events'=>q('DELETE FROM mv_post_reel_events WHERE ts<UNIX_TIMESTAMP()-5184000 ORDER BY ts LIMIT 500')->rowCount(),
-   'reel_qoe'=>q('DELETE FROM mv_post_reel_qoe WHERE day_no<? ORDER BY day_no LIMIT 500',[intdiv(time(),86400)-60])->rowCount()];
+   'uploads'=>q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 10')->rowCount()];
   $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 ORDER BY created LIMIT 20 FOR UPDATE')->fetchAll();
   foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
   $stats['stages']=count($rows);
@@ -1294,7 +1311,7 @@ function p_reel_watch_actions($a,$in,$uid){
  $key=p_key($in['session']??'');$generation=$in['generation']??null;
  if(!is_int($generation)||$generation<0||$generation>4294967295)err('Invalid recommendation generation');
  if($a==='p_reel_watch_start'){
-  rl('reelwatchstart:'.$uid,90,60);rl('reelwatchstartday:'.$uid,1000,86400);$pk=$in['pk']??'';$src=p_reel_source_code($in['src']??'unknown');
+  rl('reelwatchstart:'.$uid,90,60);rl('reelwatchstartday:'.$uid,1000,86400);p_cleanup();$pk=$in['pk']??'';$src=p_reel_source_code($in['src']??'unknown');
   $db->beginTransaction();mv_lock_accounts($uid);if($generation!==p_reel_epoch($uid))err('Refresh Reels',409);
   $r=p_available($pk,$uid,true);$id=$r['id'];
   $file=q('SELECT m.file FROM mv_posts p JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_discovery_public_where($uid).p_reel_filter(),[$id])->fetchColumn();
