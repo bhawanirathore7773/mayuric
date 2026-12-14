@@ -1202,14 +1202,50 @@ function p_reel_mutation_event($ctx,$uid,$id,$type){
  p_reel_stats_event($id,$type);
 }
 
+// Source is a coarse client context hint, not a trusted referrer or a ranking signal.
+// Store it once with the accepted watch start, using the existing event schema.
+function p_reel_source_codes(){return ['unknown'=>0,'for_you'=>1,'following'=>2,'profile'=>3,'hashtag'=>4,'audio'=>5,'shared_link'=>6,'explore'=>7,'search'=>8];}
+function p_reel_source_code($src){
+ $codes=p_reel_source_codes();if(!is_string($src)||!array_key_exists($src,$codes))err('Invalid Reel traffic source');return $codes[$src];
+}
+function p_reel_insights_window(){
+ $v=q("SELECT v FROM settings WHERE k='mv_reel_insights_days'")->fetchColumn();
+ return is_string($v)&&preg_match('/^(?:[1-9]|[12][0-9]|30)$/D',$v)?(int)$v:30;
+}
+// Hide the entire partition if any nonempty group is sparse, preventing a
+// single hidden cell being reconstructed by subtracting visible counts.
+function p_reel_insights_partition($rows,$reach){
+ if($reach<20)return null;$result=[];
+ foreach($rows as $row){if((int)$row['viewers']<20)return null;$result[]=['key'=>(string)$row['bucket'],'viewers'=>(int)$row['viewers'],'plays'=>(int)$row['plays']];}
+ return $result;
+}
+function p_reel_insights_v2($id,$uid){
+ $days=p_reel_insights_window();$now=time();$cutoff=$now-$days*86400;
+ $where='w.post_id=? AND w.user_id<>? AND w.watch_ms>=250 AND w.duration_ms>=250 AND w.created BETWEEN ? AND ?';
+ $args=[$id,$uid,$cutoff,$now];$buckets=[];
+ for($i=1;$i<=10;$i++){$buckets[]='COALESCE(SUM(w.watch_ms*10>=w.duration_ms*'.$i.'),0) b'.$i;$buckets[]='COUNT(DISTINCT CASE WHEN w.watch_ms*10>=w.duration_ms*'.$i.' THEN w.user_id END) u'.$i;}
+ $v=q('SELECT COUNT(*) plays,COUNT(DISTINCT w.user_id) viewers,COALESCE(SUM(w.watch_ms),0) watch_ms,COALESCE(AVG(LEAST(w.watch_ms/w.duration_ms,1)),0) avg_ratio,COALESCE(SUM(w.watch_ms>=w.duration_ms*.25),0) r25,COALESCE(SUM(w.watch_ms>=w.duration_ms*.5),0) r50,COALESCE(SUM(w.watch_ms>=w.duration_ms*.75),0) r75,COALESCE(SUM(w.watch_ms>=w.duration_ms*.95),0) completed,COALESCE(SUM(GREATEST(FLOOR(w.watch_ms/w.duration_ms)-1,0)),0) replays,'.implode(',',$buckets).' FROM mv_post_reel_watches w WHERE '.$where,$args)->fetch();
+ $out=[];foreach(['plays','viewers','watch_ms','r25','r50','r75','completed','replays'] as $k)$out[$k]=(int)$v[$k];
+ $reach=$out['viewers'];$plays=$out['plays'];$retention=null;
+ if($reach>=20){$retention=[];for($i=1;$i<=10;$i++){if((int)$v['u'.$i]>0&&(int)$v['u'.$i]<20){$retention=null;break;}$retention[]=['percent'=>$i*10,'plays'=>(int)$v['b'.$i],'rate'=>$plays?round(100*(int)$v['b'.$i]/$plays,2):0];}}
+ $sources=null;$hours=null;
+ if($reach>=20){
+  $rows=q("SELECT COALESCE(e.value,0) bucket,COUNT(DISTINCT w.user_id) viewers,COUNT(*) plays FROM mv_post_reel_watches w LEFT JOIN mv_post_reel_events e ON e.user_id=w.user_id AND e.event_key=w.session_key AND e.session_key=w.session_key AND e.post_id=w.post_id AND e.generation=w.generation AND e.event_type='watch_source' WHERE ".$where.' GROUP BY bucket ORDER BY bucket',$args)->fetchAll();
+  $sources=p_reel_insights_partition($rows,$reach);if($sources!==null){$names=array_flip(p_reel_source_codes());foreach($sources as &$row)$row['key']=$names[(int)$row['key']]??'unknown';unset($row);}
+  $hours=p_reel_insights_partition(q('SELECT MOD(FLOOR(w.created/3600),24) bucket,COUNT(DISTINCT w.user_id) viewers,COUNT(*) plays FROM mv_post_reel_watches w WHERE '.$where.' GROUP BY bucket ORDER BY bucket',$args)->fetchAll(),$reach);
+ }
+ $engagement=array_fill_keys(['likes','comments','shares','saves','follows'],0);
+ $map=['like'=>'likes','comment'=>'comments','share'=>'shares','save'=>'saves','follow_from_reel'=>'follows'];
+ foreach(q("SELECT event_type,COUNT(*) n FROM mv_post_reel_events WHERE post_id=? AND user_id<>? AND ts BETWEEN ? AND ? AND event_type IN ('like','comment','share','save','follow_from_reel') GROUP BY event_type",$args)->fetchAll() as $row)$engagement[$map[$row['event_type']]]=(int)$row['n'];
+ return $out+['reach'=>$reach,'average_watch_ms'=>$plays?round($out['watch_ms']/$plays,2):0,'average_watch_ratio'=>round((float)$v['avg_ratio'],4),'retention'=>$retention,'traffic_sources'=>$sources,'active_hours_utc'=>$hours,'privacy_min_viewers'=>20,'engagement'=>$engagement,'engagement_tracking'=>p_reel_events_enabled(),'window_days'=>$days,'metric'=>'active_watch_estimate'];
+}
 function p_reel_watch_actions($a,$in,$uid){
  global $db;
  if(!p_reels_enabled())err('Reels are temporarily unavailable',503);
  if($a==='p_reel_insights'){
-  rl('reelinsights:'.$uid,60,60);$r=p_owner($_GET['pk']??'',$uid);
+  rl('reelinsights:'.$uid,30,60);rl('reelinsightsday:'.$uid,300,86400);$r=p_owner($_GET['pk']??'',$uid);
   if(!q('SELECT 1 FROM mv_posts p WHERE p.id=?'.p_reel_filter(),[$r['id']])->fetchColumn())err('Reel unavailable',404);
-  $v=q('SELECT COUNT(*) plays,COUNT(DISTINCT user_id) viewers,COALESCE(SUM(watch_ms),0) watch_ms,COALESCE(SUM(watch_ms>=duration_ms*.25),0) r25,COALESCE(SUM(watch_ms>=duration_ms*.5),0) r50,COALESCE(SUM(watch_ms>=duration_ms*.75),0) r75,COALESCE(SUM(watch_ms>=duration_ms*.95),0) completed,COALESCE(SUM(GREATEST(FLOOR(watch_ms/duration_ms)-1,0)),0) replays FROM mv_post_reel_watches WHERE post_id=? AND user_id<>? AND watch_ms>=250 AND created>=UNIX_TIMESTAMP()-2592000',[$r['id'],$uid])->fetch();
-  $result=[];foreach($v as $k=>$n)$result[$k]=(int)$n;out($result+['window_days'=>30,'metric'=>'active_watch_estimate']);
+  out(mv_db_transaction(function()use($r,$uid){return p_reel_insights_v2($r['id'],$uid);}));
  }
  if($a==='p_reel_reset'){
   rl('reelreset:'.$uid,5,3600);$db->beginTransaction();mv_lock_accounts($uid);
@@ -1219,7 +1255,7 @@ function p_reel_watch_actions($a,$in,$uid){
  $key=p_key($in['session']??'');$generation=$in['generation']??null;
  if(!is_int($generation)||$generation<0||$generation>4294967295)err('Invalid recommendation generation');
  if($a==='p_reel_watch_start'){
-  rl('reelwatchstart:'.$uid,90,60);rl('reelwatchstartday:'.$uid,1000,86400);$pk=$in['pk']??'';
+  rl('reelwatchstart:'.$uid,90,60);rl('reelwatchstartday:'.$uid,1000,86400);$pk=$in['pk']??'';$src=p_reel_source_code($in['src']??'unknown');
   $db->beginTransaction();mv_lock_accounts($uid);if($generation!==p_reel_epoch($uid))err('Refresh Reels',409);
   $r=p_available($pk,$uid,true);$id=$r['id'];
   $file=q('SELECT m.file FROM mv_posts p JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_discovery_public_where($uid).p_reel_filter(),[$id])->fetchColumn();
@@ -1229,7 +1265,7 @@ function p_reel_watch_actions($a,$in,$uid){
   if((int)q('SELECT COUNT(*) FROM mv_post_reel_watches WHERE user_id=? AND post_id=? AND created>=UNIX_TIMESTAMP()-86400',[$uid,$id])->fetchColumn()>=10){$db->rollBack();if(!headers_sent())header('Retry-After: 86400');out(['error'=>'Playback sample limit','code'=>'watch_post_limit'],429);}
   $path=p_path($file);if(!is_file($path))err('Reel unavailable',404);$duration=(int)round(p_mp4_duration($path)*1000);
   if($duration<250||$duration>120000)err('Reel unavailable',404);
-  q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,created,updated) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$key,$uid,$id,$generation,$duration]);$db->commit();out(['duration_ms'=>$duration]);
+  q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,created,updated) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$key,$uid,$id,$generation,$duration]);if($src&&p_reel_events_enabled())q("INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,'watch_source',?,UNIX_TIMESTAMP())",[$uid,$key,$id,$key,$generation,$src]);$db->commit();out(['duration_ms'=>$duration]);
  }
  rl('reelwatch:'.$uid,240,60);
  $seq=$in['seq']??null;$watch=$in['watch_ms']??null;if(!is_int($seq)||$seq<1||$seq>1000||!is_int($watch)||$watch<0||$watch>600000)err('Invalid playback sample');
