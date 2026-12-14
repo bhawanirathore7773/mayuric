@@ -11,7 +11,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 function err($m,$code=400){throw new RuntimeException($m,$code);}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
 define('MAYURIC_RATE_LIMIT',true);require $root.'/rate_limit.php';
-if(q("SELECT v FROM settings WHERE k='mv_posts_v20'")->fetchColumn()!=='1')throw new RuntimeException('Apply V20 migration first; no cleanup performed');
+if(q("SELECT v FROM settings WHERE k='mv_posts_v21'")->fetchColumn()!=='1')throw new RuntimeException('Apply V21 migration first; no cleanup performed');
 if($argv[1]==='--reel-qoe'){
  $raw=$argv[2]??'7';if(!ctype_digit($raw)||(int)$raw<1||(int)$raw>60)throw new RuntimeException('Days must be 1–60');
  $rows=q('SELECT day_no,quality,network,plays,first_frames,ttff_ms,stalls,stall_ms,frames,dropped FROM mv_post_reel_qoe WHERE day_no>=? ORDER BY day_no DESC,quality,network LIMIT 720',[intdiv(time(),86400)-(int)$raw+1])->fetchAll();

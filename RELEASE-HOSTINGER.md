@@ -206,3 +206,5 @@ Phase 3.2: keep `mv_reel_sources_on=0` until staging/CI acceptance. Requires exi
 Posts V20: additive `mv_post_reel_events`. Keep `mv_reel_events_on=0`, disable Posts and rehearse migration/rollback before enabling on staging. Matching V20 maintenance required; 60-day event expiry via existing bounded cleanup. Existing watch retention remains 30 days. No production migration or cron changes.
 
 V20 follow-up: use matching JS 116, migration rehearsal and release tools. Keep event collection disabled until CI and staging pass; no additional migration or production setting changes.
+
+Posts V21: additive `mv_post_reel_stats` and `mv_post_reel_stat_watches`; disable Posts and rehearse migration and rollback with matching tools and schema. Keep `mv_reel_stats_on=0` until staging acceptance. Stats depend on event flag and are prospective cumulative anonymous counters; no backfill, no cron changes. No production deployment.
