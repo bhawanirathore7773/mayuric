@@ -2285,7 +2285,7 @@ function posts_action($a,$in,$post) {
    });out(['ok'=>1]);
  }
  if($a==='p_grid_get'){$rows=p_grid_rows($uid);out(['items'=>p_cards($rows,$uid),'version'=>p_grid_version($rows)]);}
- if($a==='p_wellbeing_get')out(p_wellbeing($uid)+['voice_comments'=>(bool)q('SELECT enabled FROM mv_post_voice_policy WHERE user_id=?',[$uid])->fetchColumn()]);
+ if($a==='p_wellbeing_get'){rl('wellbeingread:'.$uid,60,60);out(p_wellbeing($uid)+['voice_comments'=>(bool)q('SELECT enabled FROM mv_post_voice_policy WHERE user_id=?',[$uid])->fetchColumn()]);}
  if($a==='p_prompt')out(['prompt'=>p_wellbeing($uid)['prompts']?p_daily_prompt():null]);
  if($a==='p_memories')p_memories($uid);
  if(in_array($a,['p_reels','p_reels_recent','p_reels_start'],true)){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if($a==='p_reels_start')p_discover_start($uid,true);if($a==='p_reels')p_discover_page($uid,true);if(isset($_GET['feed'])){if(isset($_GET['stage']))err('Invalid Reel feed');out(p_reel_social_page($uid));}if(isset($_GET['stage']))p_reel_fallback($uid);p_feed($a,$uid);}
@@ -2302,7 +2302,15 @@ function posts_action($a,$in,$post) {
  if($a==='p_grid_order')p_grid_order($uid,$in);
  if($a==='p_creator_summary')p_creator_summary($uid);
  if($a==='p_voice_policy'){q('INSERT INTO mv_post_voice_policy VALUES(?,?) ON DUPLICATE KEY UPDATE enabled=VALUES(enabled)',[$uid,!empty($in['enabled'])?1:0]);out(['ok'=>1]);}
- if($a==='p_wellbeing_set'){$minutes=p_enum($in['reminder']??0,120);if(!in_array($minutes,[0,15,30,45,60,90,120],true))err('Invalid reminder');q('INSERT INTO mv_post_wellbeing VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE memories=VALUES(memories),prompts=VALUES(prompts),hide_counts=VALUES(hide_counts),reminder=VALUES(reminder)',[$uid,!empty($in['memories'])?1:0,!empty($in['prompts'])?1:0,!empty($in['hide_counts'])?1:0,$minutes]);out(p_wellbeing($uid));}
+ if($a==='p_wellbeing_set'){
+  rl('wellbeingwrite:'.$uid,20,60);
+  $prefs=mv_db_transaction(function()use($uid,$in){
+   mv_lock_accounts($uid);$old=p_wellbeing($uid);
+   $minutes=p_enum($in['reminder']??$old['reminder'],120);if(!in_array($minutes,[0,15,30,45,60,90,120],true))err('Invalid reminder');
+   foreach(['memories','prompts','hide_counts'] as $key){if(array_key_exists($key,$in)&&!in_array($in[$key],[true,false,0,1],true))err('Invalid wellbeing preference');}
+   q('INSERT INTO mv_post_wellbeing VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE memories=VALUES(memories),prompts=VALUES(prompts),hide_counts=VALUES(hide_counts),reminder=VALUES(reminder)',[$uid,(int)($in['memories']??$old['memories']),(int)($in['prompts']??$old['prompts']),(int)($in['hide_counts']??$old['hide_counts']),$minutes]);return p_wellbeing($uid);
+  });out($prefs);
+ }
  if(in_array($a,['p_chunk_start','p_chunk_put','p_chunk_finish','p_chunk_cancel'],true))p_upload_actions($a,$in,$uid);
  if(in_array($a,['p_draft_save','p_draft_del'],true))p_draft_actions($a,$in,$uid);
  if(in_array($a,['p_collab_list','p_collab_inbox','p_collab_invite','p_collab_remove','p_collab_accept','p_collab_leave'],true))p_collab_actions($a,$in,$uid);
