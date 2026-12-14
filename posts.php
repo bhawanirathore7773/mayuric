@@ -1265,7 +1265,7 @@ function p_reel_watch_actions($a,$in,$uid){
   if((int)q('SELECT COUNT(*) FROM mv_post_reel_watches WHERE user_id=? AND post_id=? AND created>=UNIX_TIMESTAMP()-86400',[$uid,$id])->fetchColumn()>=10){$db->rollBack();if(!headers_sent())header('Retry-After: 86400');out(['error'=>'Playback sample limit','code'=>'watch_post_limit'],429);}
   $path=p_path($file);if(!is_file($path))err('Reel unavailable',404);$duration=(int)round(p_mp4_duration($path)*1000);
   if($duration<250||$duration>120000)err('Reel unavailable',404);
-  q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,created,updated) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$key,$uid,$id,$generation,$duration]);if($src&&p_reel_events_enabled())q("INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,'watch_source',?,UNIX_TIMESTAMP())",[$uid,$key,$id,$key,$generation,$src]);$db->commit();out(['duration_ms'=>$duration]);
+  q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,created,updated) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$key,$uid,$id,$generation,$duration]);if($src&&p_reel_events_enabled())q("INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,'watch_source',?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE event_key=event_key",[$uid,$key,$id,$key,$generation,$src]);$db->commit();out(['duration_ms'=>$duration]);
  }
  rl('reelwatch:'.$uid,240,60);
  $seq=$in['seq']??null;$watch=$in['watch_ms']??null;if(!is_int($seq)||$seq<1||$seq>1000||!is_int($watch)||$watch<0||$watch>600000)err('Invalid playback sample');
