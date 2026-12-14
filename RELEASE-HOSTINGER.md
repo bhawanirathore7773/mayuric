@@ -208,3 +208,5 @@ Posts V20: additive `mv_post_reel_events`. Keep `mv_reel_events_on=0`, disable P
 V20 follow-up: use matching JS 116, migration rehearsal and release tools. Keep event collection disabled until CI and staging pass; no additional migration or production setting changes.
 
 Posts V21: additive `mv_post_reel_stats` and `mv_post_reel_stat_watches`; disable Posts and rehearse migration and rollback with matching tools and schema. Keep `mv_reel_stats_on=0` until staging acceptance. Stats depend on event flag and are prospective cumulative anonymous counters; no backfill, no cron changes. No production deployment.
+
+Phase 3.5: keep `mv_reel_rank_on=0` until staging acceptance; prerequisites are tabs, sources, events and stats. Optional settings key `mv_reel_ranker_v2` holds validated versioned JSON weights (see p_reel_ranker_config). Change version when changing weights. Disable rank flag for rollback; existing schema V21 unchanged, old frozen sessions expire naturally. No production setting or deployment change.

@@ -868,7 +868,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function logReelEvent(x,type){
   if(!cfg.reel_events||!alive()||!x||!Number.isInteger(watchGeneration))return;
   if(reelEventGeneration!==watchGeneration){reelEventRows=[];clearTimeout(reelEventTimer);reelEventTimer=0;reelEventGeneration=watchGeneration;}
-  x.eventSession=x.eventSession||key();reelEventRows.push({key:key(),session:x.eventSession,pk:x.p.pk,type});
+  x.eventSession=x.eventSession||key();reelEventRows.push({key:key(),session:x.eventSession,pk:x.p.pk,type,...(type==='impression'&&typeof x.p.rank_token==='string'&&/^[a-f0-9]{32}$/.test(x.p.rank_token)?{rank_token:x.p.rank_token}:{})});
   if(reelEventRows.length>=20)flushReelEvents();else if(!reelEventTimer)reelEventTimer=setTimeout(flushReelEvents,500);
  }
  function eligibleBeforeSeek(x){return !!x&&alive()&&watchAccount===me?.id&&watchAccountGeneration===accountGeneration&&entries[current]===x&&x.authorized===true&&!!x.video&&!d.hidden&&!dialog&&!x.video.paused&&x.video.readyState>=2}
