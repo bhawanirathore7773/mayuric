@@ -23,9 +23,11 @@ if($mode==='--storage-files'){
  if(count($argv)>4)throw new RuntimeException('Unexpected arguments');
  $owner=admin_num($argv[2]??'',1,PHP_INT_MAX);$after=admin_num($argv[3]??'0',0,PHP_INT_MAX);
  $rows=q('SELECT p.id,m.file,m.thumb,m.fullfile FROM mv_posts p JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.user_id=? AND p.id>?'.p_reel_filter().' ORDER BY p.id LIMIT 100',[$owner,$after])->fetchAll();
- $bytes=0;$missing=0;$unique=[];$next=$after;
- foreach($rows as $r){$next=(int)$r['id'];foreach(['file','thumb','fullfile'] as $k){$name=$r[$k];if(isset($unique[$name]))continue;$unique[$name]=true;try{$path=p_path($name);$size=is_file($path)?filesize($path):false;if($size===false)$missing++;else $bytes+=$size;}catch(Throwable $e){$missing++;}}}
- admin_out(['user_id'=>$owner,'reels_in_page'=>count($rows),'referenced_file_bytes'=>$bytes,'missing_or_invalid_files'=>$missing,'next_after_post_id'=>$next,'has_more'=>count($rows)===100,'scope'=>'Stored original videos and covers; excludes renditions and staged uploads. Deduplicated within this page.']);exit;
+ $bytes=0;$variantBytes=0;$variantCount=0;$missing=0;$unique=[];$variantSeen=[];$next=$after;
+ foreach($rows as $r){$next=(int)$r['id'];foreach(['file','thumb','fullfile'] as $k){$name=$r[$k];if(isset($unique[$name]))continue;$unique[$name]=true;try{$path=p_path($name);$size=is_file($path)?filesize($path):false;if($size===false)$missing++;else $bytes+=$size;}catch(Throwable $e){$missing++;}}
+  if(!isset($variantSeen[$r['file']])){$variantSeen[$r['file']]=true;foreach(['low','medium'] as $quality){try{$path=p_reel_variant_available($r['file'],$quality);if($path){$size=filesize($path);if($size!==false){$variantBytes+=$size;$variantCount++;}}}catch(Throwable $e){$missing++;}}}
+ }
+ admin_out(['user_id'=>$owner,'reels_in_page'=>count($rows),'referenced_file_bytes'=>$bytes,'rendition_bytes'=>$variantBytes,'rendition_count'=>$variantCount,'total_referenced_bytes'=>$bytes+$variantBytes,'missing_or_invalid_files'=>$missing,'next_after_post_id'=>$next,'has_more'=>count($rows)===100,'scope'=>'Stored original videos, covers and existing low/medium renditions; excludes staged uploads and orphan files. Deduplicated within this page.']);exit;
 }
 if(count($argv)>3)throw new RuntimeException('Unexpected arguments');
 if($mode==='--storage'){
