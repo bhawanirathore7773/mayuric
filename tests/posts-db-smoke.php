@@ -734,6 +734,11 @@ foreach([971,972,973,974,975] as $author){
  q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,?,?,?)',[$pk,$author,bin2hex(random_bytes(16)),'Reel tab fixture',$now+$author-970,$now+$author-970]);
  $id=$db->lastInsertId();$file=str_repeat('d',32).'.mp4';q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,320,480,?)',[$id,$file,$file,$file,'fixture']);
 }
+$profileReels=action(970,'p_user',null,['u'=>'tabfollow','kind'=>'reels']);check(array_column($profileReels['items'],'pk')===[$tabKeys[972]],'Profile public Reel grid');check(isset($profileReels['items'][0]['reel_view_count']),'Public Reel grid view count');
+check(!action(970,'p_user',null,['u'=>'tabprivate','kind'=>'reels'])['items'],'Private account Reel grid empty even for follower');
+$creatorPage=action(970,'p_reel_profile',null,['pk'=>$tabKeys[972]]);check(!$creatorPage['items']&&$creatorPage['creator']==='tabfollow','Creator continuation does not mix authors');
+action(970,'p_reel_profile',null,['pk'=>$tabKeys[972],'cursor'=>$tabKeys[973]],404);
+action(970,'p_reel_profile',null,['pk'=>$tabKeys[974]],404);
 $following=action(970,'p_reels_recent',null,['feed'=>'following']);check(array_column($following['items'],'pk')===[$tabKeys[972],$tabKeys[971]],'Following public accepted accounts newest first');
 foreach($following['items'] as $item)check((int)$item['reel_creator_id']>=971&&(int)$item['reel_follow_rel']===2,'Reel creator payload and accepted follow state independent of event flag');
 $pendingCard=action(970,'p_reel_get',null,['pk'=>$tabKeys[975]]);check((int)$pendingCard['reel_creator_id']===975&&(int)$pendingCard['reel_follow_rel']===1,'Reel pending follow state preserved');

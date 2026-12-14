@@ -1707,15 +1707,15 @@ function p_feed_page($a,$uid) {
     if($discover){$where.=' AND a.priv=0 AND p.audience=0 AND p.sensitive=0';if($a==='p_tag'){$tag=p_text($_GET['tag']??'',60);$where.=' AND EXISTS(SELECT 1 FROM mv_post_tags h WHERE h.post_id=p.id AND h.tag=?)';$params[]=mb_strtolower($tag);}}
     if($a==='p_search_posts'){$term=p_search_term($_GET['q']??'');if(mb_strlen($term)<2)return ['items'=>[],'cursor'=>null,'now'=>time()];$where.=' AND a.act=1 AND p.publish_at>UNIX_TIMESTAMP()-2592000 AND LOCATE(?,p.caption)>0';$params[]=$term;}
     $where.=p_home_following($a,$u);
-    if($a==='p_user'){$name=p_text($_GET['u']??'',20);$mode=$_GET['kind']??'all';if(!in_array($mode,['all','reels','quotes'],true))err('Invalid profile tab');$where.=' AND '.p_profile_gate($u).' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))';$params[]=$name;$params[]=$name;$params[]=$name;if($mode==='reels'){$where.=p_reel_filter();if(!p_reels_enabled())$where.=' AND 1=0';}if($mode==='quotes')$where.=' AND EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id)';}
+    if($a==='p_user'){$name=p_text($_GET['u']??'',20);$mode=$_GET['kind']??'all';if(!in_array($mode,['all','reels','quotes'],true))err('Invalid profile tab');$where.=' AND '.p_profile_gate($u).' AND (a.username=? OR EXISTS(SELECT 1 FROM mv_post_collabs c JOIN users cu ON cu.id=c.user_id WHERE c.post_id=p.id AND '.p_collab_active().' AND cu.username=?))';$params[]=$name;$params[]=$name;$params[]=$name;if($mode==='reels'){$where.=' AND a.username=? AND a.priv=0 AND a.act=1 AND p.audience=0 AND p.sensitive=0'.p_reel_filter();$params[]=$name;if(!p_reels_enabled())$where.=' AND 1=0';}if($mode==='quotes')$where.=' AND EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id)';}
     if($a==='p_tagged'){$name=p_text($_GET['u']??'',20);$where.=' AND '.p_profile_gate($u);$params[]=$name;$where.=" AND p.sensitive=0 AND EXISTS(SELECT 1 FROM mv_post_media m JOIN mv_post_media_tags mt ON mt.media_id=m.id JOIN users t ON t.id=mt.user_id LEFT JOIN mv_post_media_tag_details td ON td.media_id=mt.media_id AND td.user_id=mt.user_id WHERE m.post_id=p.id AND t.username=? AND t.act=1 AND (t.priv=0 OR t.id=$u) AND COALESCE(td.status,1)=1 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=$u) OR (b.blocker=p.user_id AND b.blocked=t.id) OR (b.blocker=t.id AND b.blocked=p.user_id)))";$params[]=$name;}
     if($a==='p_saved'){$where.=" AND EXISTS(SELECT 1 FROM mv_post_saves s WHERE s.user_id=$u AND s.post_id=p.id)";if(isset($_GET['collection'])&&$_GET['collection']!==''){$c=p_collection($_GET['collection'],$uid);$where.=' AND EXISTS(SELECT 1 FROM mv_post_collection_items ci WHERE ci.user_id=? AND ci.collection_id=? AND ci.post_id=p.id)';$params[]=$uid;$params[]=$c['id'];}}
     if($a==='p_manage'){$mode=$_GET['mode']??'archive';if(!in_array($mode,['archive','deleted','scheduled'],true))err('Invalid view');$where="p.user_id=$u AND ".($mode==='deleted'?'p.deleted_at IS NOT NULL AND p.deleted_at>=UNIX_TIMESTAMP()-2592000':($mode==='scheduled'?'p.deleted_at IS NULL AND p.publish_at>UNIX_TIMESTAMP() AND p.archived=0':'p.deleted_at IS NULL AND (p.archived=1 OR p.expires<=UNIX_TIMESTAMP())'));}
     $where.=p_feed_exclusions($a,$u);
     if($a==='p_feed_new'){$since=(int)($_GET['since']??0);$boundary=$_GET['boundary']??'';$id=PHP_INT_MAX;if(is_string($boundary)&&preg_match('/^[A-Za-z0-9]{11}$/D',$boundary)){$found=q('SELECT id FROM mv_posts WHERE pk=? AND publish_at=?',[$boundary,$since])->fetchColumn();if($found)$id=(int)$found;}return ['new'=>(bool)q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND (p.publish_at>? OR (p.publish_at=? AND p.id>?)) LIMIT 1',array_merge($params,[$since,$since,$id]))->fetchColumn()];}
-    $sort='p.publish_at';if($a==='p_user'){$profileId=(int)q('SELECT id FROM users WHERE username=?',[p_text($_GET['u']??'',20)])->fetchColumn();$sort='CASE WHEN p.pinned_at IS NOT NULL THEN 9000000000 WHEN p.user_id='.$profileId.' THEN COALESCE((SELECT 5000000000+g.rank_no FROM mv_post_grid_order g WHERE g.post_id=p.id),p.publish_at) ELSE p.publish_at END';}
+    $sort='p.publish_at';if($a==='p_user'){$profileId=(int)q('SELECT id FROM users WHERE username=?',[p_text($_GET['u']??'',20)])->fetchColumn();$sort=$mode==='reels'?p_profile_reel_sort():'CASE WHEN p.pinned_at IS NOT NULL THEN 9000000000 WHEN p.user_id='.$profileId.' THEN COALESCE((SELECT 5000000000+g.rank_no FROM mv_post_grid_order g WHERE g.post_id=p.id),p.publish_at) ELSE p.publish_at END';}
     $rows=q('SELECT '.p_select().',('.$sort.') sort_value FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND ('.$sort.'<? OR ('.$sort.'=? AND p.id<?)) ORDER BY '.$sort.' DESC,p.id DESC LIMIT 13',array_merge($params,[$t,$t,$id]))->fetchAll();
-    $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['sort_value'].':'.$last['pk']:null;foreach($rows as &$row)unset($row['sort_value']);unset($row);return ['items'=>$a==='p_reels_recent'?p_reel_cards($rows,$uid):p_cards($rows,$uid),'cursor'=>$next,'now'=>time()];
+    $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['sort_value'].':'.$last['pk']:null;foreach($rows as &$row)unset($row['sort_value']);unset($row);return ['items'=>$a==='p_user'&&$mode==='reels'?p_profile_reel_cards($rows,$uid):($a==='p_reels_recent'?p_reel_cards($rows,$uid):p_cards($rows,$uid)),'cursor'=>$next,'now'=>time()];
 }
 
 // Optional private progressive MP4 variants; never transcode during an HTTP read.
@@ -1750,6 +1750,21 @@ function p_reel_link_row($pk,$uid){
  if(!p_reels_enabled()||!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err('Reel unavailable',404);
  $row=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_discovery_public_where($uid).p_reel_filter(),[$pk])->fetch();
  if(!$row)err('Reel unavailable',404);return $row;
+}
+function p_profile_reel_sort(){return 'CASE WHEN p.pinned_at IS NOT NULL THEN 9000000000 ELSE p.publish_at END';}
+function p_profile_reel_cards($rows,$uid){
+ $counts=array_column($rows,'view_c','pk');$cards=p_reel_cards($rows,$uid);
+ foreach($cards as &$card)$card['reel_view_count']=max(0,(int)($counts[$card['pk']]??0));unset($card);return $cards;
+}
+// Continue from an authorized public source in the same creator's grid order.
+function p_reel_profile($uid){
+ rl('reelprofile:'.$uid,60,60);$anchor=p_reel_link_row($_GET['pk']??'',$uid);
+ $boundary=isset($_GET['cursor'])?p_reel_link_row($_GET['cursor'],$uid):$anchor;
+ if((int)$anchor['user_id']!==(int)$boundary['user_id'])err('Reel unavailable',404);
+ $sort=p_profile_reel_sort();$at=$boundary['pinned_at']!==null?9000000000:(int)$boundary['publish_at'];
+ $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.user_id=? AND '.p_discovery_public_where($uid).p_reel_filter().' AND ('.$sort.'<? OR ('.$sort.'=? AND p.id<?)) ORDER BY '.$sort.' DESC,p.id DESC LIMIT 13',[$anchor['user_id'],$at,$at,$boundary['id']])->fetchAll();
+ $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);
+ out(['items'=>p_profile_reel_cards($rows,$uid),'cursor'=>$more?$last['pk']:null,'generation'=>p_reel_epoch($uid),'creator'=>$anchor['username']]);
 }
 function p_reel_get($uid){
  $row=p_reel_link_row($_GET['pk']??'', $uid);
@@ -2083,7 +2098,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary','p_reel_algorithm','p_reel_why','p_audio_get','p_audio_saved','p_audio_source','p_audio_catalogue'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_reel_profile','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary','p_reel_algorithm','p_reel_why','p_audio_get','p_audio_saved','p_audio_source','p_audio_catalogue'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -2112,6 +2127,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_reel_sources')p_reel_sources($uid);
  if(in_array($a,['p_audio_get','p_audio_save','p_audio_saved','p_audio_source','p_audio_catalogue'],true))p_audio_action($a,$in,$uid);
  if($a==='p_reel_get')p_reel_get($uid);
+ if($a==='p_reel_profile')p_reel_profile($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
  if($a==='p_voice_media')p_voice_media($uid);
  if($a==='p_review_list')p_review_actions($a,$in,$uid);
