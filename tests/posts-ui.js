@@ -376,3 +376,8 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const out=reelLocalMux(video,audio,p);assert(out.size<p.budget);assert.equal(out.type,'video/mp4');assert.throws(()=>reelLocalMux({...video,samples:[video.samples[0],video.samples[0]]},audio,p));assert.throws(()=>reelLocalMux(video,audio,{...p,budget:20}));
  (async()=>{assert(await reelPlainMp4(out,60));assert(!await reelPlainMp4(new Blob(['not a video']),60));const b=new Uint8Array(await out.arrayBuffer());const dv=new DataView(b.buffer);const types=[];for(let at=0;at<b.length;at+=dv.getUint32(at))types.push(String.fromCharCode(...b.slice(at+4,at+8)));assert.deepEqual(types,['ftyp','moov','mdat']);assert(!await reelPlainMp4(out,1));console.log('PASS local export limits, mux structure, sample order and fallback gate')})().catch(e=>{console.error(e);process.exitCode=1});
 }
+
+(async()=>{
+ const {reelLocalAwait}=new Function(section('function reelLocalAwait(','function reelLocalMediaEvent(')+';return {reelLocalAwait}')();
+ const controller=new AbortController(),waiting=reelLocalAwait(new Promise(()=>{}),controller.signal,5000);controller.abort();await assert.rejects(waiting,/cancelled/);assert.equal(await reelLocalAwait(Promise.resolve(7),new AbortController().signal),7);console.log('PASS local export asynchronous cancellation and settled operation')
+})().catch(e=>{console.error(e);process.exitCode=1});

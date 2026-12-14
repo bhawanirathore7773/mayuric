@@ -509,11 +509,11 @@ test('Phase 5.2 studio capture handles denial, countdown, flip, pause, segment d
  try{
   networkFixture('reels-enable');await uiLogin(page);await page.goto('/#/create/reel');const studio=page.locator('section.mp-reel-studio');await expect(studio).toBeVisible();
   await page.evaluate(()=>{window.__studioCameraCalls=[];window.__studioStops=0;window.__studioDeny=true;window.__studioLate=false;window.__studioRelease=null;
-   Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async opts=>{window.__studioCameraCalls.push(opts.video.facingMode.ideal);if(window.__studioDeny)throw new DOMException('Denied','NotAllowedError');const s=new MediaStream();Object.defineProperty(s,'getTracks',{value:()=>[{stop(){window.__studioStops++}}]});if(window.__studioLate)await new Promise(ok=>window.__studioRelease=ok);return s}});
+   const devices=navigator.mediaDevices;Object.defineProperty(navigator,'mediaDevices',{configurable:true,get:()=>devices});Object.defineProperty(devices,'getUserMedia',{configurable:true,value:async opts=>{window.__studioCameraCalls.push(opts.video.facingMode.ideal);if(window.__studioDeny)throw new DOMException('Denied','NotAllowedError');const s=new MediaStream();Object.defineProperty(s,'getTracks',{value:()=>[{stop(){window.__studioStops++}}]});if(window.__studioLate)await new Promise(ok=>window.__studioRelease=ok);return s}});
    const nativePlay=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){return this.closest('.mp-studio-capture')?Promise.resolve():nativePlay.call(this)};
-   window.MediaRecorder=class {static isTypeSupported(t){return t==='video/webm'}constructor(s,o){this.state='inactive';this.mimeType=o.mimeType}start(){this.state='recording'}pause(){this.state='paused'}resume(){this.state='recording'}stop(){this.state='inactive';setTimeout(()=>{this.ondataavailable?.({data:new Blob(['synthetic source only'],{type:'video/webm'})});this.onstop?.()},10)}};
+   Object.defineProperty(window,'MediaRecorder',{configurable:true,writable:true,value:class {static isTypeSupported(t){return t==='video/webm'}constructor(s,o){this.state='inactive';this.mimeType=o.mimeType}start(){this.state='recording'}pause(){this.state='paused'}resume(){this.state='recording'}stop(){this.state='inactive';setTimeout(()=>{this.ondataavailable?.({data:new Blob(['synthetic source only'],{type:'video/webm'})});this.onstop?.()},10)}}});
   });
-  expect(await page.evaluate(()=>window.__studioCameraCalls.length)).toBe(0);await studio.getByRole('button',{name:'Record from camera'}).click();const camera=studio.locator('.mp-studio-capture');await expect(camera.getByText(/permission denied/)).toBeVisible();
+  await page.bringToFront();expect(await page.evaluate(()=>window.__studioCameraCalls.length)).toBe(0);await studio.getByRole('button',{name:'Record from camera'}).click();const camera=studio.locator('.mp-studio-capture');await expect(camera.getByText(/permission denied/)).toBeVisible();
   await page.evaluate(()=>window.__studioDeny=false);await camera.getByRole('button',{name:'Enable camera'}).click();await expect(camera.getByText(/rear camera/)).toBeVisible();
   await camera.getByRole('button',{name:'Flip camera'}).click();await expect(camera.getByText(/front camera/)).toBeVisible();expect(await page.evaluate(()=>window.__studioCameraCalls)).toEqual(['environment','environment','user']);expect(await page.evaluate(()=>window.__studioStops)).toBe(1);
   await camera.getByLabel('Countdown').selectOption('1');await camera.getByRole('button',{name:'Start recording'}).click();await expect(camera.getByText(/Recording starts in/)).toBeVisible();await expect(camera.getByRole('button',{name:'Pause recording'})).toBeVisible();await expect.poll(()=>camera.getByRole('timer').textContent()).toMatch(/^[01]\.[3-9] \/|^[1-9]\./);
@@ -749,4 +749,46 @@ test('Reel fallback uses disjoint age bands, labels aged rewatches and denies pr
   await req(ctx,'p_reels_recent',{params:{stage:'invalid'},status:400});await req(ctx,'p_reels_recent',{params:{stage:'recent',cursor:'bad'},status:400});
   fixture('reel-widen-disable');await req(ctx,'p_reels_recent',{params:{stage:'recent'},status:503});
  }finally{try{for(const pk of keys)await req(creator,'p_del',{data:{pk}})}finally{fixture('reel-widen-disable');fixture('reels-disable');await creator?.close();fs.rmSync(tmp,{recursive:true,force:true})}}
+});
+
+
+test('Phase 5.3 muxer accepts real AVC/AAC packets and PHP parser verifies faststart',async({},{project})=>{
+ test.skip(project.name!=='chromium','Run codec fixture once');
+ const {execFileSync}=require('node:child_process'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-local-mux-'));try{
+  const input=path.join(tmp,'source.mp4'),out=path.join(tmp,'export.mp4'),root=path.resolve(__dirname,'../..');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=green:s=540x960:r=24:d=1','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=1','-c:v','libx264','-profile:v','baseline','-bf','0','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-ac','2','-shortest','-y',input]);
+  const probe=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_packets','-show_data','-of','json',input],{maxBuffer:8*1024*1024}));
+  const parseHex=x=>new Uint8Array(Buffer.from(x.trim().split('\n').map(l=>l.split(': ')[1].split('  ')[0].replace(/\s/g,'')).join(''),'hex'));
+  const track=(kind,scale)=>{const stream=probe.streams.find(x=>x.codec_type===kind);return {description:parseHex(stream.extradata),samples:probe.packets.filter(x=>x.stream_index===stream.index).map(x=>({data:parseHex(x.data),timestamp:Math.round(Number(x.pts_time)*1000000),duration:Math.round(Number(x.duration_time)*scale),key:x.flags.includes('K')}))}};
+  const src=fs.readFileSync(path.join(root,'posts.js'),'utf8'),start=src.indexOf('function reelLocalPlan('),end=src.indexOf('// REELS BEGIN: timeline editor',start);
+  const {reelLocalMux,reelPlainMp4}=new Function(src.slice(start,end)+';return {reelLocalMux,reelPlainMp4}')();
+  const result=reelLocalMux(track('video',1000000),track('audio',48000),{duration:1,budget:1000000,width:540,height:960,audioBitrate:96000});
+  expect(await reelPlainMp4(result,60)).toBe(true);fs.writeFileSync(out,Buffer.from(await result.arrayBuffer()));
+  const streams=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,codec_type','-of','json',out])).streams;expect(streams.map(x=>x.codec_name).sort()).toEqual(['aac','h264']);
+  execFileSync('ffmpeg',['-v','error','-xerror','-i',out,'-map','0:v','-map','0:a','-f','null','-']);
+  const meta=JSON.parse(execFileSync('php',['-r','define("MAYURIC_POSTS",true);require $argv[1];echo json_encode(p_reel_meta_read($argv[2]));',path.join(root,'posts.php'),out]));
+  expect(meta.moov_first).toBe(1);expect(meta.width).toBe(540);expect(meta.height).toBe(960);expect(meta.duration_ms).toBeGreaterThanOrEqual(1000);expect(meta.duration_ms).toBeLessThan(1100);
+ }finally{fs.rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('Phase 5.3 browser timeline checks codecs and exports without a server render request',async({page})=>{
+ const {execFileSync}=require('node:child_process'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-local-export-'));
+ try{
+  networkFixture('reels-enable');await uiLogin(page);const ctx=page.context(),uid=(await (await req(ctx,'me')).json()).me.id;
+  await page.goto('/#/create/reel');const studio=page.locator('section.mp-reel-studio');await expect(studio).toBeVisible();
+  const supported=await page.evaluate(async()=>{try{return !!(window.isSecureContext&&window.VideoEncoder&&window.AudioEncoder&&window.VideoFrame&&window.AudioData&&(window.OfflineAudioContext||window.webkitOfflineAudioContext)&&(await VideoEncoder.isConfigSupported({codec:'avc1.42E01F',width:540,height:960,bitrate:1400000,framerate:24,latencyMode:'realtime',avc:{format:'avc'}})).supported&&(await AudioEncoder.isConfigSupported({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:96000})).supported)}catch{return false}});
+  let remote=0;page.on('request',r=>{if(/[?&]a=p_reel_(?:render|import)(?:&|$)/.test(r.url()))remote++});
+  await studio.getByRole('button',{name:'Browser timeline',exact:true}).click();const editor=studio.locator('.mp-reel-editor');
+  if(!supported){await expect(page.getByText(/Browser editing unavailable/)).toBeVisible();await expect(editor).toHaveCount(0);expect(remote).toBe(0);return}
+  await expect(editor).toBeVisible();
+  const clip=path.join(tmp,'clip.mp4'),music=path.join(tmp,'audio.wav');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=red:s=64x64:r=24:d=0.5','-c:v','libx264','-pix_fmt','yuv420p','-y',clip]);execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:duration=0.5','-y',music]);
+  await editor.getByLabel('Timeline clips').setInputFiles({name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(clip)});await expect(editor.locator('.mp-reel-clip')).toHaveCount(1);
+  await editor.getByLabel('Original sound').evaluate(el=>{el.value='0';el.dispatchEvent(new Event('input',{bubbles:true}))});
+  await editor.getByLabel('Timeline music file').setInputFiles({name:'audio.wav',mimeType:'audio/wav',buffer:fs.readFileSync(music)});await expect(editor.getByLabel('Music volume')).toBeEnabled();
+  await editor.getByRole('button',{name:'Export on this device'}).click();await expect(editor).toHaveCount(0,{timeout:60000});await expect(studio.locator('.mp-slide-edit')).toHaveCount(1);expect(remote).toBe(0);
+  const bytes=await page.evaluate(async account=>{const db=await new Promise((ok,no)=>{const r=indexedDB.open('mayuric-post-drafts',1);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});try{for(let i=0;i<40;i++){const row=await new Promise((ok,no)=>{const r=db.transaction('drafts','readonly').objectStore('drafts').get(String(account));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});const blob=row?.slides?.[0]?.blob;if(blob&&!row.reelEdit?.dirty)return Array.from(new Uint8Array(blob instanceof Blob?await blob.arrayBuffer():blob.bytes));await new Promise(ok=>setTimeout(ok,100))}throw Error('Export draft not persisted')}finally{db.close()}},uid);
+  const result=path.join(tmp,'result.mp4');fs.writeFileSync(result,Buffer.from(bytes));execFileSync('ffmpeg',['-v','error','-xerror','-i',result,'-map','0:v','-map','0:a','-f','null','-']);const poster=await png(page);
+  await req(ctx,'p_up',{multipart:{media:{name:'result.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(result)},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}});expect(remote).toBe(0);
+ }finally{networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
 });
