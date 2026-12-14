@@ -218,3 +218,5 @@ Phase 3.7 exploration pilot: `mv_reel_explore_on=0` by default; enable only afte
 Phase 3.8: `mv_reel_diverse_on=0` by default. Enable only with adaptive ranker and validated CI/staging. No migration; frozen discovery JSON stores internal per-item diversity metadata until normal expiry. Disable flag for rollback. No deployment.
 
 Phase 3.9: `mv_reel_controls_on=0` default, requires Ranker V2; bounded per-user `mra:` preferences in settings. No migration. Enable after CI and staging; rollback by disabling flag, preserve data. JS 119; no deployment.
+
+Phase 3.10 tooling: `tools/reel-ranker-eval.php` is CLI-only, requires explicit disposable `mayuric_ci` DSN and confirmation; use sanitized snapshots, not production. Tests/tools are not runtime upload files. No new schema or JS revision. Run CI before any feature enablement.

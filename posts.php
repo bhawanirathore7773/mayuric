@@ -1208,8 +1208,8 @@ function p_reel_control_gate($uid){
   if($vals)$where.=' AND '.$column.' NOT IN ('.implode(',',array_unique($vals)).')';
  }
  foreach(['topic'=>['mv_post_tags','tag'],'audio'=>['mv_post_music','track']] as $scope=>[$table,$column]){
-  $vals=[];foreach($prefs['excluded'] as $item)if(($item['scope']??null)===$scope&&is_string($item['value']??null)&&$item['value']!=='')$vals[]="CONVERT(X'".bin2hex($item['value'])."' USING utf8mb4)";
-  if($vals)$where.=' AND NOT EXISTS(SELECT 1 FROM '.$table.' rc WHERE rc.post_id=p.id AND rc.'.$column.' IN ('.implode(',',array_unique($vals)).'))';
+  $vals=[];foreach($prefs['excluded'] as $item)if(($item['scope']??null)===$scope&&is_string($item['value']??null)&&$item['value']!=='')$vals[]="X'".bin2hex($item['value'])."'";
+  if($vals)$where.=' AND NOT EXISTS(SELECT 1 FROM '.$table.' rc WHERE rc.post_id=p.id AND BINARY rc.'.$column.' IN ('.implode(',',array_unique($vals)).'))';
  }
  // Standard already excludes all marked-sensitive content. Strict also excludes reported content.
  if($prefs['sensitive']==='strict')$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type=0 AND sr.target_id=p.id AND sr.state=0)";

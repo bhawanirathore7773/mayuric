@@ -4,8 +4,8 @@ if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 $dsn=getenv('MV_TEST_DSN');
 if(getenv('MV_STAGING_CONFIRM')!=='YES'||!$dsn||!preg_match('/(?:^|;)dbname=mayuric_ci(?:;|$)/',$dsn))throw new RuntimeException('Disposable mayuric_ci required');
 $db=new PDO($dsn,getenv('MV_TEST_DB_USER')?:'root',getenv('MV_TEST_DB_PASS')?:'',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
-$queries=0;$lastPlan=null;
-function q($s,$p=[]){global $db,$queries,$lastPlan;$queries++;if(strpos($s,' sort_value FROM mv_posts')!==false)$lastPlan=[$s,$p];$t=$db->prepare($s);$t->execute($p);return $t;}
+$queries=0;$lastPlan=null;$reelPlans=[];
+function q($s,$p=[]){global $db,$queries,$lastPlan,$reelPlans;$queries++;if(str_contains($s,'SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c')&&count($reelPlans)<8)$reelPlans[]=[$s,$p];if(strpos($s,' sort_value FROM mv_posts')!==false)$lastPlan=[$s,$p];$t=$db->prepare($s);$t->execute($p);return $t;}
 function err($m,$code=400){throw new RuntimeException($m,$code);}
 function check($v,$label){if(!$v)throw new RuntimeException($label);echo "PASS $label\n";}
 define('MAYURIC_POSTS',true);require __DIR__.'/../posts.php';
@@ -99,3 +99,48 @@ foreach([false,true] as $variant){
 q('UPDATE mv_posts SET audience=3 WHERE id=?',[$mid]);
 check(!q(p_media_lookup_sql($viewer,true,true),[$mediaPk,0])->fetch(),'variant lookup denies private transition');
 check(!q(p_media_lookup_sql($viewer,true,false),[$mediaPk,0])->fetch(),'original lookup denies private transition');
+
+// Ranker benchmark: 10,000 single-video fixtures, no physical files or network.
+$rn=10000;$rv=10011;$owners=[10012,10013,10014,10015,10016,10017,10018,10019];
+foreach(array_merge([$rv],$owners) as $id)q('INSERT INTO users(id,username,name,avatar,priv) VALUES(?,?,?,?,?)',[$id,'reelbench'.$id,'Reel benchmark','',$id===10018?1:0]);
+q('INSERT INTO blocks VALUES(?,?)',[10019,$rv]);q('INSERT INTO follows VALUES(?,?,1)',[$rv,10012]);
+$db->beginTransaction();try{
+ for($start=0;$start<$rn;$start+=250){$values=[];$args=[];
+  for($k=$start;$k<min($rn,$start+250);$k++){$owner=$owners[$k%count($owners)];$at=$now-intdiv($k,3);$values[]='(?,?,?,?,?,?,?,?)';array_push($args,sprintf('R%010d',$k),$owner,bin2hex(random_bytes(16)),'Reel fixture',$at,$at,$k%19===0?1:0,$k%23===0?1:0);}
+  q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at,audience,sensitive) VALUES '.implode(',',$values),$args);
+ }
+ $ids=q("SELECT id FROM mv_posts WHERE pk LIKE 'R%' AND user_id BETWEEN 10012 AND 10019 ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+ check(count($ids)===$rn,'10k Reel corpus seeded');
+ foreach(array_chunk($ids,250) as $chunk){$media=[];$tags=[];$meta=[];$stats=[];$ma=[];$ta=[];$da=[];$sa=[];
+  foreach($chunk as $id){$file=str_repeat('d',32).'.mp4';$media[]='(?,0,1,?,?,?,320,480,?)';array_push($ma,$id,$file,$file,$file,'benchmark');$tags[]='(?,?)';array_push($ta,$id,'topic'.((int)$id%10));$meta[]='(?,?,?,?,?,?,?)';array_push($da,$id,10000+((int)$id%6)*10000,320,480,1000,1,$now);$stats[]='(?,?,?,?,?,?,?)';array_push($sa,$id,80,40,20000000,20,4,$now);}
+  q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES '.implode(',',$media),$ma);
+  q('INSERT INTO mv_post_tags(post_id,tag) VALUES '.implode(',',$tags),$ta);
+  q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created) VALUES '.implode(',',$meta),$da);
+  q('INSERT INTO mv_post_reel_stats(post_id,impressions,plays,watch_ratio_ppm,completed,shares,updated) VALUES '.implode(',',$stats),$sa);
+ }$db->commit();
+}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+$flags=['mv_reels_enabled','mv_reel_tabs_on','mv_reel_sources_on','mv_reel_events_on','mv_reel_stats_on','mv_reel_rank_on','mv_reel_session_on','mv_reel_explore_on','mv_reel_diverse_on','mv_reel_controls_on'];
+$previous=[];foreach($flags as $flag){$previous[$flag]=q('SELECT v FROM settings WHERE k=?',[$flag])->fetchColumn();q("INSERT INTO settings(k,v) VALUES(?,'1') ON DUPLICATE KEY UPDATE v='1'",[$flag]);}
+try{
+ $times=[];$counts=[];$reelPlans=[];$generation=p_reel_epoch($rv);
+ for($round=0;$round<8;$round++){
+  $queries=0;$start=hrtime(true);$profile=p_reel_rank_profile($rv,$generation,$now);p_reel_control_profile($profile,$rv);
+  $pools=p_reel_candidate_sources($rv,$generation,$now,['topic1'],[],[]);$candidates=p_reel_merge_sources($pools);
+  p_reel_rank_rows($candidates,$profile,p_reel_ranker_config(),$now);p_reel_explore_classify($candidates,$rv,$profile,$now);
+  usort($candidates,fn($a,$b)=>($b['score']<=>$a['score'])?:((int)$b['id']<=>(int)$a['id']));
+  $times[]=(hrtime(true)-$start)/1e6;$counts[]=$queries;
+  check(count($candidates)>0&&count($candidates)<=1000,'Bounded ranked candidate pool');
+  check(!array_filter($candidates,fn($r)=>in_array((int)$r['user_id'],[10018,10019],true)),'10k candidate privacy gate');
+ }
+ sort($times);$p95=$times[(int)ceil(count($times)*.95)-1];
+ echo 'BENCH '.json_encode(['action'=>'reel_ranker_pipeline','reels'=>$rn,'rounds'=>8,'p50_ms'=>round($times[3],3),'p95_ms'=>round($p95,3),'max_queries'=>max($counts),'peak_php_bytes'=>memory_get_peak_usage(true)],JSON_THROW_ON_ERROR).PHP_EOL;
+ check(max($counts)<=160,'Ranker query budget (includes feature flags)');check($p95<5000,'Ranker disposable CI p95 budget 5s');
+ check(count($reelPlans)>=4,'Capture actual candidate queries for EXPLAIN');
+ foreach($reelPlans as [$sql,$args]){echo 'PLAN reel_candidates '.json_encode(q('EXPLAIN '.$sql,$args)->fetchAll(),JSON_THROW_ON_ERROR).PHP_EOL;}
+ $plan=q('EXPLAIN SELECT * FROM mv_post_reel_stats WHERE post_id IN (?,?)',[$ids[0],$ids[1]])->fetchAll();
+ check((bool)array_filter($plan,fn($r)=>($r['key']??null)==='PRIMARY'),'Ranker stats lookup uses primary index');
+ // Logged outcome fixture for the offline evaluator, keyed by real watch session.
+ $session=bin2hex(random_bytes(16));$event=bin2hex(random_bytes(16));$post=q('SELECT id FROM mv_posts WHERE user_id=10013 AND audience=0 AND sensitive=0 LIMIT 1')->fetchColumn();
+ q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) VALUES(?,?,?,?,?,?,?,?)',[$session,$rv,$post,$generation,10000,10000,$now,$now]);
+ q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,?)',[$rv,$event,$post,$session,$generation,'impression',2,$now]);
+}finally{foreach($previous as $key=>$value){if($value===false)q('DELETE FROM settings WHERE k=?',[$key]);else q('UPDATE settings SET v=? WHERE k=?',[$value,$key]);}}
