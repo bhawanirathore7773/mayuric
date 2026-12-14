@@ -1138,7 +1138,8 @@ function p_reel_candidate_sources($uid,$generation,$now,$history,$authors,$track
  $pools['followed']=q($select.' AND p.publish_at BETWEEN ? AND ? AND '.$follow.$recent,[$now-2592000,$now])->fetchAll();
  // Engagement per hour is a proxy until timestamped events/stats are available in 3.3/3.4.
  $pools['trending']=q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY '.$eng.'/GREATEST(1,(?-p.publish_at)/3600) DESC,p.publish_at DESC,p.id DESC LIMIT 200',[$now-259200,$now,$now])->fetchAll();
- $pools['fresh']=q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY p.view_c ASC,p.publish_at DESC,p.id DESC LIMIT 200',[$now-604800,$now])->fetchAll();
+ $freshOrder=p_reel_explore_enabled()?'COALESCE((SELECT rs.impressions FROM mv_post_reel_stats rs WHERE rs.post_id=p.id),0) ASC,':'p.view_c ASC,';
+ $pools['fresh']=q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY '.$freshOrder.'p.publish_at DESC,p.id DESC LIMIT 200',[$now-604800,$now])->fetchAll();
  // The existing widening flag still governs older discovery.
  $pools['evergreen']=p_reel_widen_enabled()?q($select.' AND p.publish_at<? ORDER BY p.publish_at DESC,p.id DESC LIMIT 200',[$now-604800])->fetchAll():[];
  return $pools;
@@ -1208,6 +1209,48 @@ function p_reel_rank_rows(&$rows,$profile,$cfg,$now){
 
 // Phase 3.6: adaptive ranked pages. Previously served page boundaries are immutable.
 function p_reel_session_enabled(){return p_reel_ranker_enabled()&&(string)q("SELECT v FROM settings WHERE k='mv_reel_session_on'")->fetchColumn()==='1';}
+// Phase 3.7: small, reversible exploration allocation; organic ranking remains separate.
+function p_reel_explore_enabled(){return p_reel_session_enabled()&&(string)q("SELECT v FROM settings WHERE k='mv_reel_explore_on'")->fetchColumn()==='1';}
+function p_reel_explore_stage($stats){
+ $n=(int)($stats['impressions']??0);$plays=(int)($stats['plays']??0);
+ $completion=(float)($stats['completion_rate']??.25);$share=(float)($stats['share_rate']??.01);
+ if($n>=40)return $plays>=8&&($completion>=.35||$share>=.05)?'promote':'stop';
+ // Require sufficient watch evidence before early stop, or a substantial lack of starts.
+ if($n>=15&&(($plays>=8&&$completion<.15&&$share<.025)||($n>=25&&$plays<3)))return 'stop';
+ return 'test';
+}
+function p_reel_explore_priority($uid,$pk,$affinity,$newCreator){
+ // Deterministic audience variation: roughly 70% interest preference, 30% random.
+ $bucket=hexdec(substr(hash('sha256',$uid.':'.$pk.':explore'),0,8))/4294967295;
+ return .7*max(0,min(1,(float)$affinity))+.3*$bucket+($newCreator?.15:0);
+}
+function p_reel_explore_slot($size,$used){return !$used&&$size===6;}
+function p_reel_explore_classify(&$rows,$uid,$profile,$now){
+ if(!$rows)return;
+ $ids=[];foreach($rows as $r)if(in_array('fresh',$r['sources']??[],true)&&$r['publish_at']>=$now-604800&&empty($r['followed']))$ids[]=$r['id'];
+ if(!$ids)return;$ph=implode(',',array_fill(0,count($ids),'?'));$stats=p_reel_stats_batch($ids);$tags=[];
+ foreach(q('SELECT post_id,tag FROM mv_post_tags WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $r)$tags[$r['post_id']][]=$r['tag'];
+ // New-creator proxy: fewer than four currently published public posts, indexed by owner.
+ // No private post counts or external account information enters this classifier.
+ $creators=array_column(q('SELECT p.id,NOT EXISTS(SELECT 1 FROM mv_posts np WHERE np.user_id=p.user_id AND np.audience=0 AND np.sensitive=0 AND np.archived=0 AND np.deleted_at IS NULL AND np.publish_at<=? AND (np.expires IS NULL OR np.expires>?) LIMIT 1 OFFSET 3) new_creator FROM mv_posts p WHERE p.id IN ('.$ph.')',array_merge([$now,$now],$ids))->fetchAll(),'new_creator','id');
+ foreach($rows as &$r){$id=$r['id'];if(!isset($stats[$id]))continue;$stage=p_reel_explore_stage($stats[$id]);if($stage==='test'){
+  $affinity=p_reel_rank_match($tags[$id]??[],$profile['tags']);
+  $r['explore_priority']=p_reel_explore_priority($uid,$r['pk'],$affinity,!empty($creators[$id]));
+ }elseif($stage==='promote'){$r['score']+=.45;}}
+ unset($r);
+}
+// Pick one eligible exploration candidate for the seventh slot. Normal organic
+// selections of new posts are not counted as reserved exploration placements.
+function p_reel_explore_pick($eligible,$visible,$stats,$now){
+ $best=null;$priority=-1;
+ foreach($eligible as $idx=>$candidate){
+  $entry=$candidate['entry'];$row=$visible[$entry['pk']];
+  if(!isset($entry['explore_priority'])||!empty($row['followed'])||(int)$row['publish_at']<$now-604800||!isset($stats[$row['id']])||p_reel_explore_stage($stats[$row['id']])!=='test')continue;
+  $score=(float)$entry['explore_priority'];if($score>$priority){$priority=$score;$best=$idx;}
+ }
+ return $best;
+}
+
 function p_reel_session_adjust($topics,$skips,$good){
  $down=0;$up=0;
  foreach(array_unique($topics) as $topic){if(($skips[$topic]??0)>=3)$down=max($down,1.5);$up=max($up,min(1.0,(float)($good[$topic]??0)));}
@@ -1257,10 +1300,12 @@ function p_reel_session_page($uid,$token,$start){
   }else{$skips=[];$good=[];}
   foreach($tail as $offset=>$entry){if(!isset($visible[$entry['pk']])){$rest[]=$entry;continue;}$row=$visible[$entry['pk']];$eligible[]=['entry'=>$entry,'offset'=>$offset,'score'=>(float)($entry['base_score']??0)+p_reel_session_adjust($topics[$row['id']]??[],$skips,$good)];}
   if($skips||$good)usort($eligible,fn($a,$b)=>($b['score']<=>$a['score'])?:($a['offset']<=>$b['offset']));
-  $page=[];$followed=0;$last=null;$run=0;
-  while($eligible&&count($page)<8){$chosen=null;$fallback=null;
-   foreach($eligible as $idx=>$candidate){$row=$visible[$candidate['entry']['pk']];if(!empty($row['followed'])&&!p_reel_follow_slot(count($page),$followed))continue;if($fallback===null)$fallback=$idx;if($run<2||(string)$row['user_id']!==$last){$chosen=$idx;break;}}
-   $chosen=$chosen??$fallback;if($chosen===null)break;$entry=$eligible[$chosen]['entry'];array_splice($eligible,$chosen,1);$row=$visible[$entry['pk']];$author=(string)$row['user_id'];$run=$author===$last?$run+1:1;$last=$author;$followed+=!empty($row['followed'])?1:0;$page[]=$entry;
+  $page=[];$followed=0;$last=null;$run=0;$reserved=false;$exploreStats=[];
+  if(p_reel_explore_enabled()){$exploreIds=[];foreach($eligible as $candidate)if(isset($candidate['entry']['explore_priority']))$exploreIds[]=$visible[$candidate['entry']['pk']]['id'];$exploreStats=p_reel_stats_batch($exploreIds);}
+  while($eligible&&count($page)<8){$chosen=null;$fallback=null;$isExplore=false;
+   if($exploreStats&&p_reel_explore_slot(count($page),$reserved)){$pool=array_filter($eligible,fn($candidate)=>$run<2||(string)$visible[$candidate['entry']['pk']]['user_id']!==$last);$chosen=p_reel_explore_pick($pool,$visible,$exploreStats,time());$isExplore=$chosen!==null;}
+   if($chosen===null)foreach($eligible as $idx=>$candidate){$row=$visible[$candidate['entry']['pk']];if(!empty($row['followed'])&&!p_reel_follow_slot(count($page),$followed))continue;if($fallback===null)$fallback=$idx;if($run<2||(string)$row['user_id']!==$last){$chosen=$idx;break;}}
+   $chosen=$chosen??$fallback;if($chosen===null)break;$entry=$eligible[$chosen]['entry'];if($isExplore){$entry['exploration_slot']=1;$reserved=true;}array_splice($eligible,$chosen,1);$row=$visible[$entry['pk']];$author=(string)$row['user_id'];$run=$author===$last?$run+1:1;$last=$author;$followed+=!empty($row['followed'])?1:0;$page[]=$entry;
   }
   // Consume only the selected page. Revoked/seen candidates may be discarded permanently.
   $rest=array_column($eligible,'entry');$ranked=array_merge($prefix,$page,$rest);
@@ -1291,9 +1336,10 @@ function p_discover_start($uid,$reels=false) {
  if($rows&&$interest){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));foreach(q('SELECT post_id,tag FROM mv_post_tags WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $t)if(isset($interest[$t['tag']]))$tags[$t['post_id']]=true;}
  foreach($rows as &$r){$age=max(0,($now-(int)$r['publish_at'])/3600);$eng=min(100000,(int)$r['like_c']+2*(int)$r['cmt_c']+3*(int)$r['save_c']+3*(int)$r['share_c']);$r['score']=($eng+4)/pow($age+2,1.5)+1/pow($age+2,.5)+(isset($tags[$r['id']])?1.5:0) +($authors[$r['user_id']]??0);$r['reason']=(isset($tags[$r['id']])||isset($authors[$r['user_id']])||in_array('interest',$r['sources']??[],true))?'interest':'recent';}unset($r);
  if($rankV2)p_reel_rank_rows($rows,$profile,p_reel_ranker_config(),$now);
+ $explore=$adapt&&p_reel_explore_enabled();if($explore)p_reel_explore_classify($rows,$u,$profile,$now);
  usort($rows,fn($a,$b)=>($b['score']<=>$a['score'])?:((int)$b['publish_at']<=>(int)$a['publish_at'])?:((int)$b['id']<=>(int)$a['id']));
  $ranked=[];$last=null;$run=0;$followCount=0;
- while($rows&&count($ranked)<120){if($sourcesOn){$eligible=[];foreach($rows as $idx=>$candidate)if(empty($candidate['followed'])||p_reel_follow_slot(count($ranked)%$pageSize,$followCount))$eligible[]=$idx;if(!$eligible)break;$i=$eligible[0];if($run>=2&&(string)$rows[$i]['user_id']===$last)foreach($eligible as $idx)if((string)$rows[$idx]['user_id']!==$last){$i=$idx;break;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$followCount+=!empty($r['followed'])?1:0;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[]);if(count($ranked)%$pageSize===0)$followCount=0;continue;}$i=0;if($run>=2&&(string)$rows[0]['user_id']===$last){while($i<count($rows)&&(string)$rows[$i]['user_id']===$last)$i++;if($i===count($rows))$i=0;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[]);}
+ while($rows&&count($ranked)<120){if($sourcesOn){$eligible=[];foreach($rows as $idx=>$candidate)if(empty($candidate['followed'])||p_reel_follow_slot(count($ranked)%$pageSize,$followCount))$eligible[]=$idx;if(!$eligible)break;$i=$eligible[0];$reserved=false;if($explore&&p_reel_explore_slot(count($ranked)%$pageSize,false)){$best=-1;foreach($eligible as $idx)if(isset($rows[$idx]['explore_priority'])&&empty($rows[$idx]['followed'])&&($run<2||(string)$rows[$idx]['user_id']!==$last)&&$rows[$idx]['explore_priority']>$best){$i=$idx;$best=$rows[$idx]['explore_priority'];$reserved=true;}}if(!$reserved&&$run>=2&&(string)$rows[$i]['user_id']===$last)foreach($eligible as $idx)if((string)$rows[$idx]['user_id']!==$last){$i=$idx;break;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$followCount+=!empty($r['followed'])?1:0;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[])+($explore&&isset($r['explore_priority'])?['explore_priority'=>$r['explore_priority']]:[]);if(count($ranked)%$pageSize===0)$followCount=0;continue;}$i=0;if($run>=2&&(string)$rows[0]['user_id']===$last){while($i<count($rows)&&(string)$rows[$i]['user_id']===$last)$i++;if($i===count($rows))$i=0;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[])+($explore&&isset($r['explore_priority'])?['explore_priority'=>$r['explore_priority']]:[]);}
  $token=bin2hex(random_bytes(16));$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$u]);if($reels&&$generation!==p_reel_epoch($u))err('Refresh Reels',409);
  // Keep only the most recent two prior sessions, plus this one.
  $old=q('SELECT token FROM mv_post_discovery WHERE user_id=? ORDER BY created DESC,token DESC',[$u])->fetchAll(PDO::FETCH_COLUMN);foreach(array_slice($old,2) as $t)q('DELETE FROM mv_post_discovery WHERE token=? AND user_id=?',[$t,$u]);
@@ -1752,7 +1798,7 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_qoe'=>p_reels_enabled()&&p_reel_qoe_enabled(),'reel_events'=>p_reels_enabled()&&p_reel_events_enabled(),'reel_stats'=>p_reels_enabled()&&p_reel_stats_enabled(),'reel_ranker_v2'=>p_reels_enabled()&&p_reel_ranker_enabled(),'reel_session_adapt'=>p_reels_enabled()&&p_reel_session_enabled(),'reel_tabs'=>p_reels_enabled()&&p_reel_tabs_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_qoe'=>p_reels_enabled()&&p_reel_qoe_enabled(),'reel_events'=>p_reels_enabled()&&p_reel_events_enabled(),'reel_stats'=>p_reels_enabled()&&p_reel_stats_enabled(),'reel_ranker_v2'=>p_reels_enabled()&&p_reel_ranker_enabled(),'reel_session_adapt'=>p_reels_enabled()&&p_reel_session_enabled(),'reel_exploration'=>p_reels_enabled()&&p_reel_explore_enabled(),'reel_tabs'=>p_reels_enabled()&&p_reel_tabs_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_reel_qoe')p_reel_qoe_action($in,$uid);
  if($a==='p_reel_events')p_reel_events_action($in,$uid);

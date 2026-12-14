@@ -212,3 +212,5 @@ Posts V21: additive `mv_post_reel_stats` and `mv_post_reel_stat_watches`; disabl
 Phase 3.5: keep `mv_reel_rank_on=0` until staging acceptance; prerequisites are tabs, sources, events and stats. Optional settings key `mv_reel_ranker_v2` holds validated versioned JSON weights (see p_reel_ranker_config). Change version when changing weights. Disable rank flag for rollback; existing schema V21 unchanged, old frozen sessions expire naturally. No production setting or deployment change.
 
 Phase 3.6 optional rollout: `mv_reel_session_on=0` by default, enable only after CI/staging validation with ranker prerequisites. Eight-item adaptive page boundaries stored in existing discovery JSON; no migration. Rollback by disabling flag; existing adaptive sessions retain frozen page boundaries until expiry. No deployment performed.
+
+Phase 3.7 exploration pilot: `mv_reel_explore_on=0` by default; enable only after prerequisite flags, CI and staging verification. No migration or deployment. Disable flag to stop new reserved exploration allocations; existing frozen pages remain replayable under visibility gates.
