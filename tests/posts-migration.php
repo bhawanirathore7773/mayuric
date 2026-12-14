@@ -11,7 +11,7 @@ $mode=$argv[1]??'';
 if($mode==='--worker'){q('USE mayuric_rehearsal');posts_init(true);check(p_migration_ready(),'concurrent migration worker ready');exit;}
 if($mode==='--verify-restore'){
  q('USE mayuric_rehearsal_restore');
- check(p_migration_ready()&&!p_migration_issues(),'restored schema passes V23 preflight');
+ check(p_migration_ready()&&!p_migration_issues(),'restored schema passes V24 preflight');
  check(q("SELECT caption FROM mv_posts WHERE pk='Rehearsal01'")->fetchColumn()==='Preserve this post','backup restores post');
  check(q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel','backup restores legacy account');
  check((int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1,'backup restores moderation backfill');
@@ -24,14 +24,15 @@ if($mode!=='--upgrade')throw new RuntimeException('Expected --upgrade or --verif
 // Reconstruct additive table prefixes from the cumulative checked-in DDL and
 // documented version boundaries. Not a claim of historical schema equality.
 $ddl=array_values(array_filter(array_map('trim',explode(';',p_migration_sql()))));
-$counts=[1=>17,2=>20,3=>21,4=>23,5=>24,6=>27,7=>28,8=>30,9=>34,10=>35,11=>36,12=>37,13=>37,14=>38,15=>40,16=>43,17=>45,18=>46,19=>47,20=>48,21=>50,22=>51,23=>53];
-check(count($ddl)===53,'cumulative table inventory matches version rehearsal map');
+$counts=[1=>17,2=>20,3=>21,4=>23,5=>24,6=>27,7=>28,8=>30,9=>34,10=>35,11=>36,12=>37,13=>37,14=>38,15=>40,16=>43,17=>45,18=>46,19=>47,20=>48,21=>50,22=>51,23=>53,24=>54];
+check(count($ddl)===54,'cumulative table inventory matches version rehearsal map');
 foreach($counts as $version=>$count){
  q('DROP DATABASE IF EXISTS mayuric_rehearsal');
  q('CREATE DATABASE mayuric_rehearsal CHARACTER SET utf8mb4');q('USE mayuric_rehearsal');
  q('CREATE TABLE settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');
  q('CREATE TABLE users(id INT UNSIGNED PRIMARY KEY,name VARCHAR(80) NOT NULL) ENGINE=InnoDB');q("INSERT INTO users VALUES(1,'Legacy sentinel')");
  foreach(array_slice($ddl,0,$count) as $sql)q($sql);
+ if($version>=18&&$version<24)q('ALTER TABLE mv_post_reel_meta DROP INDEX content_hash, DROP COLUMN content_sha256');
  q("INSERT INTO settings VALUES('mv_posts_enabled','0')");
  for($i=1;$i<=$version;$i++)q('INSERT INTO settings VALUES(?,?)',['mv_posts_v'.$i,'1']);
  q("INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES('Rehearsal01',1,?,'Preserve this post',1,1)",[str_repeat('a',32)]);
@@ -39,7 +40,7 @@ foreach($counts as $version=>$count){
  $file=str_repeat('c',32).'.jpg';q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(1,0,0,?,?,?,64,64,?)',[$file,$file,$file,'fixture']);
  q("INSERT INTO mv_post_reports VALUES(2,0,1,'spam',1)");
  if($version>=9)q("INSERT INTO mv_post_review VALUES(0,1,?,0,1)",[str_repeat('b',32)]);
- if($version>=13){foreach(p_index_definitions() as $table=>$defs){if(($table==='mv_post_reel_watches'&&$version<15)||($table==='mv_post_media_tags'&&$version<16)||($table==='mv_post_media_tag_details'&&$version<17)||($table==='mv_post_reel_events'&&$version<20))continue;foreach($defs as $name=>$cols)if(!p_index_columns($table,$name))q("ALTER TABLE $table ADD INDEX $name ($cols)");}}
+ if($version>=13){foreach(p_index_definitions() as $table=>$defs){if(($table==='mv_post_reel_view_counts'&&$version<24)||($table==='mv_post_reel_meta'&&$name==='content_hash'&&$version<24)||($table==='mv_post_reel_watches'&&$version<15)||($table==='mv_post_media_tags'&&$version<16)||($table==='mv_post_media_tag_details'&&$version<17)||($table==='mv_post_reel_events'&&$version<20))continue;foreach($defs as $name=>$cols)if(!p_index_columns($table,$name))q("ALTER TABLE $table ADD INDEX $name ($cols)");}}
  if($version===1){
   try{posts_init();throw new LogicException('automatic migration unexpectedly allowed');}
   catch(RuntimeException $e){check($e->getMessage()==='Posts migration required'&&!p_migration_ready(),'manual mode refuses automatic migration');}
@@ -51,7 +52,7 @@ foreach($counts as $version=>$count){
   foreach($workers as [$proc,$pipes]){$out=stream_get_contents($pipes[1]);$stderr=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);check(proc_close($proc)===0&&$stderr===''&&strpos($out,'PASS concurrent migration worker ready')!==false,'parallel migration worker completes safely');}
  }
  posts_init(true);posts_init(true);
- check(p_migration_ready()&&!p_migration_issues()&&!p_enabled()&&q("SELECT caption FROM mv_posts WHERE pk='Rehearsal01'")->fetchColumn()==='Preserve this post'&&q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel'&&(int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1&&(int)q('SELECT COUNT(*) FROM mv_post_reacts')->fetchColumn()===1,'V'.$version.' to V23 preserves fixture and disabled flag on repeated migration');
+ check(p_migration_ready()&&!p_migration_issues()&&!p_enabled()&&q("SELECT caption FROM mv_posts WHERE pk='Rehearsal01'")->fetchColumn()==='Preserve this post'&&q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel'&&(int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1&&(int)q('SELECT COUNT(*) FROM mv_post_reacts')->fetchColumn()===1,'V'.$version.' to V24 preserves fixture and disabled flag on repeated migration');
 }
 q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");posts_init(true);check(p_enabled(),'already enabled flag preserved by idempotent initialization');
 q("UPDATE settings SET v='0' WHERE k='mv_posts_enabled'");check(!p_enabled(),'disable preserves database data');
