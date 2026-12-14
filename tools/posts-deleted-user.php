@@ -13,7 +13,7 @@ function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
 // Refuse to delete active accounts; the operator must quiesce account creation
 // and deletion during this cleanup. Numeric IDs must never be recycled.
-if(q("SELECT v FROM settings WHERE k='mv_posts_v18'")->fetchColumn()!=='1')throw new RuntimeException('Apply Posts v18 migration before cleanup');
+if(q("SELECT v FROM settings WHERE k='mv_posts_v19'")->fetchColumn()!=='1')throw new RuntimeException('Apply Posts v19 migration before cleanup');
 if($mode==='--preview-deleted-user'){echo json_encode(p_deleted_account_preview($target),JSON_THROW_ON_ERROR|JSON_PRETTY_PRINT).PHP_EOL;exit;}
 p_deleted_account_cleanup($target);
 echo "Deleted-user post cleanup complete. Moderation audit logs are retained for review.\n";

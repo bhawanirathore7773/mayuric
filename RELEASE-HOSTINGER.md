@@ -193,3 +193,6 @@ No new migration or cron. Existing Reels flag controls watch collection. Client 
 
 ### Reel direct links (Phase 1.8)
 Install matching api.php, posts.php, posts.js, posts.css and index.html only as part of validated V18 release. Existing Reels flag controls authorized deep links. Generic Reel chat references remain stored as text and older clients may show their raw token until upgraded. No new database schema. Verify direct/group delivery, denied private/blocked/hidden links, browser history restoration and old post shares on staging before enabling. No production changes.
+
+### Posts V19 — Reel QoE (Phase 2.9)
+Back up and rehearse cumulative migration before installing matching runtime/schema. Keep `mv_reel_qoe_enabled` off until staging checks pass. Aggregate-only UTC daily table; rollback by disabling flag and restoring prior matched runtime, leaving additive table intact. Existing CLI maintenance supports `--reel-qoe 7` with explicit database target. No production changes.

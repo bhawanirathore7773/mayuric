@@ -2,7 +2,7 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function p_migration_ready(){
- return q("SELECT v FROM settings WHERE k='mv_posts_v18'")->fetchColumn()==='1';
+ return q("SELECT v FROM settings WHERE k='mv_posts_v19'")->fetchColumn()==='1';
 }
 function p_migration_sql(){
  $sql=file_get_contents(__DIR__.'/posts-schema.sql');
@@ -44,7 +44,7 @@ function p_migration_issues(){
   }
  }
  foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
- $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_meta'=>['PRIMARY'=>'post_id'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id']];
+ $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_meta'=>['PRIMARY'=>'post_id'],'mv_post_reel_qoe'=>['PRIMARY'=>'day_no,quality,network'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id']];
  foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
   $nonUnique=q('SELECT MAX(non_unique) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
   if(p_index_columns($table,$name)!==$columns||$nonUnique===null||(int)$nonUnique!==0)$issues[]='Missing or incompatible uniqueness: '.$table.'.'.$name;
@@ -68,7 +68,7 @@ function posts_init($manual=false) {
   p_performance_indexes();
   $issues=p_migration_issues();if($issues)throw new RuntimeException(implode('; ',$issues));
   q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0')");
-  $values=[];for($i=1;$i<=18;$i++)$values[]="('mv_posts_v".$i."','1')";
+  $values=[];for($i=1;$i<=19;$i++)$values[]="('mv_posts_v".$i."','1')";
   q('INSERT INTO settings(k,v) VALUES'.implode(',',$values)." ON DUPLICATE KEY UPDATE v='1'");
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -121,7 +121,7 @@ function p_caption_spam_guard($uid,$caption){
  $rows=q('SELECT p.caption FROM mv_posts p WHERE p.user_id=? AND p.created>UNIX_TIMESTAMP()-3600 AND NOT EXISTS(SELECT 1 FROM mv_post_media m WHERE m.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_options o WHERE o.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id) ORDER BY p.id DESC LIMIT 50',[$uid])->fetchAll(PDO::FETCH_COLUMN);
  $matches=0;foreach($rows as $old)if(p_spam_text($old)===$normalized&&++$matches>=3)err('Repeated text post. Please write something different.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v18') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v19') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -741,7 +741,8 @@ function p_cleanup($force=false){
   $stats=['discovery'=>q('DELETE FROM mv_post_discovery WHERE created<UNIX_TIMESTAMP()-1800 ORDER BY created LIMIT 100')->rowCount(),
    'drafts'=>q('DELETE FROM mv_post_drafts WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 50')->rowCount(),
    'uploads'=>q('DELETE FROM mv_post_uploads WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 10')->rowCount(),
-   'reel_watches'=>q('DELETE FROM mv_post_reel_watches WHERE created<UNIX_TIMESTAMP()-2592000 ORDER BY created LIMIT 500')->rowCount()];
+   'reel_watches'=>q('DELETE FROM mv_post_reel_watches WHERE created<UNIX_TIMESTAMP()-2592000 ORDER BY created LIMIT 500')->rowCount(),
+   'reel_qoe'=>q('DELETE FROM mv_post_reel_qoe WHERE day_no<? ORDER BY day_no LIMIT 500',[intdiv(time(),86400)-60])->rowCount()];
   $rows=q('SELECT token,file,thumb,fullfile FROM mv_post_stage WHERE created<UNIX_TIMESTAMP()-86400 ORDER BY created LIMIT 20 FOR UPDATE')->fetchAll();
   foreach($rows as $r)q('DELETE FROM mv_post_stage WHERE token=?',[$r['token']]);
   $stats['stages']=count($rows);
@@ -921,6 +922,30 @@ function p_reel_filter(){return ' AND EXISTS(SELECT 1 FROM mv_post_media rm WHER
 function p_reel_epoch($uid){return (int)q('SELECT generation FROM mv_post_reel_epochs WHERE user_id=?',[$uid])->fetchColumn();}
 function p_reel_unseen($uid,$generation){
  return " AND NOT EXISTS(SELECT 1 FROM mv_post_reel_watches rw WHERE rw.user_id=".(int)$uid." AND rw.generation=".(int)$generation." AND rw.post_id=p.id AND rw.watch_ms>=1000 AND rw.created>=UNIX_TIMESTAMP()-2592000)";
+}
+// Aggregate-only, opt-in QoE. No viewer, post, session or device identifiers
+// are persisted. Client observations are diagnostic estimates, not analytics truth.
+function p_reel_qoe_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_qoe_enabled'")->fetchColumn()==='1';}
+function p_reel_qoe_rows($rows){
+ if(!is_array($rows)||!array_is_list($rows)||count($rows)<1||count($rows)>12)err('Invalid QoE batch');
+ $out=[];
+ foreach($rows as $r){
+  if(!is_array($r)||count($r)!==9||!in_array($r['quality']??null,['low','medium','original'],true)||!in_array($r['network']??null,['slow','normal','fast','unknown'],true))err('Invalid QoE dimensions');
+  foreach(['plays'=>20,'first_frames'=>20,'ttff_ms'=>600000,'stalls'=>400,'stall_ms'=>12000000,'frames'=>1440000,'dropped'=>1440000] as $k=>$max)if(!is_int($r[$k]??null)||$r[$k]<0||$r[$k]>$max)err('Invalid QoE metric');
+  if($r['plays']<1||$r['first_frames']>$r['plays']||$r['ttff_ms']>$r['first_frames']*30000||$r['stalls']>$r['plays']*20||$r['stall_ms']>$r['plays']*600000||$r['frames']>$r['plays']*72000||$r['dropped']>$r['frames'])err('Inconsistent QoE metrics');
+  $key=$r['quality'].':'.$r['network'];if(isset($out[$key]))err('Duplicate QoE bucket');$out[$key]=$r;
+ }
+ ksort($out,SORT_STRING);return array_values($out);
+}
+function p_reel_qoe_store($rows){
+ $day=intdiv(time(),86400);$values=[];$params=[];
+ foreach($rows as $r){$values[]='(?,?,?,?,?,?,?,?,?,?)';array_push($params,$day,$r['quality'],$r['network'],$r['plays'],$r['first_frames'],$r['ttff_ms'],$r['stalls'],$r['stall_ms'],$r['frames'],$r['dropped']);}
+ q('INSERT INTO mv_post_reel_qoe(day_no,quality,network,plays,first_frames,ttff_ms,stalls,stall_ms,frames,dropped) VALUES '.implode(',',$values).' ON DUPLICATE KEY UPDATE plays=plays+VALUES(plays),first_frames=first_frames+VALUES(first_frames),ttff_ms=ttff_ms+VALUES(ttff_ms),stalls=stalls+VALUES(stalls),stall_ms=stall_ms+VALUES(stall_ms),frames=frames+VALUES(frames),dropped=dropped+VALUES(dropped)',$params);
+}
+function p_reel_qoe_action($in,$uid){
+ if(!p_reels_enabled()||!p_reel_qoe_enabled())err('QoE unavailable',503);
+ rl('reelqoe:'.$uid,12,60);rl('reelqoeday:'.$uid,240,86400);
+ $rows=p_reel_qoe_rows($in['rows']??null);p_reel_qoe_store($rows);out(['ok'=>1]);
 }
 function p_reel_watch_actions($a,$in,$uid){
  global $db;
@@ -1432,8 +1457,9 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_qoe'=>p_reels_enabled()&&p_reel_qoe_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
+ if($a==='p_reel_qoe')p_reel_qoe_action($in,$uid);
  if(in_array($a,['p_reel_watch_start','p_reel_watch','p_reel_reset','p_reel_insights'],true))p_reel_watch_actions($a,$in,$uid);
  if($a==='p_reel_render'||$a==='p_reel_import')p_reel_render($uid,$a==='p_reel_import');
  if(in_array($a,['p_reel_transcribe','p_reel_caption_burn'],true))p_reel_caption_job($uid,$a==='p_reel_transcribe');

@@ -275,6 +275,17 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  console.log('PASS four reusable Reel videos across 200 selections, unique ownership and eviction')
 }
 {
+ const {reelQoeNew,reelQoeFrame,reelQoeTick,reelQoeRow,reelQoeMerge}=new Function(section('function reelQoeNetwork(','function createReelWatchQueue(')+';return {reelQoeNew,reelQoeFrame,reelQoeTick,reelQoeRow,reelQoeMerge}')();
+ const s=reelQoeNew('low','slow',1000,900);reelQoeFrame(s,1150);reelQoeFrame(s,1200);
+ reelQoeTick(s,1200,true,false,{totalVideoFrames:10,droppedVideoFrames:1});
+ reelQoeTick(s,1300,true,true,{totalVideoFrames:20,droppedVideoFrames:3});
+ reelQoeTick(s,1600,true,true,{totalVideoFrames:25,droppedVideoFrames:3});
+ reelQoeTick(s,1800,false,false,{totalVideoFrames:30,droppedVideoFrames:4});
+ const row=reelQoeRow(s,2000);assert.equal(row.ttff_ms,250);assert.equal(row.stalls,1);assert.equal(row.stall_ms,500);assert.equal(row.frames,15);assert.equal(row.dropped,2);
+ assert.equal(reelQoeMerge(row,row).plays,2);assert.equal(reelQoeMerge(row,row).ttff_ms,500);assert.equal(reelQoeRow(reelQoeNew('original','unknown',0),100).first_frames,0);
+ console.log('PASS aggregate QoE first frame, distinct stall episode, frame deltas and merge')
+}
+{
  const {reelVirtualWindow,reelObservedSlot,reelFailureDecision,reelProgressPaintDue}=new Function(section('function reelVirtualWindow(','function reelVisibleSlot(')+';return {reelVirtualWindow,reelObservedSlot,reelFailureDecision,reelProgressPaintDue}')();
  for(let i=0;i<200;i++){const [a,b]=reelVirtualWindow(200,i);assert.equal(b-a,7);assert.equal(a<=i&&i<b,true)}
  assert.equal(reelVirtualWindow(3,2).join(','),'0,3');assert.equal(reelVirtualWindow(200,199).join(','),'193,200');
@@ -305,4 +316,12 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  clock+=1000;await queue.flush();assert.equal(calls,2);assert.equal(queue.size(),0);
  const drained=writes;await queue.flush();assert.equal(writes,drained);
  console.log('PASS prompt Reel watch retry polling respects Retry-After without idle storage writes')
+})().catch(e=>{console.error(e);process.exitCode=1});
+
+(async()=>{
+ const {createReelWatchQueue}=new Function(section('function reelWatchRetryDelay(','let reelWatchChannel=')+';return {createReelWatchQueue}')();
+ let sends=0,stored=[];const q=createReelWatchQueue({persist:items=>stored=items,send:async()=>{sends++;throw Error('uncertain delivery')}});
+ assert(q.enqueue('p_reel_qoe',{session:'a'.repeat(32),generation:0,rows:[{quality:'low'}]}));assert.equal(stored.length,0);
+ await q.flush();assert.equal(q.size(),0);await q.flush();assert.equal(sends,1);
+ console.log('PASS QoE never persists or retries an uncertain aggregate submission')
 })().catch(e=>{console.error(e);process.exitCode=1});

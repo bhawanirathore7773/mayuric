@@ -67,6 +67,15 @@ check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=
 check(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()==='1','file queue migration v11');
 check(q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn()==='1','publish receipt migration v12');
 check(q("SELECT v FROM settings WHERE k='mv_posts_v18'")->fetchColumn()==='1','Reel metadata migration v18');check(!p_reel_meta_enabled(),'Reel metadata feature defaults off');
+check(q("SELECT v FROM settings WHERE k='mv_posts_v19'")->fetchColumn()==='1','QoE migration v19');check(!p_reel_qoe_enabled(),'QoE defaults off');
+$row=['quality'=>'low','network'=>'slow','plays'=>1,'first_frames'=>1,'ttff_ms'=>150,'stalls'=>1,'stall_ms'=>300,'frames'=>20,'dropped'=>2];
+$rows=p_reel_qoe_rows([$row]);p_reel_qoe_store($rows);p_reel_qoe_store($rows);
+$agg=q("SELECT plays,first_frames,ttff_ms,stalls,stall_ms,frames,dropped FROM mv_post_reel_qoe WHERE day_no=? AND quality='low' AND network='slow'",[intdiv(time(),86400)])->fetch();
+check(array_map('intval',array_values($agg))===[2,2,300,2,600,40,4],'QoE aggregates atomically');
+denies(fn()=>p_reel_qoe_rows([array_replace($row,['dropped'=>21])]),400,'QoE invalid frame counts denied');
+denies(fn()=>p_reel_qoe_rows([$row,$row]),400,'QoE duplicate dimensions denied');
+denies(fn()=>p_reel_qoe_rows([$row+['user_id'=>1]]),400,'QoE identifier field denied');
+q('DELETE FROM mv_post_reel_qoe');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
 $retries=0;

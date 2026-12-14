@@ -480,15 +480,46 @@ function reelWatchRetryDelay(attempt,retryAfter,now){
  const raw=typeof retryAfter==='string'?retryAfter.trim():'',seconds=/^\d{1,8}$/.test(raw)?Number(raw)*1000:raw?Date.parse(raw)-now:0;
  return Math.max(Math.min(1800000,Math.max(0,Number.isFinite(seconds)?seconds:0)),Math.min(60000,1000*2**Math.min(6,Math.max(0,attempt-1))));
 }
+// QoE remains transient, separate from watch history. No Reel/user IDs.
+function reelQoeNetwork(connection,sample,now){
+ const policy=reelPreloadPolicy(connection,sample,now);
+ if(policy.low)return 'slow';if(policy.depth===2)return 'fast';
+ return connection?.effectiveType||connection?.downlink>0||sample&&now-sample.at<=45000?'normal':'unknown';
+}
+function reelQoeNew(quality,network,now,selectedAt=now){
+ return {quality,network,started:Math.min(now,Math.max(now-30000,selectedAt)),first:null,stalls:0,stallMs:0,stallAt:null,frames:0,dropped:0,lastFrames:null,lastDropped:null}
+}
+function reelQoeFrame(s,now){if(s&&s.first===null)s.first=Math.max(0,Math.min(30000,Math.round(now-s.started)))}
+function reelQoeTick(s,now,eligible,buffering,quality){
+ if(!s)return;
+ if(s.stallAt!==null&&(!eligible||!buffering)){s.stallMs=Math.min(600000,s.stallMs+Math.max(0,Math.min(30000,now-s.stallAt)));s.stallAt=null}
+ if(eligible&&buffering&&s.stallAt===null&&s.stalls<20){s.stalls++;s.stallAt=now}
+ const total=quality?.totalVideoFrames,dropped=quality?.droppedVideoFrames;
+ if(Number.isFinite(total)&&Number.isFinite(dropped)&&total>=0&&dropped>=0){
+  if(eligible&&s.lastFrames!==null&&total>=s.lastFrames&&dropped>=s.lastDropped){
+   const delta=Math.min(72000-s.frames,Math.max(0,total-s.lastFrames));s.frames+=delta;s.dropped+=Math.min(delta,Math.max(0,dropped-s.lastDropped))
+  }
+  s.lastFrames=total;s.lastDropped=dropped
+ }
+}
+function reelQoeRow(s,now){
+ reelQoeTick(s,now,false,false,null);
+ return {quality:s.quality,network:s.network,plays:1,first_frames:s.first===null?0:1,ttff_ms:s.first??0,stalls:s.stalls,stall_ms:Math.round(s.stallMs),frames:Math.round(s.frames),dropped:Math.round(s.dropped)}
+}
+function reelQoeMerge(a,b){
+ if(!a)return {...b};const out={...a};
+ for(const k of ['plays','first_frames','ttff_ms','stalls','stall_ms','frames','dropped'])out[k]+=b[k];
+ return out
+}
 function createReelWatchQueue({send,now=Date.now,online=()=>true,same=()=>true,persist=()=>{},report=()=>{},initial=[]}){
  const pending=new Map();let running=false,blockedUntil=0,disposed=false;
  const eventKey=e=>e.action+':'+e.body.session;
  function validEvent(e){
-  const b=e?.body;return !!b&&typeof b.session==='string'&&/^[a-f0-9]{32}$/.test(b.session)&&Number.isInteger(b.generation)&&b.generation>=0&&b.generation<=4294967295&&Number.isFinite(e.created)&&e.created<=now()+1000&&e.created>now()-1800000&&
+  const b=e?.body;if(e?.action==='p_reel_qoe')return !!b&&typeof b.session==='string'&&/^[a-f0-9]{32}$/.test(b.session)&&Number.isInteger(b.generation)&&Array.isArray(b.rows)&&b.rows.length>0&&b.rows.length<=12&&Number.isFinite(e.created)&&e.created>now()-1800000;return !!b&&typeof b.session==='string'&&/^[a-f0-9]{32}$/.test(b.session)&&Number.isInteger(b.generation)&&b.generation>=0&&b.generation<=4294967295&&Number.isFinite(e.created)&&e.created<=now()+1000&&e.created>now()-1800000&&
    (e.action==='p_reel_watch_start'&&typeof b.pk==='string'&&/^[A-Za-z0-9]{11}$/.test(b.pk)||e.action==='p_reel_watch'&&Number.isInteger(b.seq)&&b.seq>=1&&b.seq<=1000&&Number.isInteger(b.watch_ms)&&b.watch_ms>=0&&b.watch_ms<=600000);
  }
- for(const e of (Array.isArray(initial)?initial:[]).slice(0,256)){if(!validEvent(e))continue;pending.set(eventKey(e),{action:e.action,body:{...e.body},created:e.created,attempt:Math.max(0,Math.min(30,Number(e.attempt)||0)),retryAt:Math.min(now()+1800000,Math.max(0,Number(e.retryAt)||0))})}
- function save(){if(!disposed&&same())persist([...pending.values()].map(({action,body,created,attempt,retryAt})=>({action,body,created,attempt,retryAt})))}
+ for(const e of (Array.isArray(initial)?initial:[]).slice(0,256)){if(e.action==='p_reel_qoe'||!validEvent(e))continue;pending.set(eventKey(e),{action:e.action,body:{...e.body},created:e.created,attempt:Math.max(0,Math.min(30,Number(e.attempt)||0)),retryAt:Math.min(now()+1800000,Math.max(0,Number(e.retryAt)||0))})}
+ function save(){if(!disposed&&same())persist([...pending.values()].filter(e=>e.action!=='p_reel_qoe').map(({action,body,created,attempt,retryAt})=>({action,body,created,attempt,retryAt})))}
  function remove(k,e,reason){if(pending.get(k)!==e)return;pending.delete(k);if(reason){report(reason);e.complete?.(null)}}
  function prune(){for(const [k,e] of pending)if(e.created<=now()-1800000)remove(k,e,'watch event expired');save()}
  function enqueue(action,body,complete){
@@ -512,6 +543,7 @@ function createReelWatchQueue({send,now=Date.now,online=()=>true,same=()=>true,p
     save();
    }catch(ex){
     if(disposed||!same())break;const current=pending.get(k);if(!current)continue;
+    if(e.action==='p_reel_qoe'){remove(k,current,null);save();continue}
     if(ex?.status===429||!ex?.status||ex.status>=500){
      current.attempt++;const wait=reelWatchRetryDelay(current.attempt,ex?.retryAfter,now());current.retryAt=now()+wait;
      // The hard per-post/day cap is not a global throttle for unrelated Reels.
@@ -652,7 +684,7 @@ function reelVisibleSlot(scroller,entries,endCard){
 function reelsView(pane,stamp,cfg,fresh=false){
  d.body.dataset.postRoute='reels';const root=node('section','mp-reels'),header=node('header','mp-reels-head'),title=node('h2','','Reels'),reload=btn('↻',()=>{reelDispose?.();reelsView(pane,stamp,cfg,true)},'mp-icon');reload.setAttribute('aria-label','Refresh reels');const reset=btn('⋯',resetRecommendations,'mp-icon');reset.setAttribute('aria-label','Reels recommendation settings');const actions=node('div','mp-actions'),quality=btn('Auto',qualityMenu,'mp-reel-quality');quality.setAttribute('aria-label','Reel video quality');actions.append(quality,reset,reload);header.append(title,actions);const scroller=node('div','mp-reel-scroll'),state=node('p','mp-reel-state','Loading reels…');state.setAttribute('role','status');root.append(header,scroller,state);pane.replaceChildren(root);if(!cfg?.reels){state.textContent='Reels are not enabled yet';return}
  let cursor=null,mode='ranked',busy=false,done=false,closed=false,current=-1,muted=true,soundUnlocked=false,started=false,viewTimer=0,frame=0,watchGeneration=null,watchTimer=0,bufferTimer=0,preference='auto',loadBlocked=false,feedAnchor=null,endCard=null;const watchAccount=me?.id,watchAccountGeneration=accountGeneration,routeHash=location.hash,requested=reelRouteKey(routeHash);let returnState=fresh?null:reelReturnState(history.state,routeHash,watchAccount,watchAccountGeneration,Date.now());const commentBack=!fresh&&history.state?.mpCommentReturn?.route===routeHash&&history.state.mpCommentReturn.account===watchAccount&&valid(history.state.mpCommentReturn.pk)?history.state.mpCommentReturn:null;let initialKey=requested===undefined?undefined:(commentBack?.pk||returnState?.pk||requested),initialDone=requested!==undefined&&!initialKey,lastCheckpoint=0;if(fresh)try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}let soundWanted=reelSoundRead(watchAccount,()=>localStorage);const entries=[],seen=new Set(),pool=createReelVideoPool(()=>node('video','mp-reel-video')),connection=navigator.connection,watchQueue=reelWatchChannelFor(watchAccount,watchAccountGeneration);const alive=()=>!closed&&epoch===stamp&&root.isConnected&&location.hash===routeHash&&me?.id===watchAccount&&accountGeneration===watchAccountGeneration;
- let throughput=null,mediaTimingObserver=null,slideObserver=null,consecutiveFailures=0;
+ let throughput=null,mediaTimingObserver=null,slideObserver=null,consecutiveFailures=0;const qoeRows=new Map();let qoeLastFlush=performance.now(),qoeDebug=null;
  const preloadPolicy=()=>reelPreloadPolicy(connection,throughput,performance.now(),preference,navigator.onLine!==false);
  // Resource Timing is optional (some Safari versions omit video transfers).
  // Observe only this route's current, account-bound Reel media requests.
@@ -665,6 +697,35 @@ function reelsView(pane,stamp,cfg,fresh=false){
   }});
   mediaTimingObserver.observe({entryTypes:['resource']})
  }catch{mediaTimingObserver?.disconnect();mediaTimingObserver=null}
+ if(new URLSearchParams(location.search).get('reeldebug')==='1'){qoeDebug=node('output','mp-reel-debug');qoeDebug.setAttribute('aria-hidden','true');root.append(qoeDebug)}
+ function qoeStart(x,q){
+  if((!cfg.reel_qoe&&!qoeDebug)||!x.authorized||entries[current]!==x||d.hidden)return;
+  if(x.qoe?.quality===q)return;finishQoe(x);
+  const now=performance.now();x.qoe=reelQoeNew(q,reelQoeNetwork(connection,throughput,now),now,x.qoeSelectedAt??now);x.qoeSelectedAt=null;
+  if(x.cardEl.classList.contains('mp-reel-frame-ready'))reelQoeFrame(x.qoe,now)
+ }
+ function qoeTick(){
+  const x=entries[current],v=x?.video,s=x?.qoe,now=performance.now();
+  if(s&&v){let stats=null;try{stats=v.getVideoPlaybackQuality?.()}catch{}
+   const eligible=alive()&&x.authorized&&!d.hidden&&!x.pausedByUser()&&!reelSheetBlocks(dialog,v)&&!v.paused&&!v.seeking&&!x.seekIntent&&!x.restore;
+   reelQoeTick(s,now,eligible,s.first!==null&&v.readyState<3,stats)
+  }
+  if(qoeDebug)qoeDebug.textContent='QoE '+(x?.loaded||'—')+' · '+reelQoeNetwork(connection,throughput,now)+' · TTFF '+(s?.first??'—')+' ms · stalls '+(s?.stalls??0)+' / '+Math.round((s?.stallMs??0)+(s?.stallAt!=null?now-s.stallAt:0))+' ms · dropped '+(s?.dropped??0)+'/'+(s?.frames??0)+' · videos '+pool.count;
+  if(now-qoeLastFlush>=5000)flushQoe()
+ }
+ function finishQoe(x){
+  if(!x?.qoe)return;const row=reelQoeRow(x.qoe,performance.now());x.qoe=null;
+  if(!cfg.reel_qoe)return;
+  const k=row.quality+':'+row.network,old=qoeRows.get(k);
+  if(old?.plays>=20)flushQoe();qoeRows.set(k,reelQoeMerge(qoeRows.get(k),row))
+ }
+ function flushQoe(){
+  qoeLastFlush=performance.now();if(!qoeRows.size)return;
+  const rows=[...qoeRows.values()];qoeRows.clear();
+  if(!cfg.reel_qoe||me?.id!==watchAccount||accountGeneration!==watchAccountGeneration)return;
+  // At-most-once attempt: uncertain delivery is dropped rather than counted twice.
+  if(watchQueue.enqueue('p_reel_qoe',{session:key(),generation:watchGeneration??0,rows}))watchQueue.flush()
+ }
  const resumeSheet=()=>{if(alive())sync(true)};
  const slotNode=x=>x.cardEl.isConnected?x.cardEl:x.placeholder;
  const slotIndex=el=>el===endCard?entries.length:entries.findIndex(x=>slotNode(x)===el);
@@ -686,7 +747,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
 
  function checkpoint(force=false){if(!alive()||!initialDone)return;const x=entries[current],now=Date.now();if(!x||!x.video||!x.authorized||!force&&now-lastCheckpoint<2000)return;const time=x.seekIntent?.time??x.resumeAt??x.restore?.time??x.video.currentTime;if(!Number.isFinite(time))return;try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:{route:routeHash,account:watchAccount,generation:watchAccountGeneration,pk:x.p.pk,time:Math.min(120,Math.max(0,time)),paused:x.manualPause(),saved:now}}),'',location.href);lastCheckpoint=now}catch{}}
  root.addEventListener('click',()=>checkpoint(true),true);reelSheetLifecycle=resumeSheet;const resizeReels=()=>{if(!alive())return;const x=entries[current];if(x){virtualize(current);scroller.scrollTop+=slotNode(x).getBoundingClientRect().top-scroller.getBoundingClientRect().top}sync(true)};window.addEventListener('resize',resizeReels);
- reelDispose=()=>{checkpoint(true);if(reelSheetLifecycle===resumeSheet)reelSheetLifecycle=null;for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;slideObserver?.disconnect();slideObserver=null;mediaTimingObserver?.disconnect();mediaTimingObserver=null;throughput=null;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);window.removeEventListener('resize',resizeReels);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)recycleBuffer(x);if(active&&root.contains(active))active=null};
+ reelDispose=()=>{checkpoint(true);for(const x of entries)finishQoe(x);flushQoe();if(reelSheetLifecycle===resumeSheet)reelSheetLifecycle=null;for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;slideObserver?.disconnect();slideObserver=null;mediaTimingObserver?.disconnect();mediaTimingObserver=null;throughput=null;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);window.removeEventListener('resize',resizeReels);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);for(const x of entries)recycleBuffer(x);if(active&&root.contains(active))active=null};
 
 
  function qualityMenu(){
@@ -701,16 +762,16 @@ function reelsView(pane,stamp,cfg,fresh=false){
   dialog?.addEventListener('mp-close',()=>queueMicrotask(()=>sync(true)),{once:true})
  }
  function releaseBuffer(x){
-  if(!x)return;x.cancelGesture?.();x.ticket=(x.ticket||0)+1;x.authorized=false;x.pending=false;x.pendingKind=null;clearTimeout(x.stallTimer);x.stallTimer=0;x.restore=null;x.seekIntent=null;x.clockProbe=null;x.sourceStarted=null;x.failureSince=null;x.failurePosition=null;x.stableSince=null;x.stallEpisode=false;x.resetFirstFrame?.(true);const v=x.video;if(!v){x.loaded=null;return}v.pause();if(v.hasAttribute('src')){v.removeAttribute('src');v.load()}v.removeAttribute('poster');x.loaded=null;
+  if(!x)return;finishQoe(x);x.cancelGesture?.();x.ticket=(x.ticket||0)+1;x.authorized=false;x.pending=false;x.pendingKind=null;clearTimeout(x.stallTimer);x.stallTimer=0;x.restore=null;x.seekIntent=null;x.clockProbe=null;x.sourceStarted=null;x.failureSince=null;x.failurePosition=null;x.stableSince=null;x.stallEpisode=false;x.resetFirstFrame?.(true);const v=x.video;if(!v){x.loaded=null;return}v.pause();if(v.hasAttribute('src')){v.removeAttribute('src');v.load()}v.removeAttribute('poster');x.loaded=null;
  }
  function recycleBuffer(x){if(!x)return;resetWatch(x);releaseBuffer(x);const v=x.video;if(!v)return;if(active===v)active=null;x.unbindVideo();pool.release(x)}
  function acquireBuffer(x){if(!x)return null;if(x.video)return x.video;let v=pool.acquire(x);if(!v){const victim=reelPoolVictim(entries,current,x);if(victim){recycleBuffer(victim);victim.prefetchFailed=false;v=pool.acquire(x)}}if(v)x.bindVideo(v);return v}
  function setReelSound(next,remember=false){muted=next;if(remember){soundWanted=!muted;reelSoundWrite(watchAccount,soundWanted,()=>localStorage)}for(const e of entries){if(e.video)e.video.muted=muted;e.paint()}}
  function playActive(x){if(alive()&&entries[current]===x&&x.authorized&&x.video&&!d.hidden&&!reelSheetBlocks(dialog,x.video)&&!x.pausedByUser()&&x.video.hasAttribute('src')&&!x.restore&&!x.seekIntent)x.video.play().catch(()=>{})}
  function setSource(x,q,activeMode,keepPosition=false){
-  const v=x.video;if(x.loaded===q&&v.hasAttribute('src')){if(activeMode)playActive(x);x.revealFirstFrame?.();return}
-  const intended=x.seekIntent?.time??x.resumeAt??x.restore?.time;const time=Number.isFinite(intended)?intended:keepPosition&&Number.isFinite(v.currentTime)?v.currentTime:0;resetWatch(x);v.pause();clearTimeout(x.stallTimer);x.stallTimer=0;x.seekIntent=null;x.stallEpisode=false;x.stableSince=null;x.lastSwitch=performance.now();x.loaded=q;x.restore=time>0?{time,active:activeMode}:null;
-  x.resetFirstFrame?.(false);x.failureSince=null;x.failurePosition=null;x.sourceStarted=performance.now();v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q+'&reel=1';v.load();if(activeMode&&!x.restore)playActive(x)
+  const v=x.video;if(x.loaded===q&&v.hasAttribute('src')){if(activeMode){qoeStart(x,q);playActive(x)}x.revealFirstFrame?.();return}
+  finishQoe(x);const intended=x.seekIntent?.time??x.resumeAt??x.restore?.time;const time=Number.isFinite(intended)?intended:keepPosition&&Number.isFinite(v.currentTime)?v.currentTime:0;resetWatch(x);v.pause();clearTimeout(x.stallTimer);x.stallTimer=0;x.seekIntent=null;x.stallEpisode=false;x.stableSince=null;x.lastSwitch=performance.now();x.loaded=q;x.restore=time>0?{time,active:activeMode}:null;
+  x.resetFirstFrame?.(false);x.failureSince=null;x.failurePosition=null;x.sourceStarted=performance.now();v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q+'&reel=1';v.load();if(activeMode){qoeStart(x,q);if(!x.restore)playActive(x)}
  }
  async function activate(x,activeMode,keepPosition=false,target=null){
   if(!alive()||d.hidden||!x||!acquireBuffer(x))return;if(x.pending&&x.pendingKind===(activeMode?'active':'next'))return;
@@ -792,7 +853,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function sampleWatch(){const x=entries[current];if(!x)return;if(!eligible(x)){if(!eligibleBeforeSeek(x))resetWatch(x);return}if(!x.watch){beginWatch(x);return}const w=x.watch;if(!w.ready||w.invalid)return;const now=performance.now(),pos=x.video.currentTime,dt=now-w.clock;
   if(w.position!==null){const delta=reelWatchDelta(w.position,pos,dt,w.duration/1000);w.watch=Math.min(w.duration*5,600000,w.watch+delta);}w.position=pos;w.clock=now;flushWatch(x)
  }
- function pagehide(){checkpoint(true);const selected=entries[current];if(selected&&selected.authorized){const time=selected.seekIntent?.time??selected.resumeAt??selected.restore?.time??selected.video.currentTime;if(Number.isFinite(time)&&time>0)selected.resumeAt=Math.min(120,time)}for(const x of entries)recycleBuffer(x);watchQueue.flush()}
+ function pagehide(){checkpoint(true);const selected=entries[current];if(selected&&selected.authorized){const time=selected.seekIntent?.time??selected.resumeAt??selected.restore?.time??selected.video.currentTime;if(Number.isFinite(time)&&time>0)selected.resumeAt=Math.min(120,time)}for(const x of entries)recycleBuffer(x);flushQoe();watchQueue.flush()}
  function seekTo(x,time,retried=false){
   if(!alive()||entries[current]!==x||!x.authorized||d.hidden)return;
   const v=x.video,target=reelSeekTarget(time,v.duration);if(target===null)return;
@@ -842,7 +903,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   if(action==='skip'){consecutiveFailures++;toast('Video could not play. Skipping to next Reel.');const next=current+1;virtualize(next);slotNode(entries[next]).scrollIntoView({block:'start',behavior:'instant'});sync(false,next)}
   else if(!hasNext&&!done&&!loadBlocked)load()
  }
- watchTimer=setInterval(()=>{settleSeek();recoverFrozenClock();recoverPlayback();sampleWatch();checkpoint()},250);window.addEventListener('pagehide',pagehide);
+ watchTimer=setInterval(()=>{settleSeek();recoverFrozenClock();recoverPlayback();qoeTick();sampleWatch();checkpoint()},250);window.addEventListener('pagehide',pagehide);
  function append(p,resume=null){const m=p.media?.[0];if(!m||Number(m.kind)!==1||p.media.length!==1||Number(p.sensitive)||seen.has(p.pk))return;seen.add(p.pk);const cardEl=node('article','mp-reel');let video=null;cardEl.dataset.pk=p.pk;
  const cover=node('div','mp-reel-first-frame'),preview=node('img','mp-reel-preview'),posterLayer=node('img','mp-reel-poster');cover.setAttribute('aria-hidden','true');preview.alt=posterLayer.alt='';preview.decoding=posterLayer.decoding='async';preview.draggable=posterLayer.draggable=false;
  const previewData=reelPreviewData(p,m);if(previewData)preview.src=previewData;else preview.hidden=true;posterLayer.hidden=true;cover.append(preview,posterLayer);
@@ -863,7 +924,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function revealFirstFrame(){
   const v=video,token=entry.sourceStarted,sequence=frameSequence;
   if(!v||!reelFrameReady(entry,v,token,alive()&&!d.hidden)||cardEl.classList.contains('mp-reel-frame-ready')||frameTimer!==null||firstFrameCallback!==null)return;
-  const reveal=()=>{if(sequence!==frameSequence)return;clearTimeout(frameTimer);frameTimer=null;if(firstFrameCallback!==null&&v.cancelVideoFrameCallback)try{v.cancelVideoFrameCallback(firstFrameCallback)}catch{}firstFrameCallback=null;if(reelFrameReady(entry,v,token,alive()&&!d.hidden))cardEl.classList.add('mp-reel-frame-ready')};
+  const reveal=()=>{if(sequence!==frameSequence)return;clearTimeout(frameTimer);frameTimer=null;if(firstFrameCallback!==null&&v.cancelVideoFrameCallback)try{v.cancelVideoFrameCallback(firstFrameCallback)}catch{}firstFrameCallback=null;if(reelFrameReady(entry,v,token,alive()&&!d.hidden)){cardEl.classList.add('mp-reel-frame-ready');reelQoeFrame(entry.qoe,performance.now())}};
   // Prefer a presented frame while playing; a bounded decoded-frame fallback
   // also works on paused preloads and browsers without the presentation API.
   if(typeof v.requestVideoFrameCallback==='function'&&!v.paused)try{firstFrameCallback=v.requestVideoFrameCallback(reveal)}catch{}
@@ -905,7 +966,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  rail.append(heart,comment,share,save,sound,details);cardEl.append(cover,info,rail,retry,playback,progress,feedback,burst,hint);const placeholder=node('div','mp-reel-placeholder');placeholder.dataset.pk=p.pk;placeholder.setAttribute('aria-hidden','true');const entry={p,placeholder,video:null,bindVideo,unbindVideo,resetFirstFrame,clearPreview,showPoster,revealFirstFrame,cardEl,paint,m,retry,resumeAt:resume?.time>0?resume.time:null,manualPause:()=>manuallyPaused,openComments:focus=>{comments(p,node('article'),focus,sheetPlayback);afterDialog()},pausedByUser:()=>manuallyPaused||holding,cancelGesture,ticket:0,authorized:false,loaded:null,stalls:0};entries.push(entry);const [lo,hi]=reelVirtualWindow(entries.length,Math.max(0,current));const mount=entries.length-1>=lo&&entries.length-1<hi?cardEl:placeholder;scroller.insertBefore(mount,endCard);slideObserver?.observe(mount);paint()}
  function sync(force=false,observed=null){
   if(!alive()||!initialDone||!entries.length)return;const slot=reelSheetOwns(dialog,entries[current]?.video)?current:Number.isInteger(observed)?observed:slideObserver&&current>=0?current:reelVisibleSlot(scroller,entries,endCard);if(endCard&&slot>=entries.length){const prev=entries[current];resetWatch(prev);if(prev){prev.cancelGesture?.();prev.authorized=false;prev.video?.pause()}current=-1;clearTimeout(viewTimer);for(const x of entries)recycleBuffer(x);virtualize(entries.length-1);return}const best=Math.max(0,Math.min(entries.length-1,slot)),changed=best!==current;
-  if(changed){const prev=entries[current];resetWatch(prev);if(prev){prev.cancelGesture?.();prev.authorized=false;prev.video?.pause();if(prev.pending)releaseBuffer(prev)}current=best;entries[current].recoveryAttempts=0;entries[current].failurePending=false;entries[current].failedPlayback=false;entries[current].clockProbe=null;entries[current].clockRetried=false;entries[current].seekRetry=false;entries[current].stallTimes=[];entries[current].stableSince=null;entries[current].stallEpisode=false}
+  if(changed){const prev=entries[current];finishQoe(prev);resetWatch(prev);if(prev){prev.cancelGesture?.();prev.authorized=false;prev.video?.pause();if(prev.pending)releaseBuffer(prev)}current=best;entries[current].qoeSelectedAt=performance.now();entries[current].recoveryAttempts=0;entries[current].failurePending=false;entries[current].failedPlayback=false;entries[current].clockProbe=null;entries[current].clockRetried=false;entries[current].seekRetry=false;entries[current].stallTimes=[];entries[current].stableSince=null;entries[current].stallEpisode=false}
   virtualize(current);const x=entries[current];if(changed)quality.title='Current quality: '+reelQualityLabel(x.loaded);if(d.hidden){maintainBuffers();return}if(!acquireBuffer(x))return;
   if(reelSheetBlocks(dialog,x.video)){x.cancelGesture?.();x.video.pause()}else if(!x.failedPlayback&&(changed||force||!x.loaded&&!x.pending&&x.retry.hidden)){if(changed||!x.authorized)activate(x,true);else playActive(x)}
   maintainBuffers();if(changed){clearTimeout(viewTimer);viewTimer=setTimeout(()=>{if(alive()&&!d.hidden&&entries[current]===x&&x.video&&!x.video.paused)record(x.p.pk)},1700)}

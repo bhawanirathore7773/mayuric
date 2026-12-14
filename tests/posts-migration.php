@@ -11,7 +11,7 @@ $mode=$argv[1]??'';
 if($mode==='--worker'){q('USE mayuric_rehearsal');posts_init(true);check(p_migration_ready(),'concurrent migration worker ready');exit;}
 if($mode==='--verify-restore'){
  q('USE mayuric_rehearsal_restore');
- check(p_migration_ready()&&!p_migration_issues(),'restored schema passes V18 preflight');
+ check(p_migration_ready()&&!p_migration_issues(),'restored schema passes V19 preflight');
  check(q("SELECT caption FROM mv_posts WHERE pk='Rehearsal01'")->fetchColumn()==='Preserve this post','backup restores post');
  check(q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel','backup restores legacy account');
  check((int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1,'backup restores moderation backfill');
@@ -24,8 +24,8 @@ if($mode!=='--upgrade')throw new RuntimeException('Expected --upgrade or --verif
 // Reconstruct additive table prefixes from the cumulative checked-in DDL and
 // documented version boundaries. Not a claim of historical schema equality.
 $ddl=array_values(array_filter(array_map('trim',explode(';',p_migration_sql()))));
-$counts=[1=>17,2=>20,3=>21,4=>23,5=>24,6=>27,7=>28,8=>30,9=>34,10=>35,11=>36,12=>37,13=>37,14=>38,15=>40,16=>43,17=>45,18=>46];
-check(count($ddl)===46,'cumulative table inventory matches version rehearsal map');
+$counts=[1=>17,2=>20,3=>21,4=>23,5=>24,6=>27,7=>28,8=>30,9=>34,10=>35,11=>36,12=>37,13=>37,14=>38,15=>40,16=>43,17=>45,18=>46,19=>47];
+check(count($ddl)===47,'cumulative table inventory matches version rehearsal map');
 foreach($counts as $version=>$count){
  q('DROP DATABASE IF EXISTS mayuric_rehearsal');
  q('CREATE DATABASE mayuric_rehearsal CHARACTER SET utf8mb4');q('USE mayuric_rehearsal');
@@ -51,7 +51,7 @@ foreach($counts as $version=>$count){
   foreach($workers as [$proc,$pipes]){$out=stream_get_contents($pipes[1]);$stderr=stream_get_contents($pipes[2]);fclose($pipes[1]);fclose($pipes[2]);check(proc_close($proc)===0&&$stderr===''&&strpos($out,'PASS concurrent migration worker ready')!==false,'parallel migration worker completes safely');}
  }
  posts_init(true);posts_init(true);
- check(p_migration_ready()&&!p_migration_issues()&&!p_enabled()&&q("SELECT caption FROM mv_posts WHERE pk='Rehearsal01'")->fetchColumn()==='Preserve this post'&&q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel'&&(int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1&&(int)q('SELECT COUNT(*) FROM mv_post_reacts')->fetchColumn()===1,'V'.$version.' to V18 preserves fixture and disabled flag on repeated migration');
+ check(p_migration_ready()&&!p_migration_issues()&&!p_enabled()&&q("SELECT caption FROM mv_posts WHERE pk='Rehearsal01'")->fetchColumn()==='Preserve this post'&&q('SELECT name FROM users WHERE id=1')->fetchColumn()==='Legacy sentinel'&&(int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1&&(int)q('SELECT COUNT(*) FROM mv_post_reacts')->fetchColumn()===1,'V'.$version.' to V19 preserves fixture and disabled flag on repeated migration');
 }
 q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");posts_init(true);check(p_enabled(),'already enabled flag preserved by idempotent initialization');
 q("UPDATE settings SET v='0' WHERE k='mv_posts_enabled'");check(!p_enabled(),'disable preserves database data');
