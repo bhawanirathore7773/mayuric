@@ -216,3 +216,5 @@ Phase 3.6 optional rollout: `mv_reel_session_on=0` by default, enable only after
 Phase 3.7 exploration pilot: `mv_reel_explore_on=0` by default; enable only after prerequisite flags, CI and staging verification. No migration or deployment. Disable flag to stop new reserved exploration allocations; existing frozen pages remain replayable under visibility gates.
 
 Phase 3.8: `mv_reel_diverse_on=0` by default. Enable only with adaptive ranker and validated CI/staging. No migration; frozen discovery JSON stores internal per-item diversity metadata until normal expiry. Disable flag for rollback. No deployment.
+
+Phase 3.9: `mv_reel_controls_on=0` default, requires Ranker V2; bounded per-user `mra:` preferences in settings. No migration. Enable after CI and staging; rollback by disabling flag, preserve data. JS 119; no deployment.

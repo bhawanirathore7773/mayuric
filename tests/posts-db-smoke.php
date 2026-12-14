@@ -858,7 +858,20 @@ $fatigueSession=action(970,'p_reels_start',[]);$fatiguePage=action(970,'p_reels'
 check(!in_array($tabKeys[971],array_column($fatiguePage['items'],'pk'),true),'Recent impressions/watches excluded');
 $fatigueFrozen=json_decode(q('SELECT ranked FROM mv_post_discovery WHERE token=?',[explode(':',$fatigueSession['cursor'])[0]])->fetchColumn(),true);
 $history=[];foreach($fatigueFrozen as $entry){if(!isset($entry['diversity_meta']))break;check(p_reel_diversity_allows($entry['diversity_meta'],$history),'Delivered diversity invariant');$history[]=$entry['diversity_meta'];}
-q("UPDATE settings SET v='0' WHERE k IN ('mv_reel_diverse_on','mv_reel_explore_on','mv_reel_session_on','mv_reel_rank_on','mv_reel_sources_on')");
+check(!p_reel_controls_enabled(),'Algorithm controls default off');
+q("INSERT INTO settings(k,v) VALUES('mv_reel_controls_on','1') ON DUPLICATE KEY UPDATE v='1'");
+check(p_reel_controls_enabled(),'Algorithm controls opt in');
+$algo=action(970,'p_reel_algorithm',null,[]);check($algo['sensitive']==='standard','Standard content default');
+$feedback=action(970,'p_reel_feedback',['pk'=>$tabKeys[971],'scope'=>'creator']);
+check(strlen($feedback['undo'])===32,'Feedback undo token issued');
+check(str_contains(p_reel_control_gate(970),'971'),'Creator exclusion gate applied');
+check(p_reel_control_gate(971)==='','Feedback account isolated');
+action(971,'p_reel_feedback_undo',['undo'=>$feedback['undo']]);check(str_contains(p_reel_control_gate(970),'971'),'Other account cannot undo');
+action(970,'p_reel_feedback_undo',['undo'=>$feedback['undo']]);check(p_reel_control_gate(970)==='','Undo removes only owned preference');
+action(970,'p_reel_sensitive',['level'=>'strict']);check(p_reel_control_read(970)['sensitive']==='strict','Strict preference persisted');
+action(970,'p_reel_sensitive',['level'=>'more'],[],400);
+q('DELETE FROM settings WHERE k IN (?,?)',[p_reel_control_key(970),p_reel_control_key(971)]);
+q("UPDATE settings SET v='0' WHERE k IN ('mv_reel_controls_on','mv_reel_diverse_on','mv_reel_explore_on','mv_reel_session_on','mv_reel_rank_on','mv_reel_sources_on')");
 q('DELETE FROM mv_post_reel_watches WHERE session_key=?',[$watchKey]);
 check(!q('SELECT 1 FROM mv_post_reel_stat_watches WHERE session_key=?',[$watchKey])->fetchColumn(),'Watch checkpoint cascades on expiry/deletion');
 q("UPDATE settings SET v='0' WHERE k='mv_reel_stats_on'");

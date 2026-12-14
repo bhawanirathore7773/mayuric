@@ -926,13 +926,13 @@ function p_discover_where($uid) {
 // Optional Reel-only tabs; Home/Explore ranking is intentionally unchanged.
 function p_reel_tabs_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_tabs_on'")->fetchColumn()==='1';}
 function p_reel_rank_where($uid,$reels){
- if($reels&&p_reel_tabs_enabled())return p_discovery_public_where($uid).' AND p.user_id<>'.(int)$uid;
+ if($reels&&p_reel_tabs_enabled())return p_discovery_public_where($uid).' AND p.user_id<>'.(int)$uid.p_reel_control_gate($uid);
  return p_discover_where($uid);
 }
 function p_reel_social_where($uid,$feed){
  $u=(int)$uid;
  if(!in_array($feed,['following','friends'],true))err('Invalid Reel feed');
- $where=p_discovery_public_where($u).p_reel_filter()." AND p.user_id<>$u AND EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=p.user_id AND f.status=1)";
+ $where=p_discovery_public_where($u).p_reel_filter().p_reel_control_gate($u)." AND p.user_id<>$u AND EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$u AND f.followee_id=p.user_id AND f.status=1)";
  if($feed==='friends')$where.=" AND EXISTS(SELECT 1 FROM follows rf WHERE rf.follower_id=p.user_id AND rf.followee_id=$u AND rf.status=1)";
  return $where;
 }
@@ -1090,7 +1090,7 @@ function p_reel_watch_actions($a,$in,$uid){
  if($a==='p_reel_reset'){
   rl('reelreset:'.$uid,5,3600);$db->beginTransaction();mv_lock_accounts($uid);
   q('INSERT INTO mv_post_reel_epochs(user_id,generation) VALUES(?,1) ON DUPLICATE KEY UPDATE generation=generation+1',[$uid]);
-  q('DELETE FROM mv_post_discovery WHERE user_id=?',[$uid]);$generation=p_reel_epoch($uid);$db->commit();out(['generation'=>$generation]);
+  q('DELETE FROM mv_post_discovery WHERE user_id=?',[$uid]);if(p_reel_controls_enabled()){$prefs=p_reel_control_read($uid);$prefs['interests']=[];p_reel_control_save($uid,$prefs);}$generation=p_reel_epoch($uid);$db->commit();out(['generation'=>$generation]);
  }
  $key=p_key($in['session']??'');$generation=$in['generation']??null;
  if(!is_int($generation)||$generation<0||$generation>4294967295)err('Invalid recommendation generation');
@@ -1123,7 +1123,7 @@ function p_reel_sources_enabled(){return p_reel_tabs_enabled()&&(string)q("SELEC
 function p_reel_follow_expr($uid){$u=(int)$uid;return "EXISTS(SELECT 1 FROM follows rf WHERE rf.follower_id=$u AND rf.followee_id=p.user_id AND rf.status=1)";}
 function p_reel_candidate_sources($uid,$generation,$now,$history,$authors,$tracks){
  $u=(int)$uid;$now=(int)$now;
- $where=p_discovery_public_where($u).p_reel_filter()." AND p.user_id<>$u".p_reel_unseen($u,$generation);
+ $where=p_discovery_public_where($u).p_reel_filter()." AND p.user_id<>$u".p_reel_unseen($u,$generation).p_reel_control_gate($u);
  $follow=p_reel_follow_expr($u);
  $select='SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c,'.$follow.' followed FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where;
  $recent=' ORDER BY p.publish_at DESC,p.id DESC LIMIT 200';
@@ -1184,6 +1184,84 @@ function p_reel_rank_profile($uid,$generation,$now){
  foreach([&$tags,&$audio,&$authors,&$durations,&$badTags,&$badAudio,&$badAuthors,&$badPosts] as &$map){$map=array_filter($map,fn($v)=>$v>0);arsort($map);}unset($map);
  return compact('tags','audio','authors','durations','badTags','badAudio','badAuthors','badPosts');
 }
+// Phase 3.9: bounded account-owned preferences in existing settings storage.
+function p_reel_controls_enabled(){return p_reel_ranker_enabled()&&(string)q("SELECT v FROM settings WHERE k='mv_reel_controls_on'")->fetchColumn()==='1';}
+function p_reel_control_key($uid){return 'mra:'.(int)$uid;}
+function p_reel_control_read($uid){
+ $raw=q('SELECT v FROM settings WHERE k=?',[p_reel_control_key($uid)])->fetchColumn();
+ $v=is_string($raw)?json_decode($raw,true):null;
+ return ['interests'=>is_array($v['interests']??null)?$v['interests']:[],'excluded'=>is_array($v['excluded']??null)?$v['excluded']:[],'sensitive'=>($v['sensitive']??'standard')==='strict'?'strict':'standard'];
+}
+function p_reel_control_save($uid,$prefs){
+ $json=json_encode($prefs,JSON_THROW_ON_ERROR);if(strlen($json)>24000)err('Too many preferences',409);
+ q('INSERT INTO settings(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)',[p_reel_control_key($uid),$json]);
+ // Invalidate only discovery sessions containing Reels; Home/Explore sessions stay intact.
+ foreach(q('SELECT token,ranked FROM mv_post_discovery WHERE user_id=?',[$uid])->fetchAll() as $row){
+  $r=json_decode($row['ranked'],true);if(isset($r[0]['ranker_version']))q('DELETE FROM mv_post_discovery WHERE token=? AND user_id=?',[$row['token'],$uid]);
+ }
+}
+function p_reel_control_gate($uid){
+ if(!p_reel_controls_enabled())return '';$prefs=p_reel_control_read($uid);$where='';
+ // All values stored by validated server mutations; hex literals avoid SQL interpolation hazards.
+ foreach(['reel'=>'p.pk','creator'=>'p.user_id'] as $scope=>$column){
+  $vals=[];foreach($prefs['excluded'] as $item)if(($item['scope']??null)===$scope){$v=(string)$item['value'];if($scope==='creator'&&ctype_digit($v))$vals[]=(string)(int)$v;elseif($scope==='reel'&&preg_match('/^[A-Za-z0-9]{11}$/D',$v))$vals[]="X'".bin2hex($v)."'";}
+  if($vals)$where.=' AND '.$column.' NOT IN ('.implode(',',array_unique($vals)).')';
+ }
+ foreach(['topic'=>['mv_post_tags','tag'],'audio'=>['mv_post_music','track']] as $scope=>[$table,$column]){
+  $vals=[];foreach($prefs['excluded'] as $item)if(($item['scope']??null)===$scope&&is_string($item['value']??null)&&$item['value']!=='')$vals[]="CONVERT(X'".bin2hex($item['value'])."' USING utf8mb4)";
+  if($vals)$where.=' AND NOT EXISTS(SELECT 1 FROM '.$table.' rc WHERE rc.post_id=p.id AND rc.'.$column.' IN ('.implode(',',array_unique($vals)).'))';
+ }
+ // Standard already excludes all marked-sensitive content. Strict also excludes reported content.
+ if($prefs['sensitive']==='strict')$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type='post' AND sr.target_id=p.id AND sr.state=0)";
+ return $where;
+}
+function p_reel_control_profile(&$profile,$uid){
+ if(!p_reel_controls_enabled())return;
+ foreach(p_reel_control_read($uid)['interests'] as $tag=>$mode){if($mode==='remove')unset($profile['tags'][$tag]);elseif($mode==='boost')$profile['tags'][$tag]=3;}
+ arsort($profile['tags']);
+}
+function p_reel_control_action($a,$in,$uid){
+ global $db;if(!p_reels_enabled()||!p_reel_controls_enabled())err('Reel controls unavailable',503);
+ $u=(int)$uid;
+ if($a==='p_reel_algorithm'){
+  $prefs=p_reel_control_read($u);$profile=p_reel_rank_profile($u,p_reel_epoch($u),time());$topics=[];
+  foreach(array_slice($profile['tags'],0,20,true) as $tag=>$weight)$topics[]=['tag'=>$tag,'mode'=>$prefs['interests'][$tag]??'auto'];
+  foreach($prefs['interests'] as $tag=>$mode)if(!in_array($tag,array_column($topics,'tag'),true))$topics[]=['tag'=>$tag,'mode'=>$mode];
+  out(['topics'=>$topics,'sensitive'=>$prefs['sensitive'],'feedback'=>array_values(array_map(fn($r)=>['scope'=>$r['scope'],'label'=>$r['label'],'undo'=>$r['undo']],$prefs['excluded']))]);
+ }
+ if($a==='p_reel_why'){
+  $pk=$_GET['pk']??'';$token=p_key($_GET['rank_token']??'');
+  if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_discovery_public_where($u).p_reel_filter().p_reel_control_gate($u),[$pk])->fetchColumn())err('Reel unavailable',404);
+  $raw=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$token,$u])->fetchColumn();if(!$raw)err('Recommendation expired',404);
+  foreach(json_decode($raw,true,512,JSON_THROW_ON_ERROR) as $r)if($r['pk']===$pk){out(['reasons'=>$r['why_factors']??[],'exploration'=>!empty($r['exploration_slot'])]);}
+  err('Recommendation unavailable',404);
+ }
+ rl('reelcontrols:'.$u,40,60);$db->beginTransaction();mv_lock_accounts($u);$prefs=p_reel_control_read($u);
+ if($a==='p_reel_interest'){
+  $tag=$in['tag']??null;$mode=$in['mode']??null;
+  if(!is_string($tag)||$tag===''||mb_strlen($tag)>60||!in_array($mode,['auto','boost','remove'],true))err('Invalid interest');
+  $profile=p_reel_rank_profile($u,p_reel_epoch($u),time());
+  if(!isset($profile['tags'][$tag])&&!isset($prefs['interests'][$tag]))err('Interest unavailable',404);
+  if($mode==='auto')unset($prefs['interests'][$tag]);else{$prefs['interests'][$tag]=$mode;if(count($prefs['interests'])>60)err('Too many interests',409);}
+ }elseif($a==='p_reel_sensitive'){
+  $level=$in['level']??null;if(!in_array($level,['standard','strict'],true))err('Invalid content level');$prefs['sensitive']=$level;
+ }elseif($a==='p_reel_feedback'){
+  $scope=$in['scope']??null;$pk=$in['pk']??null;
+  if(!in_array($scope,['reel','creator','audio','topic'],true)||!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err('Invalid feedback');
+  $row=q('SELECT p.id,p.pk,p.user_id,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND p.user_id<>? AND '.p_discovery_public_where($u).p_reel_filter(),[$pk,$u])->fetch();if(!$row)err('Reel unavailable',404);
+  if($scope==='reel'){$value=$row['pk'];$label='This reel';}
+  elseif($scope==='creator'){$value=(string)$row['user_id'];$label='@'.$row['username'];}
+  elseif($scope==='audio'){$value=q('SELECT track FROM mv_post_music WHERE post_id=?',[$row['id']])->fetchColumn();if(!$value)err('Audio unavailable',404);$label='This audio';}
+  else{$value=$in['topic']??null;if(!is_string($value)||!q('SELECT 1 FROM mv_post_tags WHERE post_id=? AND tag=?',[$row['id'],$value])->fetchColumn())err('Topic unavailable',404);$label='#'.$value;}
+  foreach($prefs['excluded'] as $r)if($r['scope']===$scope&&(string)$r['value']===(string)$value){$db->commit();out(['undo'=>$r['undo'],'existing'=>true]);}
+  if(count($prefs['excluded'])>=100)err('Too many feedback preferences',409);
+  $undo=bin2hex(random_bytes(16));$prefs['excluded'][]=compact('scope','value','label','undo');p_reel_control_save($u,$prefs);$db->commit();out(['undo'=>$undo,'existing'=>false]);
+ }elseif($a==='p_reel_feedback_undo'){
+  $undo=p_key($in['undo']??'');$prefs['excluded']=array_values(array_filter($prefs['excluded'],fn($r)=>$r['undo']!==$undo));
+ }else err('Invalid control');
+ p_reel_control_save($u,$prefs);$db->commit();out(['ok'=>1]);
+}
+
 function p_reel_rank_match($keys,$map){$best=0;foreach($keys as $key)$best=max($best,(float)($map[$key]??0));return min(1,$best/3);}
 function p_reel_rank_score($f,$weights){
  $score=0;foreach($weights as $k=>$w){$sign=in_array($k,['fast_skip','negative','personal_negative'],true)?-1:1;$score+=$sign*$w*max(0,min(1,(float)($f[$k]??0)));}
@@ -1203,7 +1281,7 @@ function p_reel_rank_rows(&$rows,$profile,$cfg,$now){
    'completion'=>$s['completion_rate'],'watch'=>$s['avg_watch_ratio'],'replay'=>$s['replay_rate'],'share'=>$s['share_rate'],'save'=>$s['save_rate'],'like'=>$s['like_rate'],'freshness'=>p_reel_rank_decay($now-(int)$r['publish_at']),
    'creator_quality'=>($authorQuality[$author]['sum']+2*.325)/($authorQuality[$author]['n']+2),'fast_skip'=>$s['fast_skip_rate'],'negative'=>$s['negative_rate'],
    'personal_negative'=>max(p_reel_rank_match([$id],$profile['badPosts']),p_reel_rank_match([$author],$profile['badAuthors']),p_reel_rank_match($tag,$profile['badTags']),p_reel_rank_match($track,$profile['badAudio']))];
-  $r['score']=p_reel_rank_score($f,$cfg['weights']);$r['reason']=max($f['tag'],$f['creator'],$f['audio'],$f['duration'])>0?'interest':'recent';$r['ranker_version']=$cfg['version'];
+  $r['why_factors']=[];foreach(['tag','creator','audio','duration','completion','watch','replay','share','save','freshness','creator_quality'] as $factor)if(($f[$factor]??0)*($cfg['weights'][$factor]??0)>.15)$r['why_factors'][$factor]=($f[$factor]??0)*($cfg['weights'][$factor]??0);arsort($r['why_factors']);$r['why_factors']=array_slice(array_keys($r['why_factors']),0,3);$r['score']=p_reel_rank_score($f,$cfg['weights']);$r['reason']=max($f['tag'],$f['creator'],$f['audio'],$f['duration'])>0?'interest':'recent';$r['ranker_version']=$cfg['version'];
  }unset($r);
 }
 
@@ -1308,7 +1386,7 @@ function p_reel_session_signals($uid,$generation,$created,$prefix){
 }
 function p_reel_session_visible($uid,$generation,$entries){
  if(!$entries)return [];$keys=array_column($entries,'pk');$ph=implode(',',array_fill(0,count($keys),'?'));$u=(int)$uid;
- return array_column(q('SELECT '.p_select().','.p_reel_follow_expr($u).' followed FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discovery_public_where($u).p_reel_filter().' AND p.user_id<>'.$u.p_reel_unseen($u,$generation),$keys)->fetchAll(),null,'pk');
+ return array_column(q('SELECT '.p_select().','.p_reel_follow_expr($u).' followed FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_discovery_public_where($u).p_reel_filter().' AND p.user_id<>'.$u.p_reel_unseen($u,$generation).p_reel_control_gate($u),$keys)->fetchAll(),null,'pk');
 }
 function p_reel_session_page($uid,$token,$start){
  global $db;$u=(int)$uid;$db->beginTransaction();mv_lock_accounts($u);
@@ -1363,7 +1441,7 @@ function p_discover_start($uid,$reels=false) {
  $tags=[];$authors=[];if(!$reels){$affinity=q('SELECT p.user_id,COUNT(*) weight FROM (SELECT post_id FROM mv_post_reacts WHERE user_id=? ORDER BY post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' GROUP BY p.user_id',[$u])->fetchAll();foreach($affinity as $row)$authors[$row['user_id']]=min(2,.4*(int)$row['weight']);$saved=q('SELECT DISTINCT t.tag FROM (SELECT post_id FROM mv_post_saves WHERE user_id=? ORDER BY post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_tags t ON t.post_id=p.id WHERE '.p_vis($u).' LIMIT 60',[$u])->fetchAll(PDO::FETCH_COLUMN);$history=array_slice(array_unique(array_merge($history,$saved)),0,120);}if($reels){$history=[];$watched=q('SELECT recent.post_id,p.user_id,recent.watch_ms,recent.duration_ms FROM (SELECT post_id,watch_ms,duration_ms FROM mv_post_reel_watches WHERE user_id=? AND generation=? AND updated>=UNIX_TIMESTAMP()-2592000 AND watch_ms>=1000 ORDER BY updated DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id WHERE a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($u).p_reel_filter(),[$u,$generation])->fetchAll();$weights=[];foreach($watched as $w){$weight=min(2,$w['watch_ms']/max(1,$w['duration_ms']));if($weight<.25)continue;$weights[$w['post_id']]=max($weights[$w['post_id']]??0,$weight);$authors[$w['user_id']]=min(3,($authors[$w['user_id']]??0)+$weight);}if($weights){$ph=implode(',',array_fill(0,count($weights),'?'));$history=q('SELECT DISTINCT tag FROM mv_post_tags WHERE post_id IN ('.$ph.') LIMIT 60',array_keys($weights))->fetchAll(PDO::FETCH_COLUMN);}}$interest=array_fill_keys($history,true);
  if($sourcesOn){
   $tracks=[];if(!empty($weights)){$ph=implode(',',array_fill(0,count($weights),'?'));$tracks=q('SELECT DISTINCT track FROM mv_post_music WHERE post_id IN ('.$ph.') LIMIT 60',array_keys($weights))->fetchAll(PDO::FETCH_COLUMN);}
-  if($rankV2){$profile=p_reel_rank_profile($u,$generation,$now);$history=array_keys($profile['tags']);$authors=$profile['authors'];$tracks=array_keys($profile['audio']);}
+  if($rankV2){$profile=p_reel_rank_profile($u,$generation,$now);p_reel_control_profile($profile,$u);$history=array_keys($profile['tags']);$authors=$profile['authors'];$tracks=array_keys($profile['audio']);}
   $rows=p_reel_merge_sources(p_reel_candidate_sources($u,$generation,$now,$history,$authors,$tracks));
  }
  if($rows&&$interest){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));foreach(q('SELECT post_id,tag FROM mv_post_tags WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $t)if(isset($interest[$t['tag']]))$tags[$t['post_id']]=true;}
@@ -1372,7 +1450,7 @@ function p_discover_start($uid,$reels=false) {
  $explore=$adapt&&p_reel_explore_enabled();if($explore)p_reel_explore_classify($rows,$u,$profile,$now);
  usort($rows,fn($a,$b)=>($b['score']<=>$a['score'])?:((int)$b['publish_at']<=>(int)$a['publish_at'])?:((int)$b['id']<=>(int)$a['id']));
  $ranked=[];$last=null;$run=0;$followCount=0;
- while($rows&&count($ranked)<120){if($sourcesOn){$eligible=[];foreach($rows as $idx=>$candidate)if(empty($candidate['followed'])||p_reel_follow_slot(count($ranked)%$pageSize,$followCount))$eligible[]=$idx;if(!$eligible)break;$i=$eligible[0];$reserved=false;if($explore&&p_reel_explore_slot(count($ranked)%$pageSize,false)){$best=-1;foreach($eligible as $idx)if(isset($rows[$idx]['explore_priority'])&&empty($rows[$idx]['followed'])&&($run<2||(string)$rows[$idx]['user_id']!==$last)&&$rows[$idx]['explore_priority']>$best){$i=$idx;$best=$rows[$idx]['explore_priority'];$reserved=true;}}if(!$reserved&&$run>=2&&(string)$rows[$i]['user_id']===$last)foreach($eligible as $idx)if((string)$rows[$idx]['user_id']!==$last){$i=$idx;break;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$followCount+=!empty($r['followed'])?1:0;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[])+($explore&&isset($r['explore_priority'])?['explore_priority'=>$r['explore_priority']]:[]);if(count($ranked)%$pageSize===0)$followCount=0;continue;}$i=0;if($run>=2&&(string)$rows[0]['user_id']===$last){while($i<count($rows)&&(string)$rows[$i]['user_id']===$last)$i++;if($i===count($rows))$i=0;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[])+($explore&&isset($r['explore_priority'])?['explore_priority'=>$r['explore_priority']]:[]);}
+ while($rows&&count($ranked)<120){if($sourcesOn){$eligible=[];foreach($rows as $idx=>$candidate)if(empty($candidate['followed'])||p_reel_follow_slot(count($ranked)%$pageSize,$followCount))$eligible[]=$idx;if(!$eligible)break;$i=$eligible[0];$reserved=false;if($explore&&p_reel_explore_slot(count($ranked)%$pageSize,false)){$best=-1;foreach($eligible as $idx)if(isset($rows[$idx]['explore_priority'])&&empty($rows[$idx]['followed'])&&($run<2||(string)$rows[$idx]['user_id']!==$last)&&$rows[$idx]['explore_priority']>$best){$i=$idx;$best=$rows[$idx]['explore_priority'];$reserved=true;}}if(!$reserved&&$run>=2&&(string)$rows[$i]['user_id']===$last)foreach($eligible as $idx)if((string)$rows[$idx]['user_id']!==$last){$i=$idx;break;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$followCount+=!empty($r['followed'])?1:0;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[])+($explore&&isset($r['explore_priority'])?['explore_priority'=>$r['explore_priority']]:[])+($reels&&isset($r['why_factors'])?['why_factors'=>$r['why_factors']]:[]);if(count($ranked)%$pageSize===0)$followCount=0;continue;}$i=0;if($run>=2&&(string)$rows[0]['user_id']===$last){while($i<count($rows)&&(string)$rows[$i]['user_id']===$last)$i++;if($i===count($rows))$i=0;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']]+($reels?['ranker_version'=>$r['ranker_version']??1]:[])+($adapt?['session_adapt'=>1,'base_score'=>(float)$r['score'],'session_generation'=>$generation]:[])+($explore&&isset($r['explore_priority'])?['explore_priority'=>$r['explore_priority']]:[])+($reels&&isset($r['why_factors'])?['why_factors'=>$r['why_factors']]:[]);}
  $token=bin2hex(random_bytes(16));$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$u]);if($reels&&$generation!==p_reel_epoch($u))err('Refresh Reels',409);
  // Keep only the most recent two prior sessions, plus this one.
  $old=q('SELECT token FROM mv_post_discovery WHERE user_id=? ORDER BY created DESC,token DESC',[$u])->fetchAll(PDO::FETCH_COLUMN);foreach(array_slice($old,2) as $t)q('DELETE FROM mv_post_discovery WHERE token=? AND user_id=?',[$t,$u]);
@@ -1436,7 +1514,7 @@ function p_reel_fallback($uid){
  if($bounds===null)err('Invalid reel feed stage');
  $cursor=$_GET['cursor']??'';if(!is_string($cursor)||($cursor!==''&&!preg_match('/^[0-9]{1,10}:[A-Za-z0-9]{11}$/D',$cursor)))err('Invalid reel feed cursor');
  [$t,$id]=p_cursor($cursor);$u=(int)$uid;$generation=p_reel_epoch($u);
- $where=p_discovery_public_where($u).p_reel_filter();
+ $where=p_discovery_public_where($u).p_reel_filter().p_reel_control_gate($u);
  // A reset starts a new recommendation generation. Within it, older unseen
  // means no meaningful watch recorded, including short completed clips.
  $watch="rw.user_id=$u AND rw.post_id=p.id AND rw.generation=$generation";
@@ -1464,7 +1542,7 @@ function p_search_trending($uid){
 }
 function p_feed_page($a,$uid) {
     [$t,$id]=p_cursor($_GET['cursor']??'');$u=(int)$uid;$where=p_vis($u);$params=[];
-    $discover=in_array($a,['p_explore','p_tag','p_reels_recent','p_search_posts'],true);if($a==='p_reels_recent'){$where.=p_reel_filter();if(p_reel_diversity_enabled())$where.=p_reel_seen_gate($u,p_reel_epoch($u));}
+    $discover=in_array($a,['p_explore','p_tag','p_reels_recent','p_search_posts'],true);if($a==='p_reels_recent'){$where.=p_reel_filter().p_reel_control_gate($u);if(p_reel_diversity_enabled())$where.=p_reel_seen_gate($u,p_reel_epoch($u));}
     if($discover){$where.=' AND a.priv=0 AND p.audience=0 AND p.sensitive=0';if($a==='p_tag'){$tag=p_text($_GET['tag']??'',60);$where.=' AND EXISTS(SELECT 1 FROM mv_post_tags h WHERE h.post_id=p.id AND h.tag=?)';$params[]=mb_strtolower($tag);}}
     if($a==='p_search_posts'){$term=p_search_term($_GET['q']??'');if(mb_strlen($term)<2)return ['items'=>[],'cursor'=>null,'now'=>time()];$where.=' AND a.act=1 AND p.publish_at>UNIX_TIMESTAMP()-2592000 AND LOCATE(?,p.caption)>0';$params[]=$term;}
     $where.=p_home_following($a,$u);
@@ -1823,7 +1901,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary','p_reel_algorithm','p_reel_why'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -1831,10 +1909,11 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_qoe'=>p_reels_enabled()&&p_reel_qoe_enabled(),'reel_events'=>p_reels_enabled()&&p_reel_events_enabled(),'reel_stats'=>p_reels_enabled()&&p_reel_stats_enabled(),'reel_ranker_v2'=>p_reels_enabled()&&p_reel_ranker_enabled(),'reel_session_adapt'=>p_reels_enabled()&&p_reel_session_enabled(),'reel_exploration'=>p_reels_enabled()&&p_reel_explore_enabled(),'reel_diversity'=>p_reels_enabled()&&p_reel_diversity_enabled(),'reel_tabs'=>p_reels_enabled()&&p_reel_tabs_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_qoe'=>p_reels_enabled()&&p_reel_qoe_enabled(),'reel_events'=>p_reels_enabled()&&p_reel_events_enabled(),'reel_stats'=>p_reels_enabled()&&p_reel_stats_enabled(),'reel_ranker_v2'=>p_reels_enabled()&&p_reel_ranker_enabled(),'reel_session_adapt'=>p_reels_enabled()&&p_reel_session_enabled(),'reel_exploration'=>p_reels_enabled()&&p_reel_explore_enabled(),'reel_diversity'=>p_reels_enabled()&&p_reel_diversity_enabled(),'reel_controls'=>p_reels_enabled()&&p_reel_controls_enabled(),'reel_tabs'=>p_reels_enabled()&&p_reel_tabs_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if($a==='p_reel_qoe')p_reel_qoe_action($in,$uid);
  if($a==='p_reel_events')p_reel_events_action($in,$uid);
+ if(in_array($a,['p_reel_algorithm','p_reel_why','p_reel_interest','p_reel_sensitive','p_reel_feedback','p_reel_feedback_undo'],true))p_reel_control_action($a,$in,$uid);
  if(in_array($a,['p_reel_watch_start','p_reel_watch','p_reel_reset','p_reel_insights'],true))p_reel_watch_actions($a,$in,$uid);
  if($a==='p_reel_render'||$a==='p_reel_import')p_reel_render($uid,$a==='p_reel_import');
  if(in_array($a,['p_reel_transcribe','p_reel_caption_burn'],true))p_reel_caption_job($uid,$a==='p_reel_transcribe');
@@ -2096,7 +2175,7 @@ function p_deleted_account_cleanup($target){
   q('DELETE FROM mv_post_review WHERE target_type=2 AND target_id=?',[$target]);
   q('DELETE FROM notifs WHERE type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\') AND (user_id=? OR actor=?)',[$target,$target]);
   q('DELETE n FROM notifs n JOIN mv_posts p ON p.pk='.p_notif_post_key_sql().' WHERE p.user_id=? AND n.type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\')',[$target]);
-  q('DELETE FROM settings WHERE k=?',[p_notif_pref_key($target)]);
+  q('DELETE FROM settings WHERE k IN (?,?)',[p_notif_pref_key($target),p_reel_control_key($target)]);
   q('DELETE FROM mv_posts WHERE user_id=?',[$target]);
   foreach($affected as $id){
     q('UPDATE mv_posts p SET like_c=(SELECT COUNT(*) FROM mv_post_reacts r WHERE r.post_id=p.id),save_c=(SELECT COUNT(*) FROM mv_post_saves s WHERE s.post_id=p.id),view_c=(SELECT COUNT(*) FROM mv_post_views v WHERE v.post_id=p.id),share_c=(SELECT COUNT(*) FROM mv_post_shares s WHERE s.post_id=p.id) WHERE p.id=?',[$id]);
