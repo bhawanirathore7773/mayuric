@@ -1368,6 +1368,10 @@ function p_reel_control_gate($uid){
   $vals=[];foreach($prefs['excluded'] as $item)if(($item['scope']??null)===$scope&&is_string($item['value']??null)&&$item['value']!=='')$vals[]="X'".bin2hex($item['value'])."'";
   if($vals)$where.=' AND NOT EXISTS(SELECT 1 FROM '.$table.' rc WHERE rc.post_id=p.id AND BINARY rc.'.$column.' IN ('.implode(',',array_unique($vals)).'))';
  }
+ // Original source feedback is an opaque server-resolved identity. Exclude the source
+ // and all its derivatives even if source visibility changes after the preference.
+ $original=[];foreach($prefs['excluded'] as $item)if(($item['scope']??null)==='audio'&&is_string($item['value']??null)&&preg_match('/^original:([A-Za-z0-9]{11})$/D',$item['value'],$m))$original[]="X'".bin2hex($m[1])."'";
+ if($original){$list=implode(',',array_unique($original));$where.=" AND NOT (BINARY p.pk IN ($list) AND NOT EXISTS(SELECT 1 FROM mv_post_music am WHERE am.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_audio_uses au WHERE au.post_id=p.id)) AND NOT EXISTS(SELECT 1 FROM mv_post_audio_uses ax JOIN mv_posts sx ON sx.id=ax.source_id WHERE ax.post_id=p.id AND BINARY sx.pk IN ($list))";}
  // Standard already excludes all marked-sensitive content. Strict also excludes reported content.
  if($prefs['sensitive']==='strict')$where.=" AND NOT EXISTS(SELECT 1 FROM mv_post_review sr WHERE sr.target_type=0 AND sr.target_id=p.id AND sr.state=0)";
  return $where;
@@ -1408,7 +1412,7 @@ function p_reel_control_action($a,$in,$uid){
   $row=q('SELECT p.id,p.pk,p.user_id,a.username FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND p.user_id<>? AND '.p_discovery_public_where($u).p_reel_filter(),[$pk,$u])->fetch();if(!$row)err('Reel unavailable',404);
   if($scope==='reel'){$value=$row['pk'];$label='This reel';}
   elseif($scope==='creator'){$value=(string)$row['user_id'];$label='@'.$row['username'];}
-  elseif($scope==='audio'){$value=q('SELECT track FROM mv_post_music WHERE post_id=?',[$row['id']])->fetchColumn();if(!$value)err('Audio unavailable',404);$label='This audio';}
+  elseif($scope==='audio'){$value=p_reel_audio_keys([$row['id']],$u)[$row['id']]??null;if(!$value)err('Audio unavailable',404);$label='This audio';}
   else{$topic=$in['topic']??null;if(!is_string($topic)||mb_strlen($topic)>60)err('Topic unavailable',404);$value=q('SELECT tag FROM mv_post_tags WHERE post_id=? AND tag=?',[$row['id'],$topic])->fetchColumn();if($value===false)err('Topic unavailable',404);$label='#'.$value;}
   foreach($prefs['excluded'] as $r)if($r['scope']===$scope&&(string)$r['value']===(string)$value){$db->commit();out(['undo'=>$r['undo'],'existing'=>true]);}
   if(count($prefs['excluded'])>=100)err('Too many feedback preferences',409);

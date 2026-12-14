@@ -933,6 +933,13 @@ check(str_contains(p_reel_control_gate(970),'sr.target_type=0'),'Strict filters 
 action(970,'p_reel_sensitive',['level'=>'standard']);
 $topicId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[971]])->fetchColumn();q("INSERT IGNORE INTO mv_post_tags(post_id,tag) VALUES(?,'controlfixture')",[$topicId]);
 $card=action(970,'p_reel_get',null,['pk'=>$tabKeys[971]]);check(in_array('controlfixture',$card['reel_topics'],true),'Reel topic options sourced from server');
+$sourceId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[972]])->fetchColumn();$derivedId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[973]])->fetchColumn();
+q('INSERT INTO mv_post_audio_uses(post_id,source_id,start_ms) VALUES(?,?,0)',[$derivedId,$sourceId]);
+$audioFeedback=action(970,'p_reel_feedback',['pk'=>$tabKeys[973],'scope'=>'audio']);
+$gate=p_reel_control_gate(970);$excluded=q('SELECT p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id IN (?,?)'.$gate,[$sourceId,$derivedId])->fetchAll(PDO::FETCH_COLUMN);
+check(!$excluded,'Audio feedback from derivative excludes both original and reuse');check(p_reel_control_gate(971)==='','Audio feedback account isolated');
+action(970,'p_reel_feedback_undo',['undo'=>$audioFeedback['undo']]);check(p_reel_control_gate(970)==='','Undo restores original and reused audio');
+q('DELETE FROM mv_post_audio_uses WHERE post_id=?',[$derivedId]);
 $topicFeedback=action(970,'p_reel_feedback',['pk'=>$tabKeys[971],'scope'=>'topic','topic'=>'controlfixture']);
 check(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=?'.p_reel_control_gate(970),[$tabKeys[971]])->fetchColumn(),'Topic preference excludes matching Reel');
 action(970,'p_reel_feedback_undo',['undo'=>$topicFeedback['undo']]);

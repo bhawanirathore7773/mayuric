@@ -644,3 +644,18 @@ Phase 6.4 follow-up: new local Reel catalogue selections must be rendered before
 
 ## Phase 6.5 — Audio ranking integration (CI pending)
 Ranker and adaptive diversity now resolve approved catalogue IDs and visible original-source identities, including reused original audio, in bounded batches. Current-generation audio_open observations are accepted only for currently eligible audio; decayed audio-only affinity uses a max contribution per audio key, not creator/tag interest. Candidate interest uses approved catalogue or freshly visible original source links. Recent audio opens join existing low-weight per-viewer/post trending observations; trending is still a bounded global post-engagement proxy, not a separate audio chart, and historical engagement may outlive source availability. Adaptive selected-page rolling ten rule uses shared source IDs; pre-existing frozen sessions, chronological/social/widening fallback and post-delivery revocations remain outside the strict window guarantee. Existing feedback exclusions retain catalogue-only behavior. Added DB regressions for source identity, visibility and cap. No schema change, unauthorized music or deployment. CI and benchmark revalidation pending.
+
+
+## Phase 6.6 — Audio acceptance audit (release gate open)
+Baseline 3885a59a0c65a239d01963d99873c7e36bd49819, run 49276734218: static and server checks succeeded; browser jobs were still running at inspection. No confirmed failures at inspection. New CI required for this commit.
+
+| Requirement | Evidence / outstanding gate |
+|---|---|
+| 6.1 original audio and default-on reuse | Authenticated API/UI tests cover stable identity, owner update and current public eligibility |
+| 6.2 audio page, saves, reuse and playback return | E2E covers chip, route, saved isolation, account-bound source stream, publication reference, permission revocation and restricted source; real-device decode/export pending |
+| 6.3 rights-cleared catalogue | CLI validator, generated disposable WAV and viewer-safe catalogue E2E; production manifest intentionally empty |
+| 6.4 mixing | Actual offline gain graph regression measures exact frames and amplitudes; expanded generated catalogue E2E decodes exported AAC/AVC, checks duration and publishes from UI on capable browsers. Codec fallback explicitly annotated; voice capture and physical A/V sync still unverified |
+| 6.5 ranking | DB tests for current-generation affinity, source/derivative identity, privacy and sliding ten cap; extend Not interested audio to original and derived, account-scoped undo |
+| 6.6 final | New tests committed, full CI, representative real-device and performance revalidation still required |
+
+No migration or deployment. JS V155. The cap is for adaptive ranked sessions with diversity enabled; chronological/social/fallback and previous frozen sessions are not guaranteed. Catalogue IDs remain existing reference/start metadata, no separate server audio upload. Client waveform provenance cannot be independently attested; source privacy/reuse revocation cannot retract already mixed bytes. Existing public static catalogue file removal remains operator responsibility. Manual acceptance on iPhone Safari and Android Chrome: original chip to audio page/back, use original and catalogue, voice permission/denial, volume and fades, trim offset, exact A/V duration and audible sync, draft reload/account switch, upload interruption, source revocation, memory/thermal behavior and weak-network playback. Record which codec path actually ran. Do not mark Phase 6 released until full latest CI and device/performance evidence are accepted.

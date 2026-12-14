@@ -870,12 +870,13 @@ test('Phase 6.3 empty rights-cleared catalogue and validator deny invalid metada
  }finally{networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
 });
 
-test('Phase 6.3 approved disposable catalogue track: discovery, privacy, save and studio',async({page,browser})=>{
+test('Phase 6.3 approved disposable catalogue track: discovery, privacy, save and studio',async({page,browser},testInfo)=>{
+ test.setTimeout(180000);
  const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{execFileSync}=require('node:child_process');
  const root=path.resolve(__dirname,'../..'),manifest=path.join(root,'music','tracks.json'),backup=fs.readFileSync(manifest);
  // Never overwrite a real operator catalogue. This is disposable CI only.
  expect(JSON.parse(backup.toString())).toEqual([]);
- const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-music-approved-')),name='ci-silence-'+attempt()+'.wav',track='l:'+name,id='catalogue:'+track,file=path.join(root,'music',name);let other,pk,changed=false,createdFile=false;
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-music-approved-')),name='ci-silence-'+attempt()+'.wav',track='l:'+name,id='catalogue:'+track,file=path.join(root,'music',name);let other,pk,mixedPk,changed=false,createdFile=false;
  try{
   // A generated one-second silent PCM WAV, no recording or composition from anyone else.
   const wav=Buffer.alloc(44+16000*2);wav.write('RIFF',0);wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(wav.length-44,40);fs.writeFileSync(file,wav,{flag:'wx'});createdFile=true;
@@ -892,12 +893,26 @@ test('Phase 6.3 approved disposable catalogue track: discovery, privacy, save an
   const info=await (await req(other,'p_audio_get',{params:{id}})).json();expect(info.audio).toMatchObject({kind:'catalogue',can_reuse:true,uses_count:1,attribution:'Generated CI silence — test only'});expect(info.items.map(x=>x.pk)).toContain(pk);
   await req(ctx,'p_edit',{data:{pk,audience:3}});expect(await catalog(other)).toEqual([expect.objectContaining({audio_id:id,recent_uses:0})]);expect((await (await req(other,'p_audio_get',{params:{id}})).json()).items).toEqual([]);
   await page.goto('/#/audio/catalogue');await page.getByRole('link',{name:'CI Silent Fixture · Mayuric CI'}).click();await expect(page.getByText('Generated CI silence — test only')).toBeVisible();await page.getByRole('button',{name:'Use this audio',exact:true}).click();await expect(page.locator('section.mp-reel-studio')).toBeVisible();await expect(page.getByLabel('Post music')).toHaveValue(track);
+  // Phase 6.6: real browser export/publish when both WebCodecs encoders are available.
+  const studio=page.locator('section.mp-reel-studio');
+  const supported=await page.evaluate(async()=>{try{return !!(window.isSecureContext&&window.VideoEncoder&&window.AudioEncoder&&window.VideoFrame&&window.AudioData&&(window.OfflineAudioContext||window.webkitOfflineAudioContext)&&(await VideoEncoder.isConfigSupported({codec:'avc1.42E01F',width:540,height:960,bitrate:1400000,framerate:24,latencyMode:'realtime',avc:{format:'avc'}})).supported&&(await AudioEncoder.isConfigSupported({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:96000})).supported)}catch{return false}});
+  await studio.getByRole('button',{name:'Browser timeline',exact:true}).click();const editor=studio.locator('.mp-reel-editor');
+  if(supported){
+   await expect(editor).toBeVisible();await editor.getByLabel('Timeline clips').setInputFiles({name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(video)});await expect(editor.locator('.mp-reel-clip')).toHaveCount(1);
+   await editor.getByLabel('Original sound').evaluate(el=>{el.value='0';el.dispatchEvent(new Event('input',{bubbles:true}))});
+   await editor.getByLabel('Audio fade in/out (seconds)').evaluate(el=>{el.value='.2';el.dispatchEvent(new Event('input',{bubbles:true}))});
+   await editor.getByRole('button',{name:'Export on this device'}).click();await expect(editor).toHaveCount(0,{timeout:60000});
+   const owner=(await (await req(ctx,'me')).json()).me.id;
+   const bytes=await page.evaluate(async account=>{const db=await new Promise((ok,no)=>{const r=indexedDB.open('mayuric-post-drafts',1);r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});try{for(let i=0;i<40;i++){const row=await new Promise((ok,no)=>{const r=db.transaction('drafts','readonly').objectStore('drafts').get(String(account));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});const blob=row?.slides?.[0]?.blob;if(blob&&!row.reelEdit?.dirty&&row.slides[0].catalogueMix)return Array.from(new Uint8Array(blob instanceof Blob?await blob.arrayBuffer():blob.bytes));await new Promise(ok=>setTimeout(ok,100))}throw Error('Mixed draft not persisted')}finally{db.close()}},owner);
+   const result=path.join(tmp,'mixed.mp4');fs.writeFileSync(result,Buffer.from(bytes));execFileSync('ffmpeg',['-v','error','-xerror','-i',result,'-map','0:v','-map','0:a','-f','null','-']);const seconds=Number(execFileSync('ffprobe',['-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',result]).toString().trim());expect(seconds).toBeGreaterThanOrEqual(.99);expect(seconds).toBeLessThan(1.12);
+   await studio.getByRole('button',{name:'Next →',exact:true}).click();await studio.getByRole('button',{name:'Next →',exact:true}).click();await studio.getByLabel('Caption',{exact:true}).fill('Catalogue mixed '+attempt());const committed=page.waitForResponse(r=>new URL(r.url()).searchParams.get('a')==='p_create'&&r.request().method()==='POST');await studio.getByRole('button',{name:'Share',exact:true}).click();const response=await committed;expect(response.status()).toBe(200);mixedPk=(await response.json()).pk;expect(mixedPk).toMatch(/^[A-Za-z0-9]{11}$/);const card=await (await req(other,'p_reel_get',{params:{pk:mixedPk}})).json();expect(card.reel_audio.id).toBe(id);expect((await (await req(other,'p_audio_get',{params:{id}})).json()).items.map(x=>x.pk)).toContain(mixedPk);
+  }else{await expect(page.getByText(/Browser editing unavailable/)).toBeVisible();testInfo.annotations.push({type:'codec-fallback',description:'Catalogue discovery and selection passed; browser lacks AVC/AAC export capability.'})}
   await req(ctx,'p_audio_save',{data:{id,on:false}});expect(await catalog(ctx,'saved')).toEqual([]);
   // Revocation must also remove direct catalogue metadata and prevent new saves.
   fs.writeFileSync(manifest,backup);changed=false;await req(ctx,'p_audio_get',{params:{id},status:404});await req(ctx,'p_audio_save',{data:{id,on:true},status:404});
  }finally{
   if(changed)fs.writeFileSync(manifest,backup);if(createdFile)fs.rmSync(file,{force:true});
-  try{if(pk){await req(page.context(),'p_del',{data:{pk}});await req(page.context(),'p_purge',{data:{pk}})}}finally{if(other)await other.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+  try{for(const key of [pk,mixedPk])if(key){await req(page.context(),'p_del',{data:{pk:key}});await req(page.context(),'p_purge',{data:{pk:key}})}}finally{if(other)await other.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
  }
 });
 
