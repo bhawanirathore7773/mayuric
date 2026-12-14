@@ -826,6 +826,7 @@ function p_cleanup($force=false){
    $ph=implode(',',array_fill(0,count($old),'?'));
    $rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id IN ('.$ph.')',$old)->fetchAll());
    q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id IN ('.$ph.')',$old);
+   p_reel_purge_references($old);
    q('DELETE FROM mv_posts WHERE id IN ('.$ph.')',$old);
   }
   p_queue_files($rows);$db->commit();p_gc_files($force?100:20);return $stats;
@@ -2465,7 +2466,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL,pinned_at=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
    if($a==='p_pin'){if($r['deleted_at']||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL AND archived=0 AND (expires IS NULL OR expires>UNIX_TIMESTAMP()) AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
-   if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$id]);q('DELETE FROM mv_posts WHERE id=?',[$id]);}
+   if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$id]);p_reel_purge_references([$id]);q('DELETE FROM mv_posts WHERE id=?',[$id]);}
    p_queue_files($files);return [$files,$targets,$reel];});if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}if($reel)error_log('Mayuric Reel creator action '.json_encode(['action'=>$a,'actor'=>(int)$uid,'pk'=>$pk,'cover'=>array_key_exists('cover_token',$in)]));p_push_many($targets,['ok'=>1]);
  }
  if($a==='p_likers'){
@@ -2554,6 +2555,12 @@ function posts_action($a,$in,$post) {
 
 // CLI-only Posts cascade for an already deleted identity. The external legacy
 // account lifecycle must freeze creation/deletion and never recycle user IDs.
+function p_reel_purge_references($ids){
+ if(!$ids)return;
+ $ph=implode(',',array_fill(0,count($ids),'?'));
+ q("DELETE s FROM mv_post_audio_saves s JOIN mv_posts p ON s.audio_key=CONCAT('original:',p.pk) WHERE p.id IN ($ph)",$ids);
+ q("DELETE n FROM notifs n JOIN mv_posts p ON n.data=p.pk WHERE n.type IN ('prview100','prview1000') AND p.id IN ($ph)",$ids);
+}
 function p_deleted_account_guard($target){
  if(PHP_SAPI!=='cli'||!is_int($target)||$target<1||!p_migration_ready())throw new RuntimeException('Invalid deleted-account cleanup context');
  if(q('SELECT 1 FROM users WHERE id=?',[$target])->fetchColumn())throw new RuntimeException('Account still exists; no changes made');
@@ -2582,7 +2589,7 @@ function p_deleted_account_cleanup($target){
   // A discovery snapshot is transient; revoke only snapshots that contain an
   // owned Reel key, never unrelated accounts' sessions.
   $ownedKeys=q('SELECT pk FROM mv_posts WHERE user_id=?',[$target])->fetchAll(PDO::FETCH_COLUMN);
-  foreach($ownedKeys as $key)q("DELETE FROM mv_post_discovery WHERE JSON_SEARCH(ranked,'one',?) IS NOT NULL",[$key]);
+  foreach($ownedKeys as $key)q("DELETE FROM mv_post_discovery WHERE JSON_SEARCH(IF(JSON_VALID(ranked),ranked,'[]'),'one',?) IS NOT NULL",[$key]);
   // Remove exact excluded creator / Reel / original audio references from other
   // accounts' preferences. Preserve unrelated interests and feedback.
   $ownedSet=array_fill_keys($ownedKeys,true);
