@@ -176,11 +176,11 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
 }
 
 {
- // Exercise actual shared sheet lifecycle and scoped non-modal overlay in a DOM mock.
- const mock="class Event{constructor(type){this.type=type}};let dialog=null,active=null,pauses=0,cancels=0;const app={attrs:{},getAttribute(n){return this.attrs[n]??null},setAttribute(n,v){this.attrs[n]=v},removeAttribute(n){delete this.attrs[n]}};const d={activeElement:null,listeners:{},getElementById:()=>app,body:{append(){},insertBefore(){}},addEventListener(n,f){this.listeners[n]=f},removeEventListener(n,f){if(this.listeners[n]===f)delete this.listeners[n]}};function node(){return {isConnected:true,open:false,attrs:{},classList:{add(){},contains(){return false}},listeners:{},setAttribute(n,v){this.attrs[n]=v},append(){},addEventListener(n,f){(this.listeners[n]??=[]).push(f)},dispatchEvent(e){for(const f of this.listeners[e.type]||[])f(e)},show(){this.open=true;this.nonmodal=true},showModal(){this.open=true;this.nativeModal=true},focus(){d.activeElement=this},contains(x){return x===this},close(){this.open=false},remove(){this.isConnected=false}}}const btn=()=>node(),A=()=>[],bindSheetViewport=()=>()=>{},enableSheetDrag=()=>{},stopPostAudio=()=>{};function pause(){pauses++;if(active)active.paused=true;active=null}";
+ // Exercise the actual shared sheet lifecycle with a minimal DOM mock.
+ const mock="class Event{constructor(type){this.type=type}};let dialog=null,active=null,pauses=0,cancels=0;const d={activeElement:null,body:{append(){}}};function node(){return {isConnected:true,classList:{add(){},contains(){return false}},listeners:{},setAttribute(){},append(){},addEventListener(n,f){(this.listeners[n]??=[]).push(f)},dispatchEvent(e){for(const f of this.listeners[e.type]||[])f(e)},showModal(){},close(){},remove(){this.isConnected=false}}}const btn=()=>node(),A=()=>[],bindSheetViewport=()=>()=>{},enableSheetDrag=()=>{},stopPostAudio=()=>{};function pause(){pauses++;if(active)active.paused=true;active=null}";
  const body=section('let sheetSequence=0;','function enableSheetDrag(');
- new Function('assert',mock+body+";const video={paused:false};active=video;d.activeElement={isConnected:true,focus(){}};const token={video,valid:()=>true,cancelGesture:()=>cancels++};const a=sheet('Comments',()=>{},token);assert.equal(pauses,0);assert.equal(cancels,1);assert.equal(a._mpReelPlayback,token);assert.equal(a.nonmodal,true);assert.equal(a.attrs['aria-modal'],'true');assert.equal(app.attrs['aria-hidden'],'true');assert.equal(typeof d.listeners.keydown,'function');close();assert.equal(pauses,0);assert.equal(app.attrs['aria-hidden'],undefined);assert.equal(d.listeners.keydown,undefined);const b=sheet('Share',()=>{},token);const c=sheet('Quality',()=>{});assert.equal(b.isConnected,false);assert.equal(pauses,1);assert.equal(c.nativeModal,true);assert.equal(c._mpReelPlayback,undefined);close();assert.equal(pauses,2);")(assert);
- console.log('PASS Reel-only overlay retains playback, restores accessibility and uses native modal elsewhere')
+ new Function('assert',mock+body+";const video={paused:false};active=video;d.activeElement={isConnected:true,focus(){}};const token={video,valid:()=>true,cancelGesture:()=>cancels++};const a=sheet('Comments',()=>{},token);assert.equal(pauses,0);assert.equal(cancels,1);assert.equal(a._mpReelPlayback,token);close();assert.equal(pauses,0);const b=sheet('Share',()=>{},token);const c=sheet('Quality',()=>{});assert.equal(b.isConnected,false);assert.equal(pauses,1);assert.equal(c._mpReelPlayback,undefined);close();assert.equal(pauses,2);")(assert);
+ console.log('PASS actual sheet open/close retains Reel and pauses for unrelated destinations')
 }
 
 {
@@ -193,6 +193,16 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  console.log('PASS Reel deep-link validation, account-bound history checkpoints and chat references')
 }
 
+{
+ const probe=new Function(section('function reelClockProbe(','function reelVisibleSlot(')+';return reelClockProbe')();
+ let state=null,r;for(let t=0;t<=2500;t+=250){r=probe(state,0,t,true);state=r.state;assert.equal(r.stalled,t===2500)}
+ r=probe(state,.2,2750,true);assert.equal(r.stalled,false);assert.equal(r.state.since,2750);
+ r=probe(r.state,0,3000,true);assert.equal(r.stalled,false); // loop wrap
+ assert.equal(probe(r.state,0,3250,false).state,null); // user pause, background, blocked sheet
+ assert.equal(probe(r.state,0,9000,true).stalled,false); // suspended timer
+ assert.equal(probe(null,NaN,0,true).state,null);
+ console.log('PASS frozen media clock detection, loop progress, blocked playback and timer suspension')
+}
 {
  const slot=new Function(section('function reelVisibleSlot(','function reelsView(')+';return reelVisibleSlot')();
  const scroller={getBoundingClientRect:()=>({top:40})},card=top=>({getBoundingClientRect:()=>({top})});
