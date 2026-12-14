@@ -875,7 +875,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
 
  function checkpoint(force=false){if(!alive()||!initialDone)return;const x=entries[current],now=Date.now();if(!x||!x.video||!x.authorized||!force&&now-lastCheckpoint<2000)return;const time=x.seekIntent?.time??x.resumeAt??x.restore?.time??x.video.currentTime;if(!Number.isFinite(time))return;try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:{route:routeHash,account:watchAccount,generation:watchAccountGeneration,pk:x.p.pk,feed:feedTab,time:Math.min(120,Math.max(0,time)),paused:x.manualPause(),saved:now}}),'',location.href);lastCheckpoint=now}catch{}}
  const checkpointClick=()=>checkpoint(true);root.addEventListener('click',checkpointClick,true);reelSheetLifecycle=resumeSheet;const resizeReels=()=>{if(!alive())return;const x=entries[current];if(x){virtualize(current);scroller.scrollTop+=slotNode(x).getBoundingClientRect().top-scroller.getBoundingClientRect().top}sync(true)};window.addEventListener('resize',resizeReels);
- reelDispose=()=>{if(closed)return;if(wellbeingReelActive===wellbeingActive){wellbeingReelActive=null;resetWellbeingClock()}flushReelEvents();checkpoint(true);for(const x of entries)finishQoe(x);flushQoe();if(reelSheetLifecycle===resumeSheet)reelSheetLifecycle=null;for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;slideObserver?.disconnect();slideObserver=null;mediaTimingObserver?.disconnect();mediaTimingObserver=null;throughput=null;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);window.removeEventListener('resize',resizeReels);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);scroller.removeEventListener('scroll',scroll);scroller.removeEventListener('keydown',reelKeydown);root.removeEventListener('click',checkpointClick,true);for(const x of entries)recycleBuffer(x);if(active&&root.contains(active))active=null;entries.length=0;seen.clear();qoeRows.clear()};
+ reelDispose=()=>{if(closed)return;if(wellbeingReelActive===wellbeingActive){wellbeingReelActive=null;resetWellbeingClock()}flushReelEvents();checkpoint(true);for(const x of entries)finishQoe(x);flushQoe();if(reelSheetLifecycle===resumeSheet)reelSheetLifecycle=null;for(const x of entries)flushWatch(x,true);watchQueue.flush();closed=true;slideObserver?.disconnect();slideObserver=null;mediaTimingObserver?.disconnect();mediaTimingObserver=null;throughput=null;clearInterval(watchTimer);clearInterval(bufferTimer);connection?.removeEventListener?.('change',networkChange);window.removeEventListener('pagehide',pagehide);window.removeEventListener('pageshow',pageShow);window.removeEventListener('resize',resizeReels);clearTimeout(viewTimer);cancelAnimationFrame(frame);d.removeEventListener('visibilitychange',visibility);scroller.removeEventListener('scroll',scroll);scroller.removeEventListener('keydown',reelKeydown);root.removeEventListener('click',checkpointClick,true);for(const x of entries)recycleBuffer(x);if(active&&root.contains(active))active=null;entries.length=0;seen.clear();qoeRows.clear()};
 
 
  function qualityMenu(){
@@ -1013,6 +1013,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  function sampleWatch(){const x=entries[current];if(!x)return;if(!eligible(x)){if(!eligibleBeforeSeek(x))resetWatch(x);return}if(!x.watch){beginWatch(x);return}const w=x.watch;if(!w.ready||w.invalid)return;const now=performance.now(),pos=x.video.currentTime,dt=now-w.clock;
   if(w.position!==null){const delta=reelWatchDelta(w.position,pos,dt,w.duration/1000);w.watch=Math.min(w.duration*5,600000,w.watch+delta);}w.position=pos;w.clock=now;flushWatch(x)
  }
+ function pageShow(e){if(e.persisted&&alive()&&!d.hidden)sync(true)}
  function pagehide(){flushReelEvents();checkpoint(true);const selected=entries[current];if(selected&&selected.authorized){const time=selected.seekIntent?.time??selected.resumeAt??selected.restore?.time??selected.video.currentTime;if(Number.isFinite(time)&&time>0)selected.resumeAt=Math.min(120,time)}for(const x of entries)recycleBuffer(x);flushQoe();watchQueue.flush()}
  function seekTo(x,time,retried=false){
   if(!alive()||entries[current]!==x||!x.authorized||d.hidden)return;
@@ -1063,7 +1064,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   if(action==='skip'){consecutiveFailures++;toast('Video could not play. Skipping to next Reel.');const next=current+1;virtualize(next);slotNode(entries[next]).scrollIntoView({block:'start',behavior:'instant'});sync(false,next)}
   else if(!hasNext&&!done&&!loadBlocked)load()
  }
- watchTimer=setInterval(()=>{settleSeek();recoverFrozenClock();recoverPlayback();qoeTick();sampleWatch();checkpoint()},250);window.addEventListener('pagehide',pagehide);
+ watchTimer=setInterval(()=>{settleSeek();recoverFrozenClock();recoverPlayback();qoeTick();sampleWatch();checkpoint()},250);window.addEventListener('pagehide',pagehide);window.addEventListener('pageshow',pageShow);
  function append(p,resume=null,traffic=explorePending?'explore':creatorPending?'profile':social?'following':'for_you'){const m=p.media?.[0];if(!m||Number(m.kind)!==1||p.media.length!==1||Number(p.sensitive)||seen.has(p.pk))return;seen.add(p.pk);const cardEl=node('article','mp-reel');let video=null;cardEl.dataset.pk=p.pk;cardEl.inert=true;cardEl.setAttribute('aria-label','Reel by @'+p.username);
  const cover=node('div','mp-reel-first-frame'),preview=node('img','mp-reel-preview'),posterLayer=node('img','mp-reel-poster');cover.setAttribute('aria-hidden','true');preview.alt=posterLayer.alt='';preview.decoding=posterLayer.decoding='async';preview.draggable=posterLayer.draggable=false;
  const previewData=reelPreviewData(p,m);if(previewData)preview.src=previewData;else preview.hidden=true;posterLayer.hidden=true;cover.append(preview,posterLayer);
@@ -1907,12 +1908,24 @@ function reelEditValidLayers(layers){return layers==null||Array.isArray(layers)&
 function reelEditPaint(ctx,layers,time,w,h){for(const x of layers||[]){if(time<x.start||time>=x.end)continue;ctx.save();const size=Math.max(12,Math.round(w*(x.kind==='sticker'?.12:.055)));ctx.font='600 '+size+'px '+x.font;ctx.textAlign='center';ctx.textBaseline='middle';const max=w*.85,width=Math.min(max,ctx.measureText(x.text).width),px=Math.max(width/2+8,Math.min(w-width/2-8,x.x*w)),py=Math.max(size,Math.min(h-size,x.y*h));if(x.background){ctx.fillStyle='rgba(0,0,0,.7)';ctx.fillRect(px-width/2-6,py-size*.65,width+12,size*1.3)}ctx.fillStyle=x.color;ctx.fillText(x.text,px,py,max);ctx.restore()}}
 function reelEditLocalOnly(edit){return !!(edit.catalogueTrack||edit.audioFade>0||edit.voice||edit.layers?.length||edit.coverAt>0||edit.clips.some(x=>(x.speed??1)!==1||(x.intensity??1)!==1||(x.brightness??1)!==1||(x.contrast??1)!==1||(x.saturation??1)!==1||(x.warmth??0)!==0||!reelEditPresets().slice(0,6).includes(x.filter||'original')))}
 function reelLocalSupported(env=window){return !!(env.isSecureContext&&env.VideoEncoder?.isConfigSupported&&env.AudioEncoder?.isConfigSupported&&env.VideoFrame&&env.AudioData&&(env.OfflineAudioContext||env.webkitOfflineAudioContext))}
-async function reelLocalCapability(){
- if(!reelLocalSupported())return false;
- try{const controller=new AbortController(),supported=await reelLocalAwait(Promise.all([
-  VideoEncoder.isConfigSupported({codec:'avc1.42E01F',width:540,height:960,bitrate:1400000,framerate:24,latencyMode:'realtime',avc:{format:'avc'}}),
-  AudioEncoder.isConfigSupported({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:96000})
- ]),controller.signal,5000);return supported.every(x=>x.supported===true)}catch{return false}
+// Probe one native encoder at a time. A rejected/unsupported video codec
+// must not launch a second native encoder probe; never retry automatically.
+async function reelCodecSupport(env,vc,ac,signal,ms=5000){
+ const video=await reelLocalAwait(env.VideoEncoder.isConfigSupported(vc),signal,ms);
+ if(video?.supported!==true||signal.aborted)return false;
+ const audio=await reelLocalAwait(env.AudioEncoder.isConfigSupported(ac),signal,ms);
+ return audio?.supported===true&&!signal.aborted
+}
+let reelCapabilityPending=null;
+function reelLocalCapability(){
+ if(!reelLocalSupported())return Promise.resolve(false);
+ if(reelCapabilityPending)return reelCapabilityPending;
+ const controller=new AbortController();
+ reelCapabilityPending=reelCodecSupport(window,
+  {codec:'avc1.42E01F',width:540,height:960,bitrate:1400000,framerate:24,latencyMode:'realtime',avc:{format:'avc'}},
+  {codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:96000},
+  controller.signal).catch(()=>false).finally(()=>{reelCapabilityPending=null});
+ return reelCapabilityPending
 }
 async function reelPlainMp4(blob,maxSeconds=120){
  if(!(blob instanceof Blob)||blob.size<24||blob.size>24000000)return false;
@@ -1958,8 +1971,8 @@ async function reelLocalExport(edit,config,signal,current,progress){
  if(!reelLocalSupported())throw Error('Browser editing requires H.264/AAC WebCodecs. Use an unedited standard MP4 or the server editor.');
  const check=()=>{if(signal.aborted||!current())throw Error('Export cancelled')};check();
  const vc={codec:'avc1.42E01F',width:p.width,height:p.height,bitrate:p.bitrate,framerate:p.fps,latencyMode:'realtime',avc:{format:'avc'}},ac={codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:p.audioBitrate};
- const support=await reelLocalAwait(Promise.all([VideoEncoder.isConfigSupported(vc),AudioEncoder.isConfigSupported(ac)]),signal);
- if(support.some(x=>!x.supported))throw Error('H.264/AAC encoding unavailable. Use an unedited standard MP4 or server editor.');
+ const support=await reelCodecSupport(window,vc,ac,signal);
+ if(!support)throw Error('H.264/AAC encoding unavailable. Use an unedited standard MP4 or server editor.');
  check();progress(0,p.reduced?'Reducing bitrate to fit upload limit.':'Preparing local export…');
  const canvas=document.createElement('canvas');canvas.width=p.width;canvas.height=p.height;const ctx=canvas.getContext('2d',{alpha:false});if(!ctx)throw Error('Canvas rendering unavailable');
  const hasFilter='filter' in ctx;let scratch=null,scratchCtx=null;const video={samples:[],description:null},audio={samples:[],description:null};let encoder,ae,failure=null,encodedBytes=0,v=null,url=null;
