@@ -246,3 +246,5 @@ Phase 4.8: add r.php to public_html alongside index.html and posts.php. In exist
 Phase 4.8 follow-up: release-inventory.sh explicitly requires and allowlists r.php, with unchanged refusal of unclassified files. Runtime changes r.php, posts.js V132, index.html; full reviewed bundle still recommended. Verify actual public base config and fresh CI before deploying. No deployment.
 
 Phase 4.9: update api.php, posts.js V133, index.html and sw.js V16 together. No migration or new notification type. Test real browser notification clicks, account switches and revocation in staging; do not deploy until full CI passes.
+
+Phase 4.9 follow-up: posts.php, posts.js V134 and matching index.html also changed. Existing transaction retry preserves committed side-effect order. No schema change. Pending browser verification; no deployment.
