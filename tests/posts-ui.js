@@ -24,7 +24,7 @@ const v={dataset:{lazyPoster:'private-poster'}};ensureVideoPoster(v);assert.equa
 console.log('PASS video poster is activated only by visibility handler');
 `,perf);
 const mobileContext=vm.createContext({assert,console});
-vm.runInContext(section('function sheetViewportState(','\nlet sheetSequence=0;')+`
+vm.runInContext(section('function sheetViewportState(','\nlet sheetSequence=0,')+`
 assert.deepEqual(sheetViewportState(390,844),{short:true,narrow:false});assert.deepEqual(sheetViewportState(844,375),{short:false,narrow:true});assert.deepEqual(sheetViewportState(0,NaN),{short:false,narrow:false});assert(sheetDragDecision(160,400,600,false));assert(sheetDragDecision(55,100,600,false));assert(!sheetDragDecision(55,400,600,false));assert(!sheetDragDecision(300,100,600,true));console.log('PASS compact viewport classification and cancelled drag cannot dismiss');
 `,mobileContext);
 const restoreContext=vm.createContext({assert,console});
@@ -178,7 +178,7 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
 {
  // Exercise the actual shared sheet lifecycle with a minimal DOM mock.
  const mock="class Event{constructor(type){this.type=type}};let dialog=null,active=null,pauses=0,cancels=0;const d={activeElement:null,body:{append(){}}};function node(){return {isConnected:true,classList:{add(){},contains(){return false}},listeners:{},setAttribute(){},append(){},addEventListener(n,f){(this.listeners[n]??=[]).push(f)},dispatchEvent(e){for(const f of this.listeners[e.type]||[])f(e)},showModal(){},close(){},remove(){this.isConnected=false}}}const btn=()=>node(),A=()=>[],bindSheetViewport=()=>()=>{},enableSheetDrag=()=>{},stopPostAudio=()=>{};function pause(){pauses++;if(active)active.paused=true;active=null}";
- const body=section('let sheetSequence=0;','function enableSheetDrag(');
+ const body=section('let sheetSequence=0,','function enableSheetDrag(');
  new Function('assert',mock+body+";const video={paused:false};active=video;d.activeElement={isConnected:true,focus(){}};const token={video,valid:()=>true,cancelGesture:()=>cancels++};const a=sheet('Comments',()=>{},token);assert.equal(pauses,0);assert.equal(cancels,1);assert.equal(a._mpReelPlayback,token);close();assert.equal(pauses,0);const b=sheet('Share',()=>{},token);const c=sheet('Quality',()=>{});assert.equal(b.isConnected,false);assert.equal(pauses,1);assert.equal(c._mpReelPlayback,undefined);close();assert.equal(pauses,2);")(assert);
  console.log('PASS actual sheet open/close retains Reel and pauses for unrelated destinations')
 }
@@ -356,4 +356,11 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  list.rows=[];commentScrollRestore(list,snap);assert.equal(list.scrollTop,200);
  commentScrollRestore(list,{top:9999});assert.equal(list.scrollTop,700);
  console.log('PASS Reel comment positions bounded, account scoped and anchor restored');
+}
+
+{
+ const {studioRecorderMime,studioCaptureBudget}=new Function(section('function studioRecorderMime(','function studioCapture(')+';return {studioRecorderMime,studioCaptureBudget}')();
+ assert.equal(studioRecorderMime({isTypeSupported:t=>t==='video/webm'}),'video/webm');assert.equal(studioRecorderMime({isTypeSupported:t=>t==='video/mp4'||t==='video/webm'}),'video/mp4');assert.equal(studioRecorderMime(null),null);assert.equal(studioRecorderMime({isTypeSupported(){throw Error('unsupported')}}),null);
+ const c={video_bytes:24000000,max_bytes:12000000,video_seconds:120,reel_editor:true},edit={clips:[{start:0,end:10,blob:{size:1000000}}],music:{size:500000}};assert.deepEqual(studioCaptureBudget(c,edit),{seconds:50,bytes:10500000,slots:4});assert.deepEqual(studioCaptureBudget({...c,reel_editor:false},edit),{seconds:50,bytes:22500000,slots:4});assert.equal(studioCaptureBudget({...c,video_seconds:5},edit).seconds,0);assert.equal(studioCaptureBudget(c,{clips:Array.from({length:5},()=>({start:0,end:20,blob:{size:3000000}}))}).slots,0);
+ console.log('PASS studio recorder MIME feature detection, source budgets and segment bounds');
 }

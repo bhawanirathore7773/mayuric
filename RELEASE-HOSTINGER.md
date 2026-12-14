@@ -252,3 +252,5 @@ Phase 4.9 follow-up: posts.php, posts.js V134 and matching index.html also chang
 Phase 4.10: acceptance audit and additional independent browser regression tests only. No runtime version or schema change. Do not deploy until full CI and staging device checks pass.
 
 Phase 5.1: runtime posts.js V135, posts.css V74 and matching index.html. No schema change. Existing Tier B editor retained; Phase 5.2–5.4 capture/export/editing upgrades not included. Verify full browser CI, route and drafts on real devices before deployment. No deployment.
+
+Phase 5.2: posts.js V136, posts.css V75, index.html. No migration. Camera capture uses local raw drafts; browser encoding remains Phase 5.3. Verify CI and physical camera permissions, front/rear and microphone behavior in staging before deployment. No deployment.
