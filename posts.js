@@ -447,7 +447,9 @@ function createReelWatchQueue({send,now=Date.now,online=()=>true,same=()=>true,p
   pending.set(k,candidate);save();return true;
  }
  async function flush(){
-  if(disposed||running||!same()||!online())return;running=true;
+  if(disposed||running||!same()||!online()||now()<blockedUntil)return;
+  const due=now();if(![...pending.values()].some(e=>e.created<=due-1800000||e.retryAt<=due&&(e.action!=='p_reel_watch'||!pending.has('p_reel_watch_start:'+e.body.session))))return;
+  running=true;
   try{prune();for(let i=0;i<12&&same()&&online()&&!disposed&&now()>=blockedUntil;i++){
    const next=[...pending.entries()].find(([,e])=>e.retryAt<=now()&&(e.action!=='p_reel_watch'||!pending.has('p_reel_watch_start:'+e.body.session)));
    if(!next)break;const [k,e]=next;
@@ -488,14 +490,14 @@ function reelWatchChannelFor(account,generation){
   if(!same())throw Object.assign(Error('Account changed'),{status:409});
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
   try{
-   const r=await fetch('api.php?a='+action,{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,signal:controller.signal,headers:{'X-Req':'1','X-Posts-Account':String(account),'X-Mayuric-Account':String(account),'Content-Type':'application/json'},body:JSON.stringify(body)});
+   const r=await fetch('api.php?a='+action,{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:d.hidden===true,signal:controller.signal,headers:{'X-Req':'1','X-Posts-Account':String(account),'X-Mayuric-Account':String(account),'Content-Type':'application/json'},body:JSON.stringify(body)});
    if(!same())throw Object.assign(Error('Account changed'),{status:409});
    let data;try{data=await r.json()}catch(e){if(r.ok)throw e;data={}}
    if(!r.ok)throw Object.assign(Error('Watch request failed'),{status:r.status,code:data.code,retryAfter:r.headers.get('Retry-After')});
    return data;
   }finally{clearTimeout(timeout)}
  }});
- reelWatchChannel={account,generation,storage,queue,timer:setInterval(()=>{if(!same()){stopReelWatchChannel();return}queue.flush()},10000)};
+ reelWatchChannel={account,generation,storage,queue,timer:setInterval(()=>{if(!same()){stopReelWatchChannel();return}if(queue.size())queue.flush()},1000)};
  return queue;
 }
 
@@ -603,7 +605,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  }
  function flushWatch(x,final=false){const w=x?.watch;if(!w?.ready||w.invalid||watchAccount!==me?.id||watchAccountGeneration!==accountGeneration||w.watch-w.queued<250)return;const now=performance.now();if(!final&&now-w.lastQueued<10000)return;
   const amount=Math.floor(w.watch),seq=w.seq+1;if(seq>1000){w.invalid=true;console.warn('Reel watch session sample cap reached');return}
-  if(watchQueue.enqueue('p_reel_watch',{session:w.session,generation:w.generation,seq,watch_ms:amount},r=>{if(!r)w.invalid=true})){w.seq=seq;w.queued=amount;w.lastQueued=now;if(final)watchQueue.flush()}
+  if(watchQueue.enqueue('p_reel_watch',{session:w.session,generation:w.generation,seq,watch_ms:amount},r=>{if(!r)w.invalid=true})){w.seq=seq;w.queued=amount;w.lastQueued=now;watchQueue.flush()}
  }
  function resetWatch(x,flush=true){if(!x?.watch)return;if(flush)flushWatch(x,true);x.watch.position=null;x.watch.clock=0}
  function sampleWatch(){const x=entries[current];if(!x)return;if(!eligible(x)){if(!eligibleBeforeSeek(x))resetWatch(x);return}if(!x.watch){beginWatch(x);return}const w=x.watch;if(!w.ready||w.invalid)return;const now=performance.now(),pos=x.video.currentTime,dt=now-w.clock;
@@ -661,7 +663,7 @@ video.onplay=()=>{if(!alive()||entries[current]?.video!==video||!entries[current
    }
    const r=await reelLoadWithRetry(async()=>{
     if(mode==='ranked'&&!started){const session=await write('p_reels_start',{});if(!alive()||d.hidden)return null;
-     const nextGeneration=Number(session.generation);if(watchGeneration!==nextGeneration){watchQueue.retainGeneration(nextGeneration);for(const x of entries)if(x.watch&&x.watch.generation!==nextGeneration)x.watch.invalid=true;}
+     const nextGeneration=Number(session.generation);if(watchGeneration!==nextGeneration){watchQueue.retainGeneration(nextGeneration);for(const x of entries)if(x.watch&&x.watch.generation!==nextGeneration){x.watch.invalid=true;x.watch=null;}}
      cursor=session.cursor;watchGeneration=nextGeneration;started=true;
     }
     return get(mode==='ranked'?'p_reels':'p_reels_recent',{...(cursor?{cursor}:{}),...(mode!=='ranked'&&cfg.reel_feed_widen?{stage:mode,...(feedAnchor!==null?{anchor:feedAnchor}:{})}:{})})
