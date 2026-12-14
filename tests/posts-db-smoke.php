@@ -1007,6 +1007,22 @@ q('INSERT INTO mv_post_wellbeing VALUES(?,1,0,1,15)',[$deletedViewer]);
 q('INSERT INTO settings(k,v) VALUES(?,?)',[p_reel_milestone_pref_key($deletedViewer),'0']);
 $refToken=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$refToken,971,json_encode([['pk'=>$ownedExportPk]])]);
 $otherPrefs=p_reel_control_read(971);$refPrefs=$otherPrefs;$refPrefs['excluded'][]=['scope'=>'creator','value'=>(string)$deletedViewer,'label'=>'Deleted fixture','undo'=>bin2hex(random_bytes(16))];p_reel_control_save(971,$refPrefs);
+// Direct retained interaction fixtures, all scoped to the disposable identity.
+q('INSERT INTO mv_post_reacts(post_id,user_id,emoji) VALUES(?,?,1)',[$otherPost,$deletedViewer]);
+q('INSERT INTO mv_post_saves(user_id,post_id,created) VALUES(?,?,UNIX_TIMESTAMP())',[$deletedViewer,$otherPost]);
+q('INSERT INTO mv_post_hidden(user_id,post_id) VALUES(?,?)',[$deletedViewer,$otherPost]);
+q('INSERT INTO mv_post_shares(user_id,post_id,client_key) VALUES(?,?,?)',[$deletedViewer,$otherPost,bin2hex(random_bytes(16))]);
+q('INSERT INTO mv_post_comments(post_id,user_id,client_key,body,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$otherPost,$deletedViewer,bin2hex(random_bytes(16)),'My retained Reel comment']);
+$exportCommentId=$db->lastInsertId();
+q('INSERT INTO mv_post_comment_likes(comment_id,user_id) VALUES(?,?)',[$exportCommentId,$deletedViewer]);
+q('INSERT INTO mv_post_views(post_id,user_id,created) VALUES(?,?,UNIX_TIMESTAMP()-86400)',[$otherPost,$deletedViewer]);
+q('INSERT INTO mv_post_reel_view_counts(post_id,user_id,last_day,extra_count) VALUES(?,?,?,1)',[$otherPost,$deletedViewer,intdiv(time(),86400)]);
+q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created,content_sha256) VALUES(?,1000,64,64,100,1,UNIX_TIMESTAMP(),?)',[$ownedExportId,str_repeat('a',64)]);
+q('INSERT INTO mv_post_reel_stats(post_id,updated) VALUES(?,UNIX_TIMESTAMP())',[$ownedExportId]);
+foreach(['reactions','saved_reels','comments','comment_likes','shares','hidden_reels'] as $section){
+ $page=action($deletedViewer,'p_reel_data_export',null,['section'=>$section]);check(count($page['items'])===1&&$page['next_offset']===null,'Retained interaction export '.$section);
+}
+check(action($deletedViewer,'p_reel_data_export',null,['section'=>'comments'])['items'][0]['body']==='My retained Reel comment','Export includes own comment body');
 $export=action($deletedViewer,'p_reel_data_export',null,['section'=>'reels']);check(array_column($export['items'],'pk')===[$ownedExportPk]&&!isset($export['items'][0]['file']),'Personal export returns only own Reel metadata, no storage paths');
 $watchExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'watches']);check(count($watchExport['items'])===1&&!isset($watchExport['items'][0]['session_key'])&&(int)$watchExport['items'][0]['credited_ms']===1000,'Watch export contains own metrics without session credentials');
 $previousAudience=q('SELECT audience FROM mv_posts WHERE id=?',[$otherPost])->fetchColumn();
@@ -1025,6 +1041,10 @@ q('DELETE FROM users WHERE id=?',[$deletedViewer]);p_deleted_account_cleanup($de
 check(!q('SELECT 1 FROM mv_post_audio_saves WHERE audio_key=?',['original:'.$ownedExportPk])->fetchColumn(),'Deleted source removes other users saved-audio reference');
 check(!q('SELECT 1 FROM mv_post_reel_milestones WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned milestone ledger cascades');
 check(!q('SELECT 1 FROM mv_post_audio WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned original audio cascades');
+foreach(['mv_post_reel_meta','mv_post_reel_stats'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned Reel cascade '.$table);
+foreach(['mv_post_reacts','mv_post_saves','mv_post_hidden','mv_post_shares','mv_post_comments','mv_post_comment_likes','mv_post_views','mv_post_reel_view_counts'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE user_id=?',[$deletedViewer])->fetchColumn(),'Deleted account removes retained interaction '.$table);
+action($deletedViewer,'p_reel_data_export',null,['section'=>'preferences'],401);
+
 check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$refToken])->fetchColumn(),'Deleted source invalidates other account discovery reference');
 check(p_reel_control_read(971)===$otherPrefs,'Deleted creator exclusion removed without disturbing unrelated preferences');
 check(!q('SELECT 1 FROM settings WHERE k=?',[p_reel_milestone_pref_key($deletedViewer)])->fetchColumn(),'Deleted milestone preference removed');
