@@ -977,7 +977,15 @@ q("DELETE FROM mv_post_tags WHERE post_id=? AND tag='controlfixture'",[$topicId]
 // Deterministic retention and account-deletion checks for V20/V21/V21 controls.
 $expiredEvent=bin2hex(random_bytes(16));$retainedEvent=bin2hex(random_bytes(16));
 foreach([[$expiredEvent,time()-61*86400],[$retainedEvent,time()-59*86400]] as [$eventKey,$ts])q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,?)',[970,$eventKey,$topicId,bin2hex(random_bytes(16)),p_reel_epoch(970),'impression',0,$ts]);
+$expiredDiscovery=bin2hex(random_bytes(16));$retainedDiscovery=bin2hex(random_bytes(16));
+foreach([[$expiredDiscovery,time()-1900],[$retainedDiscovery,time()-1700]] as [$token,$ts])q('INSERT INTO mv_post_discovery VALUES(?,?,?,?)',[$token,970,$ts,'[]']);
+$today=intdiv(time(),86400);
+foreach([$today-61,$today-59] as $day)q("INSERT INTO mv_post_reel_qoe(day_no,quality,network,plays,first_frames,ttff_ms,stalls,stall_ms,frames,dropped) VALUES(?,'low','unknown',1,1,100,0,0,1,0) ON DUPLICATE KEY UPDATE plays=1",[$day]);
+$preview=p_reel_retention_run();check($preview['reel_events']>=1&&$preview['discovery']>=1&&$preview['reel_qoe']>=1,'Dry run reports bounded retention candidates');
+check(q('SELECT 1 FROM mv_post_reel_events WHERE event_key=?',[$expiredEvent])->fetchColumn()&&q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$expiredDiscovery])->fetchColumn()&&q('SELECT 1 FROM mv_post_reel_qoe WHERE day_no=?',[$today-61])->fetchColumn(),'Dry run leaves expired rows untouched');
 p_cleanup(true);
+check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$expiredDiscovery])->fetchColumn()&&q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$retainedDiscovery])->fetchColumn(),'Discovery cleanup retains current sessions');
+check(!q('SELECT 1 FROM mv_post_reel_qoe WHERE day_no=?',[$today-61])->fetchColumn()&&q('SELECT 1 FROM mv_post_reel_qoe WHERE day_no=?',[$today-59])->fetchColumn(),'QoE cleanup retains recent telemetry');
 check(!q('SELECT 1 FROM mv_post_reel_events WHERE user_id=970 AND event_key=?',[$expiredEvent])->fetchColumn(),'Events expire after sixty days');
 check(q('SELECT 1 FROM mv_post_reel_events WHERE user_id=970 AND event_key=?',[$retainedEvent])->fetchColumn(),'Recent events retained');
 $deletedViewer=979;$otherPost=$topicId;
