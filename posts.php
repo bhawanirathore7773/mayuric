@@ -2561,7 +2561,9 @@ function p_deleted_account_guard($target){
 // Read-only estimate, never disclose content or file paths.
 function p_deleted_account_preview($target){
  p_deleted_account_guard($target);$counts=[];
- foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
+ foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_audio_saves','mv_post_wellbeing','mv_post_discovery','mv_post_tag_policy','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
+ foreach(['mv_post_reel_meta','mv_post_reel_stats','mv_post_audio','mv_post_audio_uses','mv_post_reel_milestones'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' x JOIN mv_posts p ON p.id=x.post_id WHERE p.user_id=?',[$target])->fetchColumn();
+ $counts['own_preferences']=(int)q('SELECT COUNT(*) FROM settings WHERE k IN (?,?,?)',[p_notif_pref_key($target),p_reel_control_key($target),p_reel_milestone_pref_key($target)])->fetchColumn();
  $counts['owned_media']=(int)q('SELECT COUNT(*) FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id WHERE p.user_id=?',[$target])->fetchColumn();
  $counts['account_reports']=(int)q('SELECT COUNT(*) FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target])->fetchColumn();
  $counts['descendant_comments']=0;for($depth=1;$depth<=3;$depth++)$counts['descendant_comments']+=(int)q('SELECT COUNT(*) FROM mv_post_comments c0'.p_comment_ancestor_joins($depth)." WHERE c$depth.user_id=?",[$target])->fetchColumn();
@@ -2612,6 +2614,8 @@ function p_deleted_account_cleanup($target){
   foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);
   q('DELETE FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target]);
   q('DELETE FROM mv_post_review WHERE target_type=2 AND target_id=?',[$target]);
+  // Preserve the audit decision, but erase a deleted moderator's direct identity.
+  q('UPDATE mv_post_review_log SET moderator=0 WHERE moderator=?',[$target]);
   q('DELETE FROM notifs WHERE type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\',\'prview100\',\'prview1000\') AND (user_id=? OR actor=?)',[$target,$target]);
   q('DELETE n FROM notifs n JOIN mv_posts p ON p.pk='.p_notif_post_key_sql().' WHERE p.user_id=? AND n.type IN (\'plike\',\'pcomment\',\'preply\',\'pmention\',\'pcmention\',\'pquote\',\'pcollab\',\'prview100\',\'prview1000\')',[$target]);
   q('DELETE FROM settings WHERE k IN (?,?,?)',[p_notif_pref_key($target),p_reel_control_key($target),p_reel_milestone_pref_key($target)]);
