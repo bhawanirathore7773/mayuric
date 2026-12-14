@@ -421,3 +421,12 @@ const csvCell=new Function(section('function reelCsvCell(','function reelInsight
 for(const value of ['=1+1','+SUM(A1)','-1+2','@SUM(A1)','  =1','\t@A1','\r=1'])assert.equal(csvCell(value),'"\''+value+'"');
 assert.equal(csvCell('a,"b"'),'"a,""b"""');assert.equal(csvCell(20),'"20"');
 console.log('PASS CSV formula prefixes and quoted field escaping');
+
+const wellbeingElapsed=new Function(section('function wellbeingElapsed(','function tickWellbeing(')+';return wellbeingElapsed')();
+assert.equal(wellbeingElapsed(1000,6000,true,true),5);
+assert.equal(wellbeingElapsed(1000,6000,false,true),0);
+assert.equal(wellbeingElapsed(1000,6000,true,false),0);
+assert.equal(wellbeingElapsed(0,6000,true,true),0);
+assert.equal(wellbeingElapsed(1000,3601000,true,true),0);
+assert.equal(wellbeingElapsed(6000,1000,true,true),0);
+console.log('PASS wellbeing counts only consecutive active samples and discards hidden/background gaps');
