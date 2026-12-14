@@ -3,6 +3,33 @@
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if(getenv('MV_E2E_CONFIRM')!=='DISPOSABLE_CI'||getenv('CI')!=='true')throw new RuntimeException('CI only');
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
+
+if(($argv[1]??'')==='test-rate-boundary'){
+ // Cases run sequentially on a disposable database. Remove only shared fixture
+ // read/login buckets BETWEEN tests; never change a production limit or reset mid-case.
+ $buckets=[hash('sha256','600:lg:127.0.0.1')];
+ $users=$db->query("SELECT id,username FROM users WHERE username IN ('e2e_owner','e2e_follower','e2e_outsider','e2e_blocked')")->fetchAll(PDO::FETCH_ASSOC);
+ foreach($users as $user){foreach(['postsread','postsmedia','postdiscovery','homerestore'] as $key)$buckets[]=hash('sha256','60:'.$key.':'.$user['id']);$buckets[]=hash('sha256','600:lu:'.$user['username']);}
+ $s=$db->prepare('DELETE FROM mv_rate_windows WHERE bucket IN ('.implode(',',array_fill(0,count($buckets),'?')).')');$s->execute($buckets);exit;
+}
+if(in_array($argv[1]??'',['reel-network-arm','reel-network-status','reel-network-clear'],true)){
+ $dir=getenv('RUNNER_TEMP');if(!$dir||!is_dir($dir))throw new RuntimeException('Missing disposable runner directory');
+ $file=$dir.'/mayuric-reel-network.json';$fp=fopen($file,'c+');if(!$fp||!flock($fp,LOCK_EX))throw new RuntimeException('Cannot lock network fixture');
+ try{
+  $mode=$argv[1];
+  if($mode==='reel-network-arm'){
+   $kind=$argv[2]??'';$pk=$argv[3]??'';if(!in_array($kind,['stale','watch'],true)||($kind==='watch'&&!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)))throw new RuntimeException('Invalid network fixture');
+   $owner=(int)$db->query("SELECT id FROM users WHERE username='e2e_owner'")->fetchColumn();if(!$owner)throw new RuntimeException('Missing fixture viewer');
+   $state=['kind'=>$kind,'owner'=>$owner,'pk'=>$pk];
+  }elseif($mode==='reel-network-clear'){$state=[];}
+  else{
+   $state=json_decode(stream_get_contents($fp)?:'{}',true,512,JSON_THROW_ON_ERROR);
+   if(!empty($state['session'])){$s=$db->prepare('SELECT w.seq,w.watch_ms,w.generation FROM mv_post_reel_watches w JOIN mv_posts p ON p.id=w.post_id WHERE w.session_key=? AND w.user_id=? AND p.pk=?');$s->execute([$state['session'],$state['owner'],$state['pk']]);$row=$s->fetch(PDO::FETCH_ASSOC);$state['ack']=$row?array_map('intval',$row):null;}
+   echo json_encode($state,JSON_THROW_ON_ERROR);exit;
+  }
+  rewind($fp);ftruncate($fp,0);fwrite($fp,json_encode($state,JSON_THROW_ON_ERROR));fflush($fp);
+ }finally{flock($fp,LOCK_UN);fclose($fp);}exit;
+}
 if(in_array($argv[1]??'',['story-marker-remove','story-marker-restore','story-index-remove','story-index-restore'],true)){
  // Disposable release validator drift rehearsal, after the legacy bootstrap.
  switch($argv[1]){
