@@ -900,3 +900,10 @@ test('Phase 6.3 approved disposable catalogue track: discovery, privacy, save an
   try{if(pk){await req(page.context(),'p_del',{data:{pk}});await req(page.context(),'p_purge',{data:{pk}})}}finally{if(other)await other.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
  }
 });
+
+
+test('Phase 6.4 offline gain graph preserves exact sample duration and fades',async({page})=>{
+ const fs=require('node:fs'),path=require('node:path');const source=fs.readFileSync(path.resolve(__dirname,'../../posts.js'),'utf8');const start=source.indexOf('function reelAudioFade('),end=source.indexOf('async function reelCatalogueBlob(',start);expect(start).toBeGreaterThan(0);expect(end).toBeGreaterThan(start);
+ await page.goto('about:blank');const result=await page.evaluate(async code=>{const C=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!C)return null;const render=new Function(code+';return reelAudioRender')();const ctx=new C(2,1,48000),buffer=ctx.createBuffer(1,96000,48000),samples=buffer.getChannelData(0);samples.fill(.25,0,48000);samples.fill(.5,48000);const out=await render(C,buffer,1,1,1,.8,.25,48000);const a=out.getChannelData(0),b=out.getChannelData(1);return {frames:out.length,duration:out.duration,early:a[2400],middle:a[24000],late:a[45600],right:b[24000]};},source.slice(start,end));
+ expect(result).not.toBeNull();expect(result.frames).toBe(48000);expect(result.duration).toBe(1);expect(result.early).toBeCloseTo(.08,2);expect(result.middle).toBeCloseTo(.4,2);expect(result.late).toBeCloseTo(.08,2);expect(result.right).toBeCloseTo(.4,2);
+});
