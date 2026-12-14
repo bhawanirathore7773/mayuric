@@ -1014,20 +1014,56 @@ function p_reel_watch_actions($a,$in,$uid){
  q('UPDATE mv_post_reel_watches SET seq=?,watch_ms=?,updated=UNIX_TIMESTAMP() WHERE session_key=?',[$seq,$watch,$key]);$db->commit();out(['ok'=>1,'watch_ms'=>$watch]);
 }
 
+// Phase 3.2 opt-in, independently reversible; Home/Explore and social tabs unchanged.
+function p_reel_sources_enabled(){return p_reel_tabs_enabled()&&(string)q("SELECT v FROM settings WHERE k='mv_reel_sources_on'")->fetchColumn()==='1';}
+function p_reel_follow_expr($uid){$u=(int)$uid;return "EXISTS(SELECT 1 FROM follows rf WHERE rf.follower_id=$u AND rf.followee_id=p.user_id AND rf.status=1)";}
+function p_reel_candidate_sources($uid,$generation,$now,$history,$authors,$tracks){
+ $u=(int)$uid;$now=(int)$now;
+ $where=p_discovery_public_where($u).p_reel_filter()." AND p.user_id<>$u".p_reel_unseen($u,$generation);
+ $follow=p_reel_follow_expr($u);
+ $select='SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c,'.$follow.' followed FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where;
+ $recent=' ORDER BY p.publish_at DESC,p.id DESC LIMIT 200';
+ $eng='(LEAST(p.like_c,100000)+2*LEAST(p.cmt_c,100000)+3*LEAST(p.save_c,100000)+3*LEAST(p.share_c,100000))';
+ $pools=[];
+ $clauses=[];$args=[];
+ $history=array_slice(array_values(array_unique($history)),0,60);$authors=array_slice(array_keys($authors),0,60);$tracks=array_slice(array_values(array_unique($tracks)),0,60);
+ if($history){$clauses[]='EXISTS(SELECT 1 FROM mv_post_tags pt WHERE pt.post_id=p.id AND pt.tag IN ('.implode(',',array_fill(0,count($history),'?')).'))';$args=array_merge($args,$history);}
+ if($authors){$clauses[]='p.user_id IN ('.implode(',',array_fill(0,count($authors),'?')).')';$args=array_merge($args,$authors);}
+ if($tracks){$clauses[]='EXISTS(SELECT 1 FROM mv_post_music pm WHERE pm.post_id=p.id AND pm.track IN ('.implode(',',array_fill(0,count($tracks),'?')).'))';$args=array_merge($args,$tracks);}
+ $pools['interest']=$clauses?q($select.' AND p.publish_at BETWEEN ? AND ? AND ('.implode(' OR ',$clauses).')'.$recent,array_merge([$now-2592000,$now],$args))->fetchAll():[];
+ $pools['followed']=q($select.' AND p.publish_at BETWEEN ? AND ? AND '.$follow.$recent,[$now-2592000,$now])->fetchAll();
+ // Engagement per hour is a proxy until timestamped events/stats are available in 3.3/3.4.
+ $pools['trending']=q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY '.$eng.'/GREATEST(1,(?-p.publish_at)/3600) DESC,p.publish_at DESC,p.id DESC LIMIT 200',[$now-259200,$now,$now])->fetchAll();
+ $pools['fresh']=q($select.' AND p.publish_at BETWEEN ? AND ? ORDER BY p.view_c ASC,p.publish_at DESC,p.id DESC LIMIT 200',[$now-604800,$now])->fetchAll();
+ // The existing widening flag still governs older discovery.
+ $pools['evergreen']=p_reel_widen_enabled()?q($select.' AND p.publish_at<? ORDER BY p.publish_at DESC,p.id DESC LIMIT 200',[$now-604800])->fetchAll():[];
+ return $pools;
+}
+function p_reel_merge_sources($pools){
+ $unique=[];foreach($pools as $source=>$rows)foreach($rows as $r){$id=$r['id'];if(!isset($unique[$id])){$unique[$id]=$r;$unique[$id]['sources']=[];}$unique[$id]['sources'][]=$source;}
+ return array_values($unique);
+}
+// A followed item can be emitted only after three non-followed items (even on a short page).
+function p_reel_follow_slot($size,$followed){return ($followed+1)*4<=$size+1;}
+
 function p_discover_start($uid,$reels=false) {
  global $db;
  rl('postdiscovery:'.$uid,12,60);
  // Bounded recent candidate pool. Ranking is frozen per session, but authorization is not.
  $u=(int)$uid;$now=time();$cut=$now-7*86400;$generation=$reels?p_reel_epoch($u):0;$unseen=$reels?p_reel_unseen($u,$generation):' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')';
- $rows=q('SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c FROM (SELECT id FROM mv_posts WHERE publish_at BETWEEN ? AND ? AND deleted_at IS NULL AND archived=0 ORDER BY publish_at DESC,id DESC LIMIT 1000) recent JOIN mv_posts p ON p.id=recent.id JOIN users a ON a.id=p.user_id WHERE '.p_reel_rank_where($u,$reels) .($reels?p_reel_filter():'').$unseen,[$cut,$now])->fetchAll();
+ $sourcesOn=$reels&&p_reel_sources_enabled();$rows=$sourcesOn?[]:q('SELECT p.id,p.pk,p.user_id,p.publish_at,p.like_c,p.cmt_c,p.save_c,p.share_c FROM (SELECT id FROM mv_posts WHERE publish_at BETWEEN ? AND ? AND deleted_at IS NULL AND archived=0 ORDER BY publish_at DESC,id DESC LIMIT 1000) recent JOIN mv_posts p ON p.id=recent.id JOIN users a ON a.id=p.user_id WHERE '.p_reel_rank_where($u,$reels) .($reels?p_reel_filter():'').$unseen,[$cut,$now])->fetchAll();
  // Affinity comes from the user's reactions to the 60 highest-ID posts still visible to them.
  $history=q('SELECT DISTINCT t.tag FROM (SELECT r.post_id FROM mv_post_reacts r WHERE r.user_id=? ORDER BY r.post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_tags t ON t.post_id=p.id WHERE '.p_vis($u).' LIMIT 60',[$u])->fetchAll(PDO::FETCH_COLUMN);
  $tags=[];$authors=[];if(!$reels){$affinity=q('SELECT p.user_id,COUNT(*) weight FROM (SELECT post_id FROM mv_post_reacts WHERE user_id=? ORDER BY post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id WHERE '.p_vis($u).' GROUP BY p.user_id',[$u])->fetchAll();foreach($affinity as $row)$authors[$row['user_id']]=min(2,.4*(int)$row['weight']);$saved=q('SELECT DISTINCT t.tag FROM (SELECT post_id FROM mv_post_saves WHERE user_id=? ORDER BY post_id DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id JOIN mv_post_tags t ON t.post_id=p.id WHERE '.p_vis($u).' LIMIT 60',[$u])->fetchAll(PDO::FETCH_COLUMN);$history=array_slice(array_unique(array_merge($history,$saved)),0,120);}if($reels){$history=[];$watched=q('SELECT recent.post_id,p.user_id,recent.watch_ms,recent.duration_ms FROM (SELECT post_id,watch_ms,duration_ms FROM mv_post_reel_watches WHERE user_id=? AND generation=? AND updated>=UNIX_TIMESTAMP()-2592000 AND watch_ms>=1000 ORDER BY updated DESC LIMIT 60) recent JOIN mv_posts p ON p.id=recent.post_id JOIN users a ON a.id=p.user_id WHERE a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($u).p_reel_filter(),[$u,$generation])->fetchAll();$weights=[];foreach($watched as $w){$weight=min(2,$w['watch_ms']/max(1,$w['duration_ms']));if($weight<.25)continue;$weights[$w['post_id']]=max($weights[$w['post_id']]??0,$weight);$authors[$w['user_id']]=min(3,($authors[$w['user_id']]??0)+$weight);}if($weights){$ph=implode(',',array_fill(0,count($weights),'?'));$history=q('SELECT DISTINCT tag FROM mv_post_tags WHERE post_id IN ('.$ph.') LIMIT 60',array_keys($weights))->fetchAll(PDO::FETCH_COLUMN);}}$interest=array_fill_keys($history,true);
+ if($sourcesOn){
+  $tracks=[];if(!empty($weights)){$ph=implode(',',array_fill(0,count($weights),'?'));$tracks=q('SELECT DISTINCT track FROM mv_post_music WHERE post_id IN ('.$ph.') LIMIT 60',array_keys($weights))->fetchAll(PDO::FETCH_COLUMN);}
+  $rows=p_reel_merge_sources(p_reel_candidate_sources($u,$generation,$now,$history,$authors,$tracks));
+ }
  if($rows&&$interest){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));foreach(q('SELECT post_id,tag FROM mv_post_tags WHERE post_id IN ('.$ph.')',$ids)->fetchAll() as $t)if(isset($interest[$t['tag']]))$tags[$t['post_id']]=true;}
- foreach($rows as &$r){$age=max(0,($now-(int)$r['publish_at'])/3600);$eng=min(100000,(int)$r['like_c']+2*(int)$r['cmt_c']+3*(int)$r['save_c']+3*(int)$r['share_c']);$r['score']=($eng+4)/pow($age+2,1.5)+1/pow($age+2,.5)+(isset($tags[$r['id']])?1.5:0) +($authors[$r['user_id']]??0);$r['reason']=(isset($tags[$r['id']])||isset($authors[$r['user_id']]))?'interest':'recent';}unset($r);
+ foreach($rows as &$r){$age=max(0,($now-(int)$r['publish_at'])/3600);$eng=min(100000,(int)$r['like_c']+2*(int)$r['cmt_c']+3*(int)$r['save_c']+3*(int)$r['share_c']);$r['score']=($eng+4)/pow($age+2,1.5)+1/pow($age+2,.5)+(isset($tags[$r['id']])?1.5:0) +($authors[$r['user_id']]??0);$r['reason']=(isset($tags[$r['id']])||isset($authors[$r['user_id']])||in_array('interest',$r['sources']??[],true))?'interest':'recent';}unset($r);
  usort($rows,fn($a,$b)=>($b['score']<=>$a['score'])?:((int)$b['publish_at']<=>(int)$a['publish_at'])?:((int)$b['id']<=>(int)$a['id']));
- $ranked=[];$last=null;$run=0;
- while($rows&&count($ranked)<120){$i=0;if($run>=2&&(string)$rows[0]['user_id']===$last){while($i<count($rows)&&(string)$rows[$i]['user_id']===$last)$i++;if($i===count($rows))$i=0;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']];}
+ $ranked=[];$last=null;$run=0;$followCount=0;
+ while($rows&&count($ranked)<120){if($sourcesOn){$eligible=[];foreach($rows as $idx=>$candidate)if(empty($candidate['followed'])||p_reel_follow_slot(count($ranked)%12,$followCount))$eligible[]=$idx;if(!$eligible)break;$i=$eligible[0];if($run>=2&&(string)$rows[$i]['user_id']===$last)foreach($eligible as $idx)if((string)$rows[$idx]['user_id']!==$last){$i=$idx;break;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$followCount+=!empty($r['followed'])?1:0;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']];if(count($ranked)%12===0)$followCount=0;continue;}$i=0;if($run>=2&&(string)$rows[0]['user_id']===$last){while($i<count($rows)&&(string)$rows[$i]['user_id']===$last)$i++;if($i===count($rows))$i=0;}$r=$rows[$i];array_splice($rows,$i,1);$author=(string)$r['user_id'];$run=$author===$last?$run+1:1;$last=$author;$ranked[]=['pk'=>$r['pk'],'reason'=>$r['reason']];}
  $token=bin2hex(random_bytes(16));$db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$u]);if($reels&&$generation!==p_reel_epoch($u))err('Refresh Reels',409);
  // Keep only the most recent two prior sessions, plus this one.
  $old=q('SELECT token FROM mv_post_discovery WHERE user_id=? ORDER BY created DESC,token DESC',[$u])->fetchAll(PDO::FETCH_COLUMN);foreach(array_slice($old,2) as $t)q('DELETE FROM mv_post_discovery WHERE token=? AND user_id=?',[$t,$u]);
@@ -1038,14 +1074,14 @@ function p_discover_page($uid,$reels=false) {
  $cursor=$_GET['cursor']??'';if(!is_string($cursor)||!preg_match('/^([a-f0-9]{32}):(\d{1,3})$/D',$cursor,$m)||(int)$m[2]>120)err('Refresh For You',400);
  $s=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$m[1],$uid])->fetchColumn();if($s===false){if($reels)out(['error'=>'Refresh For You','code'=>'stale_feed'],404);err('Refresh For You',404);}
  $ranked=json_decode($s,true,512,JSON_THROW_ON_ERROR);$start=(int)$m[2];$remaining=array_slice($ranked,$start);if(!$remaining)out(['items'=>[],'cursor'=>null,'now'=>time()]);
- $u=(int)$uid;$rows=[];$i=$start;$unseen=$reels?p_reel_unseen($u,p_reel_epoch($u)):' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')';
+ $u=(int)$uid;$rows=[];$i=$start;$sourcesOn=$reels&&p_reel_sources_enabled();$followCount=0;$unseen=$reels?p_reel_unseen($u,p_reel_epoch($u)):' AND NOT EXISTS(SELECT 1 FROM mv_post_views v WHERE v.post_id=p.id AND v.user_id='.$u.')';
  // Revalidate only the next small window; continue through revoked/seen items
  // until the page is full or the bounded ranked list is exhausted.
  foreach(array_chunk($remaining,24) as $chunk){
   $keys=array_column($chunk,'pk');$ph=implode(',',array_fill(0,count($keys),'?'));
-  $visible=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_reel_rank_where($u,$reels) .($reels?p_reel_filter():'').$unseen,$keys)->fetchAll();
+  $visible=q('SELECT '.p_select().($sourcesOn?','.p_reel_follow_expr($u).' followed':'').' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk IN ('.$ph.') AND '.p_reel_rank_where($u,$reels) .($reels?p_reel_filter():'').$unseen,$keys)->fetchAll();
   $by=array_column($visible,null,'pk');
-  foreach($chunk as $r){$i++;if(!isset($by[$r['pk']]))continue;$row=$by[$r['pk']];$row['why']=$r['reason'];$rows[]=$row;if(count($rows)>=12)break 2;}
+  foreach($chunk as $r){$i++;if(!isset($by[$r['pk']]))continue;$row=$by[$r['pk']];if($sourcesOn){if(!empty($row['followed'])){if(!p_reel_follow_slot(count($rows),$followCount))continue;$followCount++;}unset($row['followed']);}$row['why']=$r['reason'];$rows[]=$row;if(count($rows)>=12)break 2;}
  }
 
  out(['items'=>$reels?p_reel_cards($rows,$u):p_cards($rows,$u),'cursor'=>$i<count($ranked)?$m[1].':'.$i:null,'now'=>time()]);

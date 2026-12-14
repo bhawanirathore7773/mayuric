@@ -746,6 +746,19 @@ q('INSERT INTO mv_post_mutes VALUES(970,971)');check(!action(970,'p_reels_recent
 q('INSERT INTO blocks VALUES(971,970)');check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'blocked mutual excluded');q('DELETE FROM blocks WHERE blocker=971 AND blocked=970');
 q('UPDATE mv_posts SET audience=3 WHERE pk=?',[$tabKeys[971]]);check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'private transition excluded');q('UPDATE mv_posts SET audience=0 WHERE pk=?',[$tabKeys[971]]);
 q('DELETE FROM follows WHERE follower_id=971 AND followee_id=970');check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'unfollow revalidated');action(970,'p_reel_get',null,['pk'=>$tabKeys[971],'feed'=>'friends'],404);
+// Phase 3.2: deduplication, strict prefix/page quota and independent eligibility gates.
+check(!p_reel_sources_enabled(),'Candidate sources default off');
+q("INSERT INTO settings(k,v) VALUES('mv_reel_sources_on','1') ON DUPLICATE KEY UPDATE v='1'");
+check(p_reel_sources_enabled(),'Candidate sources opt in');
+$pools=p_reel_candidate_sources(970,p_reel_epoch(970),time(),[],[971=>1],[]);
+check(in_array($tabKeys[971],array_column($pools['interest'],'pk'),true),'Creator affinity source');
+check(in_array($tabKeys[972],array_column($pools['followed'],'pk'),true),'Accepted followed source');
+check(!in_array($tabKeys[975],array_column($pools['followed'],'pk'),true),'Pending follow not included');
+$merged=p_reel_merge_sources($pools);$keys=array_column($merged,'pk');
+check(count($keys)===count(array_unique($keys))&&!in_array($tabKeys[974],$keys,true),'Sources deduplicate and exclude private authors');
+check(!p_reel_follow_slot(2,0)&&p_reel_follow_slot(3,0)&&!p_reel_follow_slot(6,1)&&p_reel_follow_slot(7,1),'Followed quota applies to short pages');
+q('INSERT INTO blocks VALUES(972,970)');$blocked=p_reel_merge_sources(p_reel_candidate_sources(970,p_reel_epoch(970),time(),[],[972=>1],[]));check(!in_array($tabKeys[972],array_column($blocked,'pk'),true),'All candidate sources exclude blocked creators');q('DELETE FROM blocks WHERE blocker=972 AND blocked=970');
+q("UPDATE settings SET v='0' WHERE k='mv_reel_sources_on'");
 q("UPDATE settings SET v='0' WHERE k='mv_reel_tabs_on'");action(970,'p_reels_recent',null,['feed'=>'following'],503);
 q("UPDATE settings SET v='0' WHERE k='mv_reels_enabled'");
 q('DELETE FROM mv_posts WHERE user_id BETWEEN 970 AND 975');q('DELETE FROM follows WHERE follower_id BETWEEN 970 AND 975 OR followee_id BETWEEN 970 AND 975');q('DELETE FROM users WHERE id BETWEEN 970 AND 975');
