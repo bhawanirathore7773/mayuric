@@ -101,15 +101,15 @@ check(!q(p_media_lookup_sql($viewer,true,true),[$mediaPk,0])->fetch(),'variant l
 check(!q(p_media_lookup_sql($viewer,true,false),[$mediaPk,0])->fetch(),'original lookup denies private transition');
 
 // Ranker benchmark: 10,000 single-video fixtures, no physical files or network.
-$rn=10000;$rv=10011;$owners=[10012,10013,10014,10015,10016,10017,10018,10019];
+$rn=10000;$rv=10011;$owners=range(10012,11010);
 foreach(array_merge([$rv],$owners) as $id)q('INSERT INTO users(id,username,name,avatar,priv) VALUES(?,?,?,?,?)',[$id,'reelbench'.$id,'Reel benchmark','',$id===10018?1:0]);
 q('INSERT INTO blocks VALUES(?,?)',[10019,$rv]);q('INSERT INTO follows VALUES(?,?,1)',[$rv,10012]);
 $db->beginTransaction();try{
  for($start=0;$start<$rn;$start+=250){$values=[];$args=[];
-  for($k=$start;$k<min($rn,$start+250);$k++){$owner=$owners[$k%count($owners)];$at=$now-intdiv($k,3);$values[]='(?,?,?,?,?,?,?,?)';array_push($args,sprintf('R%010d',$k),$owner,bin2hex(random_bytes(16)),'Reel fixture',$at,$at,$k%19===0?1:0,$k%23===0?1:0);}
+  for($k=$start;$k<min($rn,$start+250);$k++){$owner=$k<100?10013:$owners[($k-100)%count($owners)];$at=$now-intdiv($k,3);$values[]='(?,?,?,?,?,?,?,?)';array_push($args,sprintf('R%010d',$k),$owner,bin2hex(random_bytes(16)),'Reel fixture',$at,$at,$k%19===0?1:0,$k%23===0?1:0);}
   q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at,audience,`sensitive`) VALUES '.implode(',',$values),$args);
  }
- $ids=q("SELECT id FROM mv_posts WHERE pk LIKE 'R%' AND user_id BETWEEN 10012 AND 10019 ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
+ $ids=q("SELECT id FROM mv_posts WHERE pk LIKE 'R%' AND user_id BETWEEN 10012 AND 11010 ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
  check(count($ids)===$rn,'10k Reel corpus seeded');
  foreach(array_chunk($ids,250) as $chunk){$media=[];$tags=[];$meta=[];$stats=[];$ma=[];$ta=[];$da=[];$sa=[];
   foreach($chunk as $id){$file=str_repeat('d',32).'.mp4';$media[]='(?,0,1,?,?,?,320,480,?)';array_push($ma,$id,$file,$file,$file,'benchmark');$tags[]='(?,?)';array_push($ta,$id,'topic'.((int)$id%10));$meta[]='(?,?,?,?,?,?,?)';array_push($da,$id,10000+((int)$id%6)*10000,320,480,1000,1,$now);$stats[]='(?,?,?,?,?,?,?)';array_push($sa,$id,80,40,20000000,20,4,$now);}
@@ -119,7 +119,23 @@ $db->beginTransaction();try{
   q('INSERT INTO mv_post_reel_stats(post_id,impressions,plays,watch_ratio_ppm,completed,shares,updated) VALUES '.implode(',',$stats),$sa);
  }$db->commit();
 }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
-$flags=['mv_reels_enabled','mv_reel_tabs_on','mv_reel_sources_on','mv_reel_events_on','mv_reel_stats_on','mv_reel_rank_on','mv_reel_session_on','mv_reel_explore_on','mv_reel_diverse_on','mv_reel_controls_on'];
+// A deterministic 1,000-user / 200,000-event corpus, distributed across
+// all 10k Reel IDs; synthetic timestamps and keys, no production data.
+$db->beginTransaction();try{
+ for($base=0;$base<200000;$base+=500){
+  $values=[];$args=[];
+  for($j=$base;$j<$base+500;$j++){
+   $viewerId=$rv+($j%1000);$postId=$ids[($j*37+intdiv($j,1000)*13)%$rn];
+   $values[]='(?,?,?,?,0,?,?,?)';
+   array_push($args,$viewerId,sprintf('%032x',$j+1),$postId,sprintf('%032x',200001+$j),['impression','like','save','share','fast_skip'][$j%5],1,$now-($j%172800));
+  }
+  q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES '.implode(',',$values),$args);
+ }
+ $db->commit();
+}catch(Throwable $e){$db->rollBack();throw $e;}
+check((int)q('SELECT COUNT(*) FROM users WHERE id BETWEEN 10011 AND 11010')->fetchColumn()===1000,'1000 benchmark accounts');
+check((int)q('SELECT COUNT(*) FROM mv_post_reel_events WHERE user_id BETWEEN 10011 AND 11010')->fetchColumn()===200000,'200k benchmark events');
+$flags=['mv_reels_enabled','mv_reel_tabs_on','mv_reel_sources_on','mv_reel_events_on','mv_reel_stats_on','mv_reel_rank_on','mv_reel_session_on','mv_reel_explore_on','mv_reel_diverse_on','mv_reel_controls_on','mv_reel_meta_enabled'];
 $previous=[];foreach($flags as $flag){$previous[$flag]=q('SELECT v FROM settings WHERE k=?',[$flag])->fetchColumn();q("INSERT INTO settings(k,v) VALUES(?,'1') ON DUPLICATE KEY UPDATE v='1'",[$flag]);}
 try{
  $times=[];$counts=[];$reelPlans=[];$generation=p_reel_epoch($rv);
@@ -139,6 +155,9 @@ try{
  foreach($reelPlans as [$sql,$args]){echo 'PLAN reel_candidates '.json_encode(q('EXPLAIN '.$sql,$args)->fetchAll(),JSON_THROW_ON_ERROR).PHP_EOL;}
  $plan=q('EXPLAIN SELECT * FROM mv_post_reel_stats WHERE post_id IN (?,?)',[$ids[0],$ids[1]])->fetchAll();
  check((bool)array_filter($plan,fn($r)=>($r['key']??null)==='PRIMARY'),'Ranker stats lookup uses primary index');
+ // Run actual dispatcher endpoints against the same seeded DB, using the
+ // pinned previous source as baseline and current source as candidate.
+ require __DIR__.'/reels-benchmark.php';
  // Logged outcome fixture for the offline evaluator, keyed by real watch session.
  $session=bin2hex(random_bytes(16));$event=bin2hex(random_bytes(16));$post=q('SELECT id FROM mv_posts WHERE user_id=10013 AND audience=0 AND `sensitive`=0 LIMIT 1')->fetchColumn();
  q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) VALUES(?,?,?,?,?,?,?,?)',[$session,$rv,$post,$generation,10000,10000,$now,$now]);

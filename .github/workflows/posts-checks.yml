@@ -67,6 +67,8 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+        with:
+          fetch-depth: 2
       - name: Check PHP extensions
         run: |
           php -r 'foreach(["PDO","pdo_mysql","mbstring"] as $x) if(!extension_loaded($x)){fwrite(STDERR,"Missing extension: ".$x.PHP_EOL);exit(1);}'
@@ -79,7 +81,12 @@ jobs:
           MV_BENCH_POSTS: ${{ inputs.large_benchmark && '100000' || '3000' }}
         run: |
           php tests/posts-db-smoke.php
-          php tests/posts-performance.php
+          # The baseline file is temporary and never committed/deployed.
+          git cat-file -e b90eb1fa1fb87fce3769821a07e6148cc5a85e09^{commit} || git fetch --no-tags --depth=1 origin b90eb1fa1fb87fce3769821a07e6148cc5a85e09
+          git show b90eb1fa1fb87fce3769821a07e6148cc5a85e09:posts.php > posts-benchmark-baseline.php
+          trap 'rm -f posts-benchmark-baseline.php' EXIT
+          MV_REEL_BENCH_BASELINE="$PWD/posts-benchmark-baseline.php" php tests/posts-performance.php
+          rm -f posts-benchmark-baseline.php
           php tools/reel-ranker-eval.php 8
           php tests/posts-migration.php --upgrade
           umask 077
