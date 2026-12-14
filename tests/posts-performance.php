@@ -107,7 +107,7 @@ q('INSERT INTO blocks VALUES(?,?)',[10019,$rv]);q('INSERT INTO follows VALUES(?,
 $db->beginTransaction();try{
  for($start=0;$start<$rn;$start+=250){$values=[];$args=[];
   for($k=$start;$k<min($rn,$start+250);$k++){$owner=$owners[$k%count($owners)];$at=$now-intdiv($k,3);$values[]='(?,?,?,?,?,?,?,?)';array_push($args,sprintf('R%010d',$k),$owner,bin2hex(random_bytes(16)),'Reel fixture',$at,$at,$k%19===0?1:0,$k%23===0?1:0);}
-  q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at,audience,sensitive) VALUES '.implode(',',$values),$args);
+  q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at,audience,`sensitive`) VALUES '.implode(',',$values),$args);
  }
  $ids=q("SELECT id FROM mv_posts WHERE pk LIKE 'R%' AND user_id BETWEEN 10012 AND 10019 ORDER BY id")->fetchAll(PDO::FETCH_COLUMN);
  check(count($ids)===$rn,'10k Reel corpus seeded');
@@ -140,7 +140,7 @@ try{
  $plan=q('EXPLAIN SELECT * FROM mv_post_reel_stats WHERE post_id IN (?,?)',[$ids[0],$ids[1]])->fetchAll();
  check((bool)array_filter($plan,fn($r)=>($r['key']??null)==='PRIMARY'),'Ranker stats lookup uses primary index');
  // Logged outcome fixture for the offline evaluator, keyed by real watch session.
- $session=bin2hex(random_bytes(16));$event=bin2hex(random_bytes(16));$post=q('SELECT id FROM mv_posts WHERE user_id=10013 AND audience=0 AND sensitive=0 LIMIT 1')->fetchColumn();
+ $session=bin2hex(random_bytes(16));$event=bin2hex(random_bytes(16));$post=q('SELECT id FROM mv_posts WHERE user_id=10013 AND audience=0 AND `sensitive`=0 LIMIT 1')->fetchColumn();
  q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) VALUES(?,?,?,?,?,?,?,?)',[$session,$rv,$post,$generation,10000,10000,$now,$now]);
  q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,?)',[$rv,$event,$post,$session,$generation,'impression',2,$now]);
 }finally{foreach($previous as $key=>$value){if($value===false)q('DELETE FROM settings WHERE k=?',[$key]);else q('UPDATE settings SET v=? WHERE k=?',[$value,$key]);}}

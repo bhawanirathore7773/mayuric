@@ -878,6 +878,25 @@ $topicFeedback=action(970,'p_reel_feedback',['pk'=>$tabKeys[971],'scope'=>'topic
 check(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=?'.p_reel_control_gate(970),[$tabKeys[971]])->fetchColumn(),'Topic preference excludes matching Reel');
 action(970,'p_reel_feedback_undo',['undo'=>$topicFeedback['undo']]);
 q("DELETE FROM mv_post_tags WHERE post_id=? AND tag='controlfixture'",[$topicId]);
+// Deterministic retention and account-deletion checks for V20/V21/V21 controls.
+$expiredEvent=bin2hex(random_bytes(16));$retainedEvent=bin2hex(random_bytes(16));
+foreach([[$expiredEvent,time()-61*86400],[$retainedEvent,time()-59*86400]] as [$eventKey,$ts])q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,?)',[970,$eventKey,$topicId,bin2hex(random_bytes(16)),p_reel_epoch(970),'impression',0,$ts]);
+p_cleanup(true);
+check(!q('SELECT 1 FROM mv_post_reel_events WHERE user_id=970 AND event_key=?',[$expiredEvent])->fetchColumn(),'Events expire after sixty days');
+check(q('SELECT 1 FROM mv_post_reel_events WHERE user_id=970 AND event_key=?',[$retainedEvent])->fetchColumn(),'Recent events retained');
+$deletedViewer=979;$otherPost=$topicId;
+q('INSERT INTO users(id,username,name,avatar,priv) VALUES(?,?,?,?,0)',[$deletedViewer,'reeldelete979','Deleted Reel viewer','']);
+$deletedWatch=bin2hex(random_bytes(16));$deletedEvent=bin2hex(random_bytes(16));
+q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,created,updated) VALUES(?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$deletedWatch,$deletedViewer,$otherPost,0,4000,1000]);
+q('INSERT INTO mv_post_reel_stat_watches(session_key,credited_ms) VALUES(?,1000)',[$deletedWatch]);
+q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP())',[$deletedViewer,$deletedEvent,$otherPost,$deletedWatch,0,'impression',2]);
+q('INSERT INTO mv_post_reel_epochs(user_id,generation) VALUES(?,1)',[$deletedViewer]);
+p_reel_control_save($deletedViewer,['interests'=>['test'=>'boost'],'excluded'=>[],'sensitive'=>'strict']);
+q('DELETE FROM users WHERE id=?',[$deletedViewer]);p_deleted_account_cleanup($deletedViewer);p_deleted_account_cleanup($deletedViewer);
+foreach(['mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE user_id=?',[$deletedViewer])->fetchColumn(),'Deleted viewer removes '.$table);
+check(!q('SELECT 1 FROM mv_post_reel_stat_watches WHERE session_key=?',[$deletedWatch])->fetchColumn(),'Deleted viewer watch checkpoint cascade');
+check(!q('SELECT 1 FROM settings WHERE k=?',[p_reel_control_key($deletedViewer)])->fetchColumn(),'Deleted viewer recommendation preferences removed');
+check(q('SELECT 1 FROM mv_posts WHERE id=?',[$otherPost])->fetchColumn(),'Deleted viewer preserves other creator Reel');
 q('DELETE FROM settings WHERE k IN (?,?)',[p_reel_control_key(970),p_reel_control_key(971)]);
 q("UPDATE settings SET v='0' WHERE k IN ('mv_reel_controls_on','mv_reel_diverse_on','mv_reel_explore_on','mv_reel_session_on','mv_reel_rank_on','mv_reel_sources_on')");
 q('DELETE FROM mv_post_reel_watches WHERE session_key=?',[$watchKey]);

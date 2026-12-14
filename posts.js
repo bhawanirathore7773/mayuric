@@ -40,6 +40,7 @@ let nextSettingsPage=null,reelSheetLifecycle=null;
 function reelSheetOwns(m,v){return !!m&&!!v&&m._mpReelPlayback?.video===v&&m._mpReelPlayback.valid()===true}
 function reelSheetBlocks(m,v){return !!m&&(!reelSheetOwns(m,v)||!!m._mpReelRecording||A('audio,video',m).some(el=>!el.paused&&!el.ended))}
 function reelSheetResumeAllowed(m,x,hidden){return !hidden&&!!x&&x.authorized===true&&reelSheetOwns(m,x.video)&&!reelSheetBlocks(m,x.video)&&!x.pausedByUser()&&x.video.paused&&!x.video.ended&&!x.video.error&&!x.restore}
+function reelSheetClockNudgeAllowed(m,x,hidden){const v=x?.video;return !hidden&&!!v&&x.authorized===true&&reelSheetOwns(m,v)&&!reelSheetBlocks(m,v)&&!x.pausedByUser()&&!x.pending&&!x.restore&&!x.seekIntent&&!m._mpReelClockNudged&&!v.paused&&!v.ended&&!v.error&&v.readyState>=3&&Number.isFinite(v.duration)&&v.duration>.25&&Number.isFinite(v.currentTime)}
 function notifyReelSheet(){const callback=reelSheetLifecycle;if(callback)queueMicrotask(()=>{if(callback===reelSheetLifecycle)callback()})}
 function sheet(title,build,playback=null){const full=nextSettingsPage;nextSettingsPage=null;
  const preserve=!full&&playback?.valid()===true;
@@ -923,7 +924,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   const x=entries[current];if(!x?.video)return;const v=x.video;
   const expected=alive()&&!d.hidden&&x.authorized&&!x.pending&&!x.restore&&!x.seekIntent&&!x.pausedByUser()&&!reelSheetBlocks(dialog,v)&&!v.paused&&!v.ended&&!v.error&&v.readyState>=3&&v.playbackRate>0&&v.hasAttribute('src');
   const probe=reelClockProbe(x.clockProbe,v.currentTime,performance.now(),expected);x.clockProbe=probe.state;
-  if(probe.stalled)x.failurePending=true;
+  if(probe.stalled){const m=dialog;if(reelSheetClockNudgeAllowed(m,x,d.hidden)){m._mpReelClockNudged=true;x.clockProbe=null;x.failureSince=null;x.failurePosition=null;x.failurePending=false;const target=Math.min(Math.max(.05,v.currentTime+.08),Math.max(.05,v.duration-.1));resetWatch(x);try{v.pause();seekTo(x,target,true);playActive(x)}catch{x.failurePending=true}return}x.failurePending=true;}
  }
  function recoverPlayback(){
   const x=entries[current];if(!x||!alive())return;
