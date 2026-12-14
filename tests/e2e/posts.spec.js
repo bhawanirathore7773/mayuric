@@ -337,7 +337,10 @@ test('authorized public Reel media cache validates ranges, revocation and accoun
   const up=await (await req(owner,'p_up',{multipart:{media:{name:'fixture.mp4',mimeType:'video/mp4',buffer:bytes},poster:{name:'poster.png',mimeType:'image/png',buffer:poster}}})).json();
   const p=await (await req(owner,'p_create',{data:post('Cache public Reel fixture',{media:[{token:up.token,alt:'Cache test'}]})})).json();
   const params={pk:p.pk,pos:0,v:'feed',reel:1,account:viewerId};
-  let r=await req(viewer,'p_media',{params,headers:{Range:'bytes=0-31'},status:206});expect(r.headers()['cache-control']).toContain('no-store');expect(r.headers().etag).toBeUndefined();
+  let r=await req(viewer,'p_media',{params,headers:{Range:'bytes=0-31'},status:206});expect(r.headers()['cache-control']).toContain('no-store');expect(r.headers().etag).toBeUndefined();expect(r.headers()['x-sendfile']).toBeUndefined();expect(r.headers()['x-litespeed-location']).toBeUndefined();
+  r=await req(viewer,'p_media',{params,headers:{Range:'bytes=-32'},status:206});expect(await r.body()).toEqual(bytes.subarray(-32));expect(r.headers()['content-range']).toBe('bytes '+(bytes.length-32)+'-'+(bytes.length-1)+'/'+bytes.length);
+  r=await req(viewer,'p_media',{params,headers:{Range:'bytes='+(bytes.length-32)+'-'},status:206});expect(await r.body()).toEqual(bytes.subarray(-32));
+  await req(viewer,'p_media',{params,headers:{Range:'bytes=0-1,4-5'},status:416});
   networkFixture('reel-cache-mode','enabled');
   r=await req(viewer,'p_media',{params});expect(r.headers()['cache-control']).toBe('private, max-age=120');const etag=r.headers().etag;expect(etag).toMatch(/^"[a-f0-9]{64}"$/);expect(await r.body()).toEqual(bytes);
   r=await req(viewer,'p_media',{params,headers:{'If-None-Match':'W/'+etag},status:304});expect(r.headers().etag).toBe(etag);expect((await r.body()).length).toBe(0);

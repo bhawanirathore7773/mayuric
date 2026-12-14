@@ -1188,23 +1188,52 @@ function p_reel_cache_range($range,$ifRange,$etag){
  if($ifRange!==null&&(!is_string($ifRange)||!is_string($etag)||trim($ifRange)!==$etag))return '';
  return $range;
 }
+// One indexed media identity and authorization query; preserve legacy variant gate.
+function p_media_lookup_sql($uid,$reel,$variant){
+ $gate=$reel?p_discovery_public_where($uid).p_reel_filter():p_vis($uid);
+ if($variant&&!$reel)$gate.=' AND a.priv=0 AND p.audience=0 AND p.sensitive=0'.p_reel_filter();
+ return 'SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.$gate;
+}
+function p_media_byte_range($range,$len){
+ if(!is_int($len)||$len<1)return null;
+ if($range==='')return [0,$len-1,false];
+ if(!is_string($range)||strlen($range)>128||!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&($x[2]===''||(int)$x[2]===0)))return null;
+ if($x[1]===''){$start=max(0,$len-(int)$x[2]);$end=$len-1;}
+ else{$start=(int)$x[1];$end=$x[2]===''?$len-1:min($len-1,(int)$x[2]);}
+ return $start<=$end&&$start<$len?[$start,$end,true]:null;
+}
+// Offload only a verified regular file below the private root. LiteSpeed uses
+// an operator-verified internal URI mapping, not arbitrary filesystem paths.
+function p_media_offload_target($mode,$server,$root,$path,$stat,$prefix=null){
+ if(!is_string($mode)||!is_string($server)||!is_string($root)||!is_string($path)||!is_array($stat))return null;
+ if(!in_array($mode,['apache','litespeed'],true)||!preg_match('/^[\/A-Za-z0-9_.-]+$/D',$path)||is_link($path)||realpath($path)!==$path||realpath($root)!==$root)return null;
+ $root=rtrim($root,DIRECTORY_SEPARATOR);if($root===''||!str_starts_with($path,$root.DIRECTORY_SEPARATOR))return null;
+ $relative=substr($path,strlen($root)+1);
+ if(!preg_match('/^(?:[a-f0-9]{32}\.mp4|\.reel-variants-v1\/[a-f0-9]{32}-(?:low|medium)\.mp4)$/D',$relative))return null;
+ clearstatcache(true,$path);$current=@lstat($path);
+ if(!$current||($current['mode']&0170000)!==0100000||($stat['mode']&0170000)!==0100000)return null;
+ foreach(['dev','ino','size','mtime','ctime'] as $field)if(($current[$field]??null)!==($stat[$field]??null))return null;
+ if($mode==='apache'&&stripos($server,'Apache')!==false&&stripos($server,'LiteSpeed')===false)return ['X-Sendfile',$path];
+ if($mode==='litespeed'&&stripos($server,'LiteSpeed')!==false&&is_string($prefix)&&preg_match('/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/$/D',$prefix))return ['X-LiteSpeed-Location',$prefix.$relative];
+ return null;
+}
+function p_media_stream_bytes($f,$start,$length){
+ if(fseek($f,$start)!==0)return false;$left=$length;
+ while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}
+ return $left===0;
+}
 function p_media($uid) {
     $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';p_media_account($uid);
     if(!is_string($quality)||!in_array($quality,['original','low','medium'],true))err("This post isn't available",404);
     if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||$pos===false||$pos===null||$pos<0||$pos>9||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
     // Reel-bound media requests must satisfy current public Reel visibility, not just ordinary post visibility.
     $reel=array_key_exists('reel',$_GET);if($reel&&($_GET['reel']!=='1'||$pos!==0||!p_reels_enabled()||!isset($_GET['account'])))err("This post isn't available",404);
-    // Visibility and file selection share a single SQL snapshot.
-    $gate=$reel?p_discovery_public_where($uid).p_reel_filter():p_vis($uid);
-    $m=q('SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.$gate,[$pk,$pos])->fetch();
+    $variant=$quality!=='original';
+    if($variant&&($v!=='feed'||$pos!==0||!p_reel_variants_enabled()||(!$reel&&!p_reels_enabled())))err("This post isn't available",404);
+    $m=q(p_media_lookup_sql($uid,$reel,$variant),[$pk,$pos])->fetch();
     if(!$m)err("This post isn't available",404);
     $name=$m[['feed'=>'file','thumb'=>'thumb','full'=>'fullfile'][$v]];$path=p_path($name);
-    if($quality!=='original'){
-      if($v!=='feed'||$pos!==0||(int)$m['kind']!==1||!p_reel_variants_enabled()||!p_reels_enabled())err("This post isn't available",404);
-      // Reauthorize the same file and current public Reel eligibility; never accept a file name from the request.
-      $authorized=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter(),[$pk])->fetchColumn();
-      if($authorized!==$name||!($path=p_reel_variant_available($name,$quality)))err("This post isn't available",404);
-    }
+    if($variant&&((int)$m['kind']!==1||!($path=p_reel_variant_available($name,$quality))))err("This post isn't available",404);
     $f=@fopen($path,'rb');if(!$f)err("This post isn't available",404);
     $stat=fstat($f);$len=$stat['size']??0;if($len<1||($stat['mode']&0170000)!==0100000){fclose($f);err("This post isn't available",404);}
     // Authorization, rendition selection and file validation precede ALL
@@ -1220,15 +1249,22 @@ function p_media($uid) {
     if($etag!==null&&p_reel_cache_not_modified($_SERVER['HTTP_IF_NONE_MATCH']??null,$etag)){
       fclose($f);header('Cache-Control: '.$cache);header('Vary: Cookie',false);header('ETag: '.$etag);header('Accept-Ranges: bytes');header_remove('Content-Length');http_response_code(304);exit;
     }
-    $start=0;$end=$len-1;$range=p_reel_cache_range($_SERVER['HTTP_RANGE']??'',$_SERVER['HTTP_IF_RANGE']??null,$etag);
-    if($range!==''){
-      if(strlen($range)>128||!preg_match('/^bytes=(\d*)-(\d*)$/D',$range,$x)||($x[1]===''&&($x[2]===''||(int)$x[2]===0))){fclose($f);header("Content-Range: bytes */$len");header('Cache-Control: private, no-store');http_response_code(416);exit;}
-      if($x[1]===''){$start=max(0,$len-(int)$x[2]);}else{$start=(int)$x[1];if($x[2]!=='')$end=min($end,(int)$x[2]);}
-      if($start>$end||$start>=$len){fclose($f);header("Content-Range: bytes */$len");header('Cache-Control: private, no-store');http_response_code(416);exit;}
-      http_response_code(206);header("Content-Range: bytes $start-$end/$len");
+    $range=p_reel_cache_range($_SERVER['HTTP_RANGE']??'',$_SERVER['HTTP_IF_RANGE']??null,$etag);
+    $bounds=p_media_byte_range($range,$len);
+    if($bounds===null){fclose($f);header("Content-Range: bytes */$len");header('Cache-Control: private, no-store');http_response_code(416);exit;}
+    [$start,$end,$partial]=$bounds;$ext=pathinfo($name,PATHINFO_EXTENSION);
+    header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));
+    header('Cache-Control: '.$cache);header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');
+    // Never delegate ranges, conditional requests or cacheable responses.
+    if($reel&&$v==='feed'&&$ext==='mp4'&&$ttl===0&&!$partial&&
+      !isset($_SERVER['HTTP_RANGE'])&&!isset($_SERVER['HTTP_IF_RANGE'])&&!isset($_SERVER['HTTP_IF_NONE_MATCH'])&&
+      !isset($_SERVER['HTTP_IF_MODIFIED_SINCE'])&&!isset($_SERVER['HTTP_IF_MATCH'])&&!isset($_SERVER['HTTP_IF_UNMODIFIED_SINCE'])&&defined('MV_REEL_MEDIA_OFFLOAD')){
+      $target=p_media_offload_target(MV_REEL_MEDIA_OFFLOAD,$_SERVER['SERVER_SOFTWARE']??'',p_dir(),$path,$stat,defined('MV_REEL_LITESPEED_INTERNAL_PREFIX')?MV_REEL_LITESPEED_INTERNAL_PREFIX:null);
+      if($target!==null){fclose($f);header_remove('Content-Length');header($target[0].': '.$target[1]);exit;}
     }
-    $ext=pathinfo($name,PATHINFO_EXTENSION);header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));header('Cache-Control: '.$cache);if($etag!==null){header('ETag: '.$etag);header('Vary: Cookie',false);}header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');header('Content-Length: '.($end-$start+1));
-    fseek($f,$start);$left=$end-$start+1;while($left>0&&!feof($f)&&!connection_aborted()){$b=fread($f,min(65536,$left));if($b===false||$b==='')break;echo $b;$left-=strlen($b);}fclose($f);exit;
+    if($etag!==null){header('ETag: '.$etag);header('Vary: Cookie',false);}
+    if($partial){http_response_code(206);header("Content-Range: bytes $start-$end/$len");}
+    header('Content-Length: '.($end-$start+1));p_media_stream_bytes($f,$start,$end-$start+1);fclose($f);exit;
 }
 
 function p_chunk_size(){return max(0,min(524288,p_limit()));}

@@ -81,3 +81,21 @@ q("INSERT INTO settings(k,v) VALUES('mv_gc_cursor',?) ON DUPLICATE KEY UPDATE v=
 $stats=p_cleanup(true);check($stats!==null&&$stats['scanned']<=100&&!q('SELECT 1 FROM mv_posts WHERE id=?',[$oid])->fetchColumn(),'scheduled bounded sweep removes missing-owner post');
 check(q('SELECT 1 FROM mv_posts WHERE pk=?',[$pk])->fetchColumn(),'scheduled cleanup preserves valid post');
 echo 'BENCH cleanup '.json_encode($stats,JSON_THROW_ON_ERROR).PHP_EOL;
+// Benchmark the exact indexed authorization lookup, excluding API flags/rate limits.
+$mediaPk='MediaBench1';
+q('INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES(?,?,?,?,?,?)',[$mediaPk,$a,bin2hex(random_bytes(16)),'Media lookup benchmark',$now,$now]);
+$mid=$db->lastInsertId();$mp4=str_repeat('c',32).'.mp4';
+q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,320,480,?)',[$mid,$mp4,$mp4,$mp4,'benchmark']);
+foreach([false,true] as $variant){
+ $sql=p_media_lookup_sql($viewer,true,$variant);$plan=q('EXPLAIN '.$sql,[$mediaPk,0])->fetchAll();$indexed=false;
+ foreach($plan as $line)if(($line['table']??'')==='p'&&!empty($line['key'])&&(int)$line['rows']<=1)$indexed=true;
+ check($indexed,'single-post indexed Reel media plan');$samples=[];
+ for($i=0;$i<50;$i++){
+  $queries=0;$t=hrtime(true);$row=q($sql,[$mediaPk,0])->fetch();$samples[]=(hrtime(true)-$t)/1e6;
+  if($queries!==1||($row['file']??null)!==$mp4)throw new RuntimeException('Media authorization benchmark mismatch');
+ }
+ sort($samples);echo 'BENCH '.json_encode(['action'=>'reel_media_lookup','variant'=>$variant,'posts'=>$n,'rounds'=>50,'queries'=>1,'p50_ms'=>round($samples[24],3),'p95_ms'=>round($samples[47],3)],JSON_THROW_ON_ERROR).PHP_EOL;
+}
+q('UPDATE mv_posts SET audience=3 WHERE id=?',[$mid]);
+check(!q(p_media_lookup_sql($viewer,true,true),[$mediaPk,0])->fetch(),'variant lookup denies private transition');
+check(!q(p_media_lookup_sql($viewer,true,false),[$mediaPk,0])->fetch(),'original lookup denies private transition');

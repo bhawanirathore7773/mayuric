@@ -53,3 +53,16 @@ try{
  }
 }finally{unlink($path);}
 echo "PASS faststart stco/co64 relocation, byte preservation, idempotence and unsupported input fallback\n";
+foreach([['',100,[0,99,false]],['bytes=0-31',100,[0,31,true]],['bytes=90-',100,[90,99,true]],['bytes=-16',100,[84,99,true]],['bytes=-999',100,[0,99,true]],['bytes=95-200',100,[95,99,true]],['bytes=100-',100,null],['bytes=-0',100,null],['bytes=31-0',100,null],['bytes=0-1,3-4',100,null],['bytes=999999999999999999999-',100,null]] as [$range,$len,$expected])check_meta(p_media_byte_range($range,$len)===$expected,'range boundary '.$range);
+$root=sys_get_temp_dir().'/mv-delivery-'.bin2hex(random_bytes(8));mkdir($root,0700);$root=realpath($root);$path=$root.'/'.str_repeat('a',32).'.mp4';
+try{
+ file_put_contents($path,'0123456789');$stat=stat($path);
+ check_meta(p_media_offload_target('apache','Apache/2.4',$root,$path,$stat)===['X-Sendfile',$path],'Apache verified path');
+ check_meta(p_media_offload_target('litespeed','LiteSpeed',$root,$path,$stat,'/_internal_reels/')===['X-LiteSpeed-Location','/_internal_reels/'.basename($path)],'LiteSpeed verified internal mapping');
+ foreach([['off','Apache',null],['apache','LiteSpeed',null],['apache','PHP development server',null],['litespeed','LiteSpeed','https://example.com/'],['litespeed','LiteSpeed','/../'],['litespeed','LiteSpeed',null]] as [$mode,$server,$prefix])check_meta(p_media_offload_target($mode,$server,$root,$path,$stat,$prefix)===null,'unsupported offload fallback');
+ check_meta(p_media_offload_target('apache','Apache',$root.'/other',$path,$stat)===null,'outside root denied');
+ $bad=$stat;$bad['ino']++;check_meta(p_media_offload_target('apache','Apache',$root,$path,$bad)===null,'changed inode denied');
+ $stream=fopen($path,'rb');ob_start();try{$ok=p_media_stream_bytes($stream,3,4);$actual=ob_get_contents();}finally{ob_end_clean();fclose($stream);}
+ check_meta($ok&&$actual==='3456','bounded PHP stream exact byte slice');
+}finally{unlink($path);rmdir($root);}
+echo "PASS single-range boundaries, explicit offload path fence and PHP byte fallback\n";
