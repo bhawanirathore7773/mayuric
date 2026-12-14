@@ -233,6 +233,17 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  console.log('PASS adaptive preload: real transfer EWMA, expiry, weak/saver/offline policy and half-second buffer gate')
 }
 {
+ const {reelPreviewData,reelFrameReady}=new Function(section('function reelPreviewData(','function createReelVideoPool(')+';return {reelPreviewData,reelFrameReady}')();
+ const png='data:image/png;base64,AAAA';
+ assert.equal(reelPreviewData({sensitive:0},{lqip:png}),png);assert.equal(reelPreviewData({sensitive:1},{lqip:png}),null);
+ assert.equal(reelPreviewData({}, {lqip:'https://outside.invalid/x'}),null);assert.equal(reelPreviewData({}, {lqip:'data:image/svg+xml;base64,AAAA'}),null);assert.equal(reelPreviewData({}, {lqip:png+'A'.repeat(601)}),null);
+ const v={readyState:1,error:null,hasAttribute:()=>true},x={video:v,sourceStarted:20};
+ assert.equal(reelFrameReady(x,v,20,true),false);v.readyState=2;assert.equal(reelFrameReady(x,v,20,true),true);
+ assert.equal(reelFrameReady(x,v,10,true),false);assert.equal(reelFrameReady(x,{},20,true),false);assert.equal(reelFrameReady(x,v,20,false),false);
+ x.restore={time:1};assert.equal(reelFrameReady(x,v,20,true),false);x.restore=null;x.seekIntent={time:1};assert.equal(reelFrameReady(x,v,20,true),false);x.seekIntent=null;v.error={code:3};assert.equal(reelFrameReady(x,v,20,true),false);
+ console.log('PASS safe Reel preview and decoded-frame ownership/restore guards')
+}
+{
  const {createReelVideoPool,reelPoolVictim}=new Function(section('function createReelVideoPool(','function reelVisibleSlot(')+';return {createReelVideoPool,reelPoolVictim}')();
  let created=0;const pool=createReelVideoPool(()=>({id:++created})),entries=Array.from({length:205},()=>({video:null}));
  for(let current=0;current<200;current++){for(const i of [current,current-1,current+1,current+2]){const x=entries[i];if(!x||x.video)continue;let v=pool.acquire(x);if(!v){const victim=reelPoolVictim(entries,current,x);assert(victim&&victim!==entries[current]);assert(pool.release(victim));victim.video=null;v=pool.acquire(x)}assert(v);x.video=v;assert.equal(pool.acquire(x),v)}
