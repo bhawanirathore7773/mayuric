@@ -288,3 +288,8 @@ CREATE TABLE IF NOT EXISTS mv_post_reel_view_counts (
  PRIMARY KEY(post_id,user_id),KEY viewer_posts(user_id,post_id),
  FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_reel_milestones (
+ post_id BIGINT UNSIGNED NOT NULL,threshold SMALLINT UNSIGNED NOT NULL,created INT UNSIGNED NOT NULL,
+ PRIMARY KEY(post_id,threshold),FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
