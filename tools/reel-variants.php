@@ -9,7 +9,7 @@ if($db->query('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeExc
 function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 function err($m,$c=400){throw new RuntimeException($m,$c);}
 define('MAYURIC_POSTS',true);require $root.'/posts.php';
-if(!p_migration_ready()||!p_reels_enabled())throw new RuntimeException('V17 and enabled Reels required');
+if(!p_migration_ready()||!p_reels_enabled())throw new RuntimeException('V18 and enabled Reels required');
 if($mode==='--generate'){echo json_encode(['qualities'=>p_reel_make_variants($arg)],JSON_THROW_ON_ERROR).PHP_EOL;exit;}
 if(!p_reel_variants_enabled()||!p_reel_renderer())throw new RuntimeException('Variant generation unavailable');
 $lock='mv_reel_batch_'.substr(hash('sha256',DB_NAME),0,32);

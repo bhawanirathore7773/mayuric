@@ -42,6 +42,7 @@ jobs:
           node tests/publish-client.js
           node tests/posts-ui.js
           bash tests/reel-capabilities.sh
+          php tests/reel-meta-unit.php
           php tests/chat-schedule-unit.php
           node -e 'const h=require("fs").readFileSync("index.html","utf8");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new Function(m[1]);console.log("Inline scripts parsed")'
   checks:
@@ -196,9 +197,9 @@ jobs:
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=wrong_db php tools/posts-maintenance.php --run-cleanup 1; then echo 'Unexpected maintenance target acceptance'; exit 1; fi
           php tests/e2e/fixture.php enable
           php tests/e2e/fixture.php reels-disable
-          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=mayuric_e2e php tools/reel-capabilities.php --json | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["tier"]!=="B"||$r["schema_marker"]!=="mv_posts_v17"||$r["mv_reels_enabled"]!==false||$r["p_config"]["reels"]!==false||$r["p_config"]["reel_editor"]!==false||$r["errors"]!==[])exit(1);'
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=mayuric_e2e php tools/reel-capabilities.php --json | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["tier"]!=="B"||$r["schema_marker"]!=="mv_posts_v18"||$r["mv_reels_enabled"]!==false||$r["p_config"]["reels"]!==false||$r["p_config"]["reel_editor"]!==false||$r["errors"]!==[])exit(1);'
           php tests/e2e/fixture.php reels-enable
-          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=mayuric_e2e php tools/reel-capabilities.php --json | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["tier"]!=="B"||$r["schema_marker"]!=="mv_posts_v17"||$r["mv_reels_enabled"]!==true||$r["p_config"]["reels"]!==true||$r["p_config"]["reel_editor"]!==true||$r["p_config"]["reel_variants"]!==true||$r["p_config"]["reel_captions"]!==true||$r["p_config"]["reel_asr"]!==true||$r["errors"]!==[])exit(1);'
+          MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=mayuric_e2e php tools/reel-capabilities.php --json | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["tier"]!=="B"||$r["schema_marker"]!=="mv_posts_v18"||$r["mv_reels_enabled"]!==true||$r["p_config"]["reels"]!==true||$r["p_config"]["reel_editor"]!==true||$r["p_config"]["reel_variants"]!==true||$r["p_config"]["reel_captions"]!==true||$r["p_config"]["reel_asr"]!==true||$r["errors"]!==[])exit(1);'
           php tests/e2e/fixture.php reels-disable
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --migrate mayuric_e2e "$RUNNER_TEMP/mayuric-web" --confirm-maintenance; then echo 'Unexpected enabled migration acceptance'; exit 1; fi
           curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{}' 'http://127.0.0.1:8765/api.php?a=logout'

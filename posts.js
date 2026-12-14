@@ -436,17 +436,18 @@ function reelsView(pane,stamp,cfg){
  function setSource(x,q,activeMode,keepPosition=false){
   const v=x.video;if(x.loaded===q&&v.hasAttribute('src')){if(activeMode)playActive(x);return}
   const time=keepPosition&&Number.isFinite(v.currentTime)?v.currentTime:0;resetWatch(x);v.pause();clearTimeout(x.stallTimer);x.stallTimer=0;x.loaded=q;x.restore=time>0?{time,active:activeMode}:null;
-  v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q;v.load();if(activeMode&&!x.restore)playActive(x)
+  v.preload='auto';v.src=media(x.p,x.m)+'&quality='+q+(cfg.reel_meta?'&reel=1':'');v.load();if(activeMode&&!x.restore)playActive(x)
  }
  async function activate(x,activeMode,keepPosition=false){
   if(!alive()||d.hidden||!x)return;if(x.pending&&x.pendingKind===(activeMode?'active':'next'))return;
   const ticket=x.ticket=(x.ticket||0)+1;x.pending=true;x.pendingKind=activeMode?'active':'next';if(activeMode){x.authorized=false;x.video.pause()}
   try{
-   // Every activation rechecks visibility, including already buffered bytes.
-   const result=await get('p_reel_sources',{pk:x.p.pk});if(!alive()||x.ticket!==ticket||d.hidden||!entries.includes(x))return;
+   // Fresh unbuffered media uses feed metadata and a strict Reel media gate. Buffered/revisited bytes still recheck visibility.
+   const supplied=cfg.reel_meta&&!x.loaded&&!keepPosition&&!x.sourceAttempted?x.p.reel_sources:null;x.sourceAttempted=true;
+   const result=supplied||await get('p_reel_sources',{pk:x.p.pk});if(!alive()||x.ticket!==ticket||d.hidden||!entries.includes(x))return;
    if(activeMode&&entries[current]!==x||!activeMode&&entries[current+1]!==x)return;
    const available=Array.isArray(result.qualities)?result.qualities.filter(q=>['original','low','medium'].includes(q)):[];if(!available.includes('original'))throw Error('Reel unavailable');
-   x.available=available;x.authorized=activeMode;const usable=available.filter(q=>!x.failedQualities?.has(q));const q=reelQuality(usable,preference,connection,x.stalls||0);if(!q)throw Error('No playable rendition');x.video.poster=media(x.p,x.m,'thumb');setSource(x,q,activeMode,keepPosition);x.retry.hidden=true;
+   x.available=available;x.authorized=activeMode;const usable=available.filter(q=>!x.failedQualities?.has(q));const q=reelQuality(usable,preference,connection,x.stalls||0);if(!q)throw Error('No playable rendition');x.video.poster=media(x.p,x.m,'thumb')+(cfg.reel_meta?'&reel=1':'');setSource(x,q,activeMode,keepPosition);x.retry.hidden=true;
   }catch(e){if(alive()&&x.ticket===ticket){releaseBuffer(x);x.retry.hidden=!activeMode;}}
   finally{if(x.ticket===ticket){x.pending=false;x.pendingKind=null}}
  }

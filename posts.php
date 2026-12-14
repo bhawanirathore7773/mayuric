@@ -2,7 +2,7 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function p_migration_ready(){
- return q("SELECT v FROM settings WHERE k='mv_posts_v17'")->fetchColumn()==='1';
+ return q("SELECT v FROM settings WHERE k='mv_posts_v18'")->fetchColumn()==='1';
 }
 function p_migration_sql(){
  $sql=file_get_contents(__DIR__.'/posts-schema.sql');
@@ -44,11 +44,13 @@ function p_migration_issues(){
   }
  }
  foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
- $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id']];
+ $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_meta'=>['PRIMARY'=>'post_id'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id']];
  foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
   $nonUnique=q('SELECT MAX(non_unique) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
   if(p_index_columns($table,$name)!==$columns||$nonUnique===null||(int)$nonUnique!==0)$issues[]='Missing or incompatible uniqueness: '.$table.'.'.$name;
  }
+ $cascade=q("SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name AND r.table_name=k.table_name WHERE k.table_schema=DATABASE() AND k.table_name='mv_post_reel_meta' AND k.column_name='post_id' AND k.referenced_table_schema=DATABASE() AND k.referenced_table_name='mv_posts' AND k.referenced_column_name='id' AND r.delete_rule='CASCADE' LIMIT 1")->fetchColumn();
+ if(!$cascade)$issues[]='Missing Reel metadata cascade';
  return $issues;
 }
 function posts_init($manual=false) {
@@ -66,7 +68,7 @@ function posts_init($manual=false) {
   p_performance_indexes();
   $issues=p_migration_issues();if($issues)throw new RuntimeException(implode('; ',$issues));
   q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0')");
-  $values=[];for($i=1;$i<=17;$i++)$values[]="('mv_posts_v".$i."','1')";
+  $values=[];for($i=1;$i<=18;$i++)$values[]="('mv_posts_v".$i."','1')";
   q('INSERT INTO settings(k,v) VALUES'.implode(',',$values)." ON DUPLICATE KEY UPDATE v='1'");
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -119,7 +121,7 @@ function p_caption_spam_guard($uid,$caption){
  $rows=q('SELECT p.caption FROM mv_posts p WHERE p.user_id=? AND p.created>UNIX_TIMESTAMP()-3600 AND NOT EXISTS(SELECT 1 FROM mv_post_media m WHERE m.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_options o WHERE o.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id) ORDER BY p.id DESC LIMIT 50',[$uid])->fetchAll(PDO::FETCH_COLUMN);
  $matches=0;foreach($rows as $old)if(p_spam_text($old)===$normalized&&++$matches>=3)err('Repeated text post. Please write something different.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v17') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v18') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -557,6 +559,34 @@ function p_mp4_duration($file) {
     $walk=function($start,$end,$depth)use($f,&$walk){$at=$start;for($i=0;$at+8<=$end&&$i<4096;$i++){fseek($f,$at);$b=fread($f,8);if(strlen($b)!==8)return 0;$s=unpack('Nsize/a4type',$b);$n=$s['size'];if($n<8||$at+$n>$end)return 0;if($s['type']==='moof')return 0;if($s['type']==='moov'&&$depth===0){$v=$walk($at+8,$at+$n,1);if($v>0)return $v;}if($s['type']==='mvhd'&&$depth===1){$b=fread($f,min(32,$n-8));if(strlen($b)<20)return 0;$version=ord($b[0]);if($version!==0||strlen($b)<20)return 0;$v=unpack('Nscale/Nduration',substr($b,12,8));return $v['scale']?$v['duration']/$v['scale']:0;}$at+=$n;}return 0;};
     try{return $walk(0,$end,0);}finally{fclose($f);}
 }
+function p_reel_meta_read($file){
+ $bytes=@filesize($file);if(!is_int($bytes)||$bytes<8||$bytes>24000000)return null;
+ $duration=(int)round(p_mp4_duration($file)*1000);if($duration<250||$duration>120000)return null;
+ $f=@fopen($file,'rb');if(!$f)return null;$budget=4096;
+ $boxes=function($start,$end)use($f,&$budget){$out=[];for($at=$start;$at<$end;){if(--$budget<0||$end-$at<8||fseek($f,$at)!==0)return null;$raw=fread($f,8);if(strlen($raw)!==8)return null;$b=unpack('Nsize/a4type',$raw);$n=$b['size'];if($n<8||$n>$end-$at)return null;$out[]=[$b['type'],$at+8,$at+$n];$at+=$n;}return $out;};
+ try{
+  $top=$boxes(0,$bytes);if($top===null)return null;$movie=null;$mdat=null;
+  foreach($top as [$type,$start,$end]){if($type==='moof')return null;if($type==='moov'){if($movie!==null)return null;$movie=[$start,$end];}if($type==='mdat'&&$mdat===null)$mdat=$start;}
+  if($movie===null||$mdat===null)return null;$children=$boxes(...$movie);if($children===null)return null;
+  foreach($children as [$type,$start,$end]){
+   if($type!=='trak')continue;$track=$boxes($start,$end);if($track===null)return null;$tkhd=null;$video=false;
+   foreach($track as [$kind,$a,$b]){
+    if($kind==='tkhd')$tkhd=[$a,$b];
+    if($kind==='mdia'){$mdia=$boxes($a,$b);if($mdia===null)return null;foreach($mdia as [$k,$s,$e]){if($k==='hdlr'&&$e-$s>=12&&fseek($f,$s+8)===0&&fread($f,4)==='vide')$video=true;}}
+   }
+   if(!$video||$tkhd===null)continue;[$a,$b]=$tkhd;if($b-$a<84||fseek($f,$a)!==0)continue;$v=fread($f,1);$offset=$v==="\0"?76:($v==="\1"?88:null);if($offset===null||$b-$a<$offset+8||fseek($f,$a+$offset)!==0)continue;
+   $raw=fread($f,8);if(strlen($raw)!==8)continue;$wh=unpack('Nwidth/Nheight',$raw);$w=(int)round($wh['width']/65536);$h=(int)round($wh['height']/65536);if($w<1||$h<1||$w>16384||$h>16384)continue;
+   return ['duration_ms'=>$duration,'width'=>$w,'height'=>$h,'bytes'=>$bytes,'moov_first'=>(int)($movie[0]<$mdat)];
+  }
+  return null;
+ }finally{fclose($f);}
+}
+function p_reel_meta_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_meta_enabled'")->fetchColumn()==='1';}
+// Called while the publishing transaction owns the post. Metadata is optional.
+function p_reel_meta_store($postId,$name){
+ $path=p_path($name);if(!is_file($path))return false;$m=p_reel_meta_read($path);if(!$m)return false;
+ q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created) VALUES(?,?,?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE duration_ms=VALUES(duration_ms),width=VALUES(width),height=VALUES(height),bytes=VALUES(bytes),moov_first=VALUES(moov_first)',[$postId,$m['duration_ms'],$m['width'],$m['height'],$m['bytes'],$m['moov_first']]);return true;
+}
 // Queue in the same transaction as the removal of the last DB reference.
 function p_queue_files($rows){
  global $db;if(!$db->inTransaction())throw new LogicException('File queue requires transaction');
@@ -854,7 +884,7 @@ function p_discover_page($uid,$reels=false) {
   foreach($chunk as $r){$i++;if(!isset($by[$r['pk']]))continue;$row=$by[$r['pk']];$row['why']=$r['reason'];$rows[]=$row;if(count($rows)>=12)break 2;}
  }
 
- out(['items'=>p_cards($rows,$u),'cursor'=>$i<count($ranked)?$m[1].':'.$i:null,'now'=>time()]);
+ out(['items'=>$reels?p_reel_cards($rows,$u):p_cards($rows,$u),'cursor'=>$i<count($ranked)?$m[1].':'.$i:null,'now'=>time()]);
 }
 
 function p_home_following($a,$u){$where='';$u=(int)$u;
@@ -909,7 +939,7 @@ function p_reel_fallback($uid){
  $rows=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND p.publish_at>=? AND p.publish_at<? AND (p.publish_at<? OR (p.publish_at=? AND p.id<?)) ORDER BY p.publish_at DESC,p.id DESC LIMIT 13',[$bounds[0],$bounds[1],$t,$t,$id])->fetchAll();
  $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['publish_at'].':'.$last['pk']:null;
  foreach($rows as &$row)$row['reel_rewatch']=$stage==='rewatch';unset($row);
- out(['items'=>p_cards($rows,$u),'cursor'=>$next,'anchor'=>$anchor,'stage'=>$stage,'now'=>$now]);
+ out(['items'=>p_reel_cards($rows,$u),'cursor'=>$next,'anchor'=>$anchor,'stage'=>$stage,'now'=>$now]);
 }
 function p_feed($a,$uid){out(p_feed_page($a,$uid));}
 function p_search_term($raw){
@@ -936,7 +966,7 @@ function p_feed_page($a,$uid) {
     if($a==='p_feed_new'){$since=(int)($_GET['since']??0);$boundary=$_GET['boundary']??'';$id=PHP_INT_MAX;if(is_string($boundary)&&preg_match('/^[A-Za-z0-9]{11}$/D',$boundary)){$found=q('SELECT id FROM mv_posts WHERE pk=? AND publish_at=?',[$boundary,$since])->fetchColumn();if($found)$id=(int)$found;}return ['new'=>(bool)q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND (p.publish_at>? OR (p.publish_at=? AND p.id>?)) LIMIT 1',array_merge($params,[$since,$since,$id]))->fetchColumn()];}
     $sort='p.publish_at';if($a==='p_user'){$profileId=(int)q('SELECT id FROM users WHERE username=?',[p_text($_GET['u']??'',20)])->fetchColumn();$sort='CASE WHEN p.pinned_at IS NOT NULL THEN 9000000000 WHEN p.user_id='.$profileId.' THEN COALESCE((SELECT 5000000000+g.rank_no FROM mv_post_grid_order g WHERE g.post_id=p.id),p.publish_at) ELSE p.publish_at END';}
     $rows=q('SELECT '.p_select().',('.$sort.') sort_value FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE '.$where.' AND ('.$sort.'<? OR ('.$sort.'=? AND p.id<?)) ORDER BY '.$sort.' DESC,p.id DESC LIMIT 13',array_merge($params,[$t,$t,$id]))->fetchAll();
-    $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['sort_value'].':'.$last['pk']:null;foreach($rows as &$row)unset($row['sort_value']);unset($row);return ['items'=>p_cards($rows,$uid),'cursor'=>$next,'now'=>time()];
+    $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);$next=$more?$last['sort_value'].':'.$last['pk']:null;foreach($rows as &$row)unset($row['sort_value']);unset($row);return ['items'=>$a==='p_reels_recent'?p_reel_cards($rows,$uid):p_cards($rows,$uid),'cursor'=>$next,'now'=>time()];
 }
 
 // Optional private progressive MP4 variants; never transcode during an HTTP read.
@@ -952,6 +982,13 @@ function p_reel_variant_path($name,$quality,$create=false){
 }
 function p_reel_variant_available($name,$quality){
  $path=p_reel_variant_path($name,$quality);return $path&&is_file($path)&&filesize($path)>0?$path:null;
+}
+function p_reel_cards($rows,$uid){
+ $cards=p_cards($rows,$uid);if(!$cards||!p_reel_meta_enabled())return $cards;
+ $keys=array_column($rows,'id');if(count($keys)>12)return $cards;$ph=implode(',',array_fill(0,count($keys),'?'));
+ $meta=q('SELECT p.pk,m.file,r.duration_ms,r.width,r.height,r.bytes,r.moov_first FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 JOIN mv_post_reel_meta r ON r.post_id=p.id WHERE p.id IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter(),$keys)->fetchAll();
+ $variants=p_reel_variants_enabled();$by=[];foreach($meta as $r){$qualities=['original'];if($variants)foreach(['low','medium'] as $quality)if(p_reel_variant_available($r['file'],$quality))$qualities[]=$quality;$by[$r['pk']]=['qualities'=>$qualities,'duration_ms'=>(int)$r['duration_ms'],'width'=>(int)$r['width'],'height'=>(int)$r['height'],'bytes'=>(int)$r['bytes'],'moov_first'=>(bool)$r['moov_first'],'url'=>'api.php?a=p_media&pk='.$r['pk'].'&pos=0&v=feed&account='.(int)$uid.'&reel=1'];}
+ foreach($cards as &$card)if(isset($by[$card['pk']]))$card['reel_sources']=$by[$card['pk']];unset($card);return $cards;
 }
 function p_reel_sources($uid){
  if(!p_reels_enabled())err('Reels are temporarily unavailable',503);
@@ -1001,8 +1038,11 @@ function p_media($uid) {
     $pk=$_GET['pk']??'';$pos=filter_var($_GET['pos']??null,FILTER_VALIDATE_INT);$v=$_GET['v']??'feed';$quality=$_GET['quality']??'original';p_media_account($uid);
     if(!is_string($quality)||!in_array($quality,['original','low','medium'],true))err("This post isn't available",404);
     if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||$pos===false||$pos===null||$pos<0||$pos>9||!in_array($v,['feed','thumb','full'],true))err("This post isn't available",404);
+    // Reel-bound media requests must satisfy current public Reel visibility, not just ordinary post visibility.
+    $reel=array_key_exists('reel',$_GET);if($reel&&($_GET['reel']!=='1'||$pos!==0||!p_reels_enabled()||!isset($_GET['account'])))err("This post isn't available",404);
     // Visibility and file selection share a single SQL snapshot.
-    $m=q('SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.p_vis($uid),[$pk,$pos])->fetch();
+    $gate=$reel?p_discovery_public_where($uid).p_reel_filter():p_vis($uid);
+    $m=q('SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.$gate,[$pk,$pos])->fetch();
     if(!$m)err("This post isn't available",404);
     $name=$m[['feed'=>'file','thumb'=>'thumb','full'=>'fullfile'][$v]];$path=p_path($name);
     if($quality!=='original'){
@@ -1186,7 +1226,7 @@ function posts_action($a,$in,$post) {
  if($read&&$post)err('GET required',405);
  // Shared read budgets stop action hopping; media has its own budget for Range requests.
  if($read){$media=in_array($a,['p_media','p_voice_media','p_draft_media'],true);rl(($media?'postsmedia:':'postsread:').$uid,$media?360:240,60);}
- if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
+ if($a==='p_config')out(['enabled'=>p_enabled(),'nested_comments'=>p_nested_comments(),'reels'=>p_reels_enabled(),'reel_feed_widen'=>p_reels_enabled()&&p_reel_widen_enabled(),'reel_meta'=>p_reels_enabled()&&p_reel_meta_enabled(),'reel_editor'=>p_reels_enabled()&&p_reel_renderer(),'reel_variants'=>p_reels_enabled()&&p_reel_variants_enabled(),'reel_captions'=>p_reels_enabled()&&p_reel_caption_font(),'reel_asr'=>p_reels_enabled()&&p_reel_asr(),'moderator'=>p_moderator($uid),'max_bytes'=>p_limit(),'image_bytes'=>min(p_limit(),10000000),'video_seconds'=>120,'voice_bytes'=>min(p_limit(),1000000),'chunk_bytes'=>p_chunk_size(),'video_bytes'=>max(p_limit(),p_video_limit()),'images'=>function_exists('imagecreatefromstring'),'max_slides'=>10]);
  if(!p_enabled())err('Posts are temporarily unavailable',503);
  if(in_array($a,['p_reel_watch_start','p_reel_watch','p_reel_reset','p_reel_insights'],true))p_reel_watch_actions($a,$in,$uid);
  if($a==='p_reel_render'||$a==='p_reel_import')p_reel_render($uid,$a==='p_reel_import');
@@ -1311,7 +1351,7 @@ function posts_action($a,$in,$post) {
    $source=null;$sourceKey=$in['remix_source']??'';if($sourceKey!==''){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if(count($slides)!==1||$opts||$publish>time()+5)err('A response remix requires one video and immediate publishing');$source=p_remix_source($sourceKey,$uid);if(!q('SELECT 1 FROM mv_posts p WHERE p.id=?'.p_reel_filter(),[$source['id']])->fetchColumn())err('Reel unavailable',404);}
    $pk=p_pk();q('INSERT INTO mv_posts(pk,user_id,client_key,caption,audience,comments_mode,hide_likes,`sensitive`,vibe,place,created,publish_at,expires) VALUES(?,?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP(),?,?)',[$pk,$uid,$key,$caption,$aud,$cm,!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,$vibe,$place,$publish,$expires]);$id=$db->lastInsertId();
    foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$note=p_media_note($sl);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
-     if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));$mediaId=$db->lastInsertId();p_media_note_save($mediaId,$note,$uid);q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
+     if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));$mediaId=$db->lastInsertId();p_media_note_save($mediaId,$note,$uid);if($pos===0&&count($slides)===1&&(int)$m['kind']===1&&p_reel_meta_enabled())p_reel_meta_store($id,$m['file']);q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
    if($source)q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);if($source){$to=(int)$source['user_id'];if($to!=$uid&&q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($to),[$id])->fetchColumn()&&p_notify($to,'pquote',$pk))array_unshift($targets,$to);}q('INSERT INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,$key,$pk]);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk,'state'=>$publish>time()?'scheduled':'published']);
  }

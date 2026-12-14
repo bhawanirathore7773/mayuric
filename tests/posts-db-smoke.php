@@ -66,6 +66,7 @@ q("UPDATE settings SET v='1' WHERE k='mv_posts_enabled'");check(p_enabled(),'mig
 check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name LIKE 'mv_post%'")->fetchColumn()>=36,'schema table count');
 check(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()==='1','file queue migration v11');
 check(q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn()==='1','publish receipt migration v12');
+check(q("SELECT v FROM settings WHERE k='mv_posts_v18'")->fetchColumn()==='1','Reel metadata migration v18');check(!p_reel_meta_enabled(),'Reel metadata feature defaults off');
 foreach([[1,'alice'],[2,'bob'],[3,'carol'],[4,'dan']] as $u)q('INSERT INTO users(id,username,name,avatar) VALUES(?,?,?,?)',[$u[0],$u[1],$u[1],'']);
 q('INSERT INTO follows VALUES(2,1,1)');q('INSERT INTO blocks VALUES(1,4)');
 $retries=0;
