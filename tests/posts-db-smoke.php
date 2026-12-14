@@ -1025,12 +1025,14 @@ q('INSERT INTO mv_post_comment_likes(comment_id,user_id) VALUES(?,?)',[$exportCo
 q('INSERT INTO mv_post_views(post_id,user_id,created) VALUES(?,?,UNIX_TIMESTAMP()-86400)',[$otherPost,$deletedViewer]);
 q('INSERT INTO mv_post_reel_view_counts(post_id,user_id,last_day,extra_count) VALUES(?,?,?,1)',[$otherPost,$deletedViewer,intdiv(time(),86400)]);
 q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created,content_sha256) VALUES(?,1000,64,64,100,1,UNIX_TIMESTAMP(),?)',[$ownedExportId,str_repeat('a',64)]);
-q('INSERT INTO mv_post_reel_stats(post_id,updated) VALUES(?,UNIX_TIMESTAMP())',[$ownedExportId]);
+q('INSERT INTO mv_post_reel_stats(post_id,plays,watch_ms,negative_events,updated) VALUES(?,3,1500,1,UNIX_TIMESTAMP())',[$ownedExportId]);
 foreach(['reactions','saved_reels','comments','comment_likes','shares','hidden_reels'] as $section){
  $page=action($deletedViewer,'p_reel_data_export',null,['section'=>$section]);check(count($page['items'])===1&&$page['next_offset']===null,'Retained interaction export '.$section);
 }
 check(action($deletedViewer,'p_reel_data_export',null,['section'=>'comments'])['items'][0]['body']==='My retained Reel comment','Export includes own comment body');
 $export=action($deletedViewer,'p_reel_data_export',null,['section'=>'reels']);check(array_column($export['items'],'pk')===[$ownedExportPk]&&!isset($export['items'][0]['file']),'Personal export returns only own Reel metadata, no storage paths');
+$statsExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'creator_stats']);check(array_column($statsExport['items'],'pk')===[$ownedExportPk]&&(int)$statsExport['items'][0]['plays']===3&&(int)$statsExport['items'][0]['watch_ms']===1500&&!isset($statsExport['items'][0]['negative_events'])&&!isset($statsExport['items'][0]['user_id']),'Creator export includes own aggregate stats without viewer identities or private feedback');
+check(!in_array($ownedExportPk,array_column(action(970,'p_reel_data_export',null,['section'=>'creator_stats'])['items'],'pk'),true),'Other account cannot export creator aggregate stats');
 $watchExport=action($deletedViewer,'p_reel_data_export',null,['section'=>'watches']);check(count($watchExport['items'])===1&&!isset($watchExport['items'][0]['session_key'])&&(int)$watchExport['items'][0]['credited_ms']===1000,'Watch export contains own metrics without session credentials');
 $previousAudience=q('SELECT audience FROM mv_posts WHERE id=?',[$otherPost])->fetchColumn();
 q('UPDATE mv_posts SET audience=3 WHERE id=?',[$otherPost]);$redacted=action($deletedViewer,'p_reel_data_export',null,['section'=>'watches']);check($redacted['items'][0]['reel']===null,'Watch export redacts inaccessible source identifier');q('UPDATE mv_posts SET audience=? WHERE id=?',[$previousAudience,$otherPost]);

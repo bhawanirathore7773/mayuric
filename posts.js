@@ -372,7 +372,7 @@ function creatorDashboard(){sheet('Creator dashboard',m=>{const root=node('div',
 
 function reelDataExport(){
  sheet('Download Reel data',m=>{
-  const box=node('div','mp-pad'),sections=['preferences','reels','watches','events','views','reactions','saved_reels','comments','comment_likes','shares','hidden_reels','audio_saves','milestones','discovery','reports'];
+  const box=node('div','mp-pad'),sections=['preferences','reels','creator_stats','watches','events','views','reactions','saved_reels','comments','comment_likes','shares','hidden_reels','audio_saves','milestones','discovery','reports'];
   const labels=['Preferences','My Reels and metadata','Watch history','Interaction events','Counted views','Reactions','Saved Reels','My comments','Comment likes','Shares','Hidden Reels','Saved audio','Milestones','Discovery session history','Reports I submitted'];
   box.append(node('p','mp-muted','Download retained account data as JSON, one section at a time. Media files, other viewers’ identities and anonymous aggregate telemetry are not included. Keep downloads private.'));
   const choice=select(box,'Data section',labels),status=node('p','mp-muted','Choose a section to download.');status.setAttribute('role','status');
@@ -769,6 +769,16 @@ function reelFailureDecision({active,hidden,blocked,manual,attempts,hasNext,cons
  return hasNext&&consecutive<3?'skip':'stop';
 }
 function reelProgressPaintDue(last,now,force=false){return force||!Number.isFinite(last)||now<last||now-last>=200}
+// A scroll frame can select an already visible snap without waiting for a
+// later IntersectionObserver delivery. Verify actual geometry before switching.
+function reelSnapSlot(scroller,entries,endCard){
+ const h=scroller.clientHeight,count=entries.length+(endCard?1:0);if(!h||!count)return null;
+ const index=Math.max(0,Math.min(count-1,Math.round(scroller.scrollTop/h)));
+ const x=entries[index],el=index===entries.length?endCard:(x.cardEl.isConnected===false?x.placeholder:x.cardEl);
+ if(!el)return null;const top=scroller.getBoundingClientRect().top,r=el.getBoundingClientRect();
+ const overlap=Math.max(0,Math.min(top+h,r.bottom)-Math.max(top,r.top));
+ return r.bottom>r.top&&overlap>=.6*(r.bottom-r.top)?index:null;
+}
 function reelVisibleSlot(scroller,entries,endCard){
  const top=scroller.getBoundingClientRect().top;let best=0,distance=Infinity;
  for(let i=0;i<entries.length+(endCard?1:0);i++){const el=i===entries.length?endCard:(entries[i].cardEl.isConnected===false&&entries[i].placeholder?entries[i].placeholder:entries[i].cardEl);const dist=Math.abs(el.getBoundingClientRect().top-top);if(dist<distance){distance=dist;best=i}}
@@ -840,7 +850,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
  const slotNode=x=>x.cardEl.isConnected?x.cardEl:x.placeholder;
  const slotIndex=el=>el===endCard?entries.length:entries.findIndex(x=>slotNode(x)===el);
  if(typeof IntersectionObserver==='function')try{slideObserver=new IntersectionObserver(records=>{
-  if(!alive()||d.hidden)return;const slot=reelObservedSlot(records,slotIndex);if(slot!==null)sync(false,slot)
+  if(!alive()||d.hidden)return;const slot=reelObservedSlot(records,slotIndex);if(slot!==null&&slot===reelSnapSlot(scroller,entries,endCard))sync(false,slot)
  },{root:scroller,threshold:[.6]})}catch{slideObserver=null}
  function virtualize(center){
   const [lo,hi]=reelVirtualWindow(entries.length,Math.max(0,center));
@@ -1163,7 +1173,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   maintainBuffers();if(changed){clearTimeout(viewTimer);viewTimer=setTimeout(()=>{if(alive()&&!d.hidden&&entries[current]===x&&x.video&&!x.video.paused)record(x.p.pk)},1700)}
   compact();if(current>=entries.length-(cfg.reel_session_adapt?4:3)&&!done&&!loadBlocked){if(cfg.reel_session_adapt){flushWatch(entries[current],true);flushReelEvents()}load()}
  }
- function visibility(){if(d.hidden)pagehide();else if(!entries.length)load();sync(!d.hidden)}function scroll(){if(!slideObserver&&!frame)frame=requestAnimationFrame(()=>{frame=0;sync()})}scroller.addEventListener('scroll',scroll,{passive:true});d.addEventListener('visibilitychange',visibility);
+ function visibility(){if(d.hidden)pagehide();else if(!entries.length)load();sync(!d.hidden)}function scroll(){if(!frame)frame=requestAnimationFrame(()=>{frame=0;if(!alive()||d.hidden)return;if(!slideObserver){sync();return}const slot=reelSnapSlot(scroller,entries,endCard);if(slot!==null&&slot!==current)sync(false,slot)})}scroller.addEventListener('scroll',scroll,{passive:true});d.addEventListener('visibilitychange',visibility);
  function unavailableLink(){if(!alive())return;loadBlocked=true;initialDone=true;state.hidden=false;state.replaceChildren(node('span','','This reel is unavailable. '),btn(exploreToken?'Refresh Explore':'Browse Reels',()=>{try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}if(exploreToken){location.hash='#/explore';return}if(routeHash!=='#/reels')location.hash='#/reels';else{reelDispose?.();reelsView(pane,stamp,cfg,true)}}));}
  function showEnd(){
   if(endCard)return;

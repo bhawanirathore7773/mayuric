@@ -295,7 +295,18 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const state={active:true,hidden:false,blocked:false,manual:false,attempts:0,hasNext:true,consecutive:0};
  assert.equal(reelFailureDecision(state),'retry');assert.equal(reelFailureDecision({...state,attempts:1}),'skip');assert.equal(reelFailureDecision({...state,attempts:1,consecutive:3}),'stop');assert.equal(reelFailureDecision({...state,attempts:1,hasNext:false}),'stop');assert.equal(reelFailureDecision({...state,manual:true}),'defer');assert.equal(reelFailureDecision({...state,hidden:true}),'defer');
  assert.equal(reelProgressPaintDue(1000,1100),false);assert.equal(reelProgressPaintDue(1000,1200),true);assert.equal(reelProgressPaintDue(1000,1100,true),true);
- console.log('PASS seven-card window over 200 selections, observer threshold, bounded recovery and throttled progress')
+ const snap=new Function(section('function reelSnapSlot(','function reelVisibleSlot(')+';return reelSnapSlot')();
+ const card=(top)=>({isConnected:true,getBoundingClientRect:()=>({top,bottom:top+100})});
+ const make=(scrollTop)=>({clientHeight:100,scrollTop,getBoundingClientRect:()=>({top:0})});
+ const rows=at=>[0,1,2].map(i=>({cardEl:card(i*100-at)}));
+ assert.equal(snap(make(100),rows(100),null),1);
+ assert.equal(snap(make(50),rows(50),null),null);
+ assert.equal(snap(make(65),rows(65),null),1);
+ const virtual=rows(200);virtual[2]={cardEl:{isConnected:false},placeholder:card(0)};
+ assert.equal(snap(make(200),virtual,null),2);
+ assert.equal(snap(make(300),rows(300),card(0)),3);
+ assert.equal(snap(make(100),rows(0),null),null);
+ console.log('PASS seven-card window over 200 selections, observer threshold, verified snap geometry, bounded recovery and throttled progress')
 }
 {
  const slot=new Function(section('function reelVisibleSlot(','function reelsView(')+';return reelVisibleSlot')();
