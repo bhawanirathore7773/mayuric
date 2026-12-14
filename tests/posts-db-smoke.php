@@ -826,6 +826,15 @@ q("UPDATE settings SET v='1' WHERE k='mv_reel_sources_on'");
 q("INSERT INTO settings(k,v) VALUES('mv_reel_rank_on','1') ON DUPLICATE KEY UPDATE v='1'");
 check(p_reel_ranker_enabled(),'Ranker opt in with prerequisites');
 $profile=p_reel_rank_profile(970,p_reel_epoch(970),time());check(isset($profile['badPosts'][$statId]),'Ranker uses current-generation negative events');
+$sourceId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[972]])->fetchColumn();$derivedId=q('SELECT id FROM mv_posts WHERE pk=?',[$tabKeys[973]])->fetchColumn();$audioKey='original:'.$tabKeys[972];
+check(isset($profile['audio'][$audioKey]),'Audio open contributes original-audio affinity');
+q('INSERT INTO mv_post_audio_uses(post_id,source_id,start_ms) VALUES(?,?,0)',[$derivedId,$sourceId]);
+$audioKeys=p_reel_audio_keys([$sourceId,$derivedId],970);check(($audioKeys[$sourceId]??null)===$audioKey&&($audioKeys[$derivedId]??null)===$audioKey,'Original and reused audio have identical rank identity');
+$audioRows=q('SELECT id,pk,user_id FROM mv_posts WHERE id IN (?,?)',[$sourceId,$derivedId])->fetchAll();$meta=p_reel_diversity_meta($audioRows,970);check($meta[$tabKeys[972]]['audio']===$meta[$tabKeys[973]]['audio'],'Diversity shares original source identity');
+check(!p_reel_diversity_allows(['creator'=>'unrelated','audio'=>$audioKey],[$meta[$tabKeys[972]],$meta[$tabKeys[973]]]),'Third use blocked across creators');
+q('UPDATE mv_posts SET audience=3 WHERE id=?',[$sourceId]);check(!p_reel_audio_keys([$sourceId,$derivedId],970),'Restricted source no longer supplies ranking metadata');
+q('UPDATE mv_posts SET audience=0 WHERE id=?',[$sourceId]);q('DELETE FROM mv_post_audio_uses WHERE post_id=?',[$derivedId]);
+
 $rankToken=bin2hex(random_bytes(16));q('INSERT INTO mv_post_discovery VALUES(?,?,UNIX_TIMESTAMP(),?)',[$rankToken,970,json_encode([['pk'=>$tabKeys[971],'reason'=>'interest','ranker_version'=>2]])]);
 $taggedBatch=$batch;$taggedBatch['rows'][0]['key']=bin2hex(random_bytes(16));$taggedBatch['rows'][0]['rank_token']=$rankToken;action(970,'p_reel_events',$taggedBatch);
 check((int)q('SELECT value FROM mv_post_reel_events WHERE user_id=970 AND event_key=?',[$taggedBatch['rows'][0]['key']])->fetchColumn()===2,'Impression version from account-bound frozen ranking');
