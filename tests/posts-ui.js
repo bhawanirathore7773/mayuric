@@ -213,6 +213,14 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  console.log('PASS frozen media clock detection, loop progress, blocked playback and timer suspension')
 }
 {
+ const {createReelVideoPool,reelPoolVictim}=new Function(section('function createReelVideoPool(','function reelVisibleSlot(')+';return {createReelVideoPool,reelPoolVictim}')();
+ let created=0;const pool=createReelVideoPool(()=>({id:++created})),entries=Array.from({length:205},()=>({video:null}));
+ for(let current=0;current<200;current++){for(const i of [current,current-1,current+1,current+2]){const x=entries[i];if(!x||x.video)continue;let v=pool.acquire(x);if(!v){const victim=reelPoolVictim(entries,current,x);assert(victim&&victim!==entries[current]);assert(pool.release(victim));victim.video=null;v=pool.acquire(x)}assert(v);x.video=v;assert.equal(pool.acquire(x),v)}
+ assert(pool.count<=4);assert.equal(new Set(entries.filter(x=>x.video).map(x=>x.video)).size,pool.count)}
+ assert.equal(created,4);for(const x of entries)if(x.video){assert(pool.release(x));x.video=null}assert.equal(pool.count,0);assert.equal(pool.size,4);assert.equal(pool.release(entries[0]),false);
+ console.log('PASS four reusable Reel videos across 200 selections, unique ownership and eviction')
+}
+{
  const slot=new Function(section('function reelVisibleSlot(','function reelsView(')+';return reelVisibleSlot')();
  const scroller={getBoundingClientRect:()=>({top:40})},card=top=>({getBoundingClientRect:()=>({top})});
  const entries=[{cardEl:card(-400)},{cardEl:card(37)},{cardEl:card(480)}];
