@@ -46,6 +46,17 @@ if(($argv[1]??'')==='reel-widen-age'){
  $pk=$argv[2]??'';$days=$argv[3]??'';if(!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!in_array($days,['10','20','45'],true))throw new RuntimeException('Invalid disposable age');
  $s=$db->prepare('UPDATE mv_posts SET publish_at=UNIX_TIMESTAMP()-?,created=UNIX_TIMESTAMP()-? WHERE pk=?');$s->execute([(int)$days*86400,(int)$days*86400,$pk]);if($s->rowCount()!==1)throw new RuntimeException('Missing fixture reel');exit;
 }
+if(in_array($argv[1]??'',['reel-abuse-limit','reel-abuse-state','reel-abuse-yesterday'],true)){
+ $value=$argv[2]??'';
+ if($argv[1]==='reel-abuse-limit'){
+  if($value==='default')$db->exec("DELETE FROM settings WHERE k='mv_reel_publish_max'");elseif($value==='1')$db->exec("INSERT INTO settings(k,v) VALUES('mv_reel_publish_max','1') ON DUPLICATE KEY UPDATE v='1'");else throw new RuntimeException('Invalid limit');exit;
+ }
+ if(!preg_match('/^[A-Za-z0-9]{11}$/D',$value))throw new RuntimeException('Invalid Reel');
+ if($argv[1]==='reel-abuse-yesterday'){
+  $s=$db->prepare("UPDATE mv_post_views v JOIN mv_posts p ON p.id=v.post_id JOIN users u ON u.id=v.user_id SET v.created=UNIX_TIMESTAMP()-86400 WHERE p.pk=? AND u.username='e2e_owner'");$s->execute([$value]);exit;
+ }
+ $s=$db->prepare('SELECT p.view_c,m.content_sha256,(SELECT COUNT(*) FROM mv_post_reel_meta x WHERE x.content_sha256=m.content_sha256) matches,(SELECT COALESCE(SUM(extra_count),0) FROM mv_post_reel_view_counts v WHERE v.post_id=p.id) repeats FROM mv_posts p JOIN mv_post_reel_meta m ON m.post_id=p.id WHERE p.pk=?');$s->execute([$value]);echo json_encode($s->fetch(PDO::FETCH_ASSOC),JSON_THROW_ON_ERROR);exit;
+}
 if(in_array($argv[1]??'',['reel-report-accounts','reel-report-clean','reel-report-state'],true)){
  $prefix=$argv[2]??'';if(!preg_match('/^rr_[a-f0-9]{8}$/D',$prefix))throw new RuntimeException('Invalid report fixture');
  if($argv[1]==='reel-report-accounts'){
