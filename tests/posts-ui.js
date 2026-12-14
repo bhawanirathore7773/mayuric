@@ -191,3 +191,11 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const chat=new Function(section('function chatToken(','function hydrateChat(')+';return chatToken')();assert(chat('[[reel:'+pk+']]').includes(route));assert(chat('[[post:'+pk+']]').includes('#/p/'+pk));assert.equal(chat('[[reel:<script>]]'),null);
  console.log('PASS Reel deep-link validation, account-bound history checkpoints and chat references')
 }
+
+{
+ const slot=new Function(section('function reelVisibleSlot(','function reelsView(')+';return reelVisibleSlot')();
+ const scroller={getBoundingClientRect:()=>({top:40})},card=top=>({getBoundingClientRect:()=>({top})});
+ const entries=[{cardEl:card(-400)},{cardEl:card(37)},{cardEl:card(480)}];
+ assert.equal(slot(scroller,entries,null),1);assert.equal(slot(scroller,entries,card(40)),3);
+ console.log('PASS nearest Reel slide uses actual viewport geometry, including end slide')
+}

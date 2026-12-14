@@ -280,3 +280,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 .mp-dialog.mp-reel-playing-sheet::backdrop{background:#0003}.mp-dialog.mp-reel-playing-sheet:not(.mp-comment-sheet):not(.mp-share-sheet){inset:auto 0 0;margin:0 auto;border-radius:22px 22px 0 0;max-height:75dvh}
 
 .mp-reel-state:has(button){z-index:6}.mp-reel-state button{min-height:44px;margin:8px;color:#fff;background:#292929;border:1px solid #777;border-radius:10px}.mp-chat-reel{font-weight:650}
+
+/* Foundation regression: definite Reel viewport and local keyboard bounds. */
+@media(min-width:861px){body[data-post-route=reels] .shell{grid-template-columns:78px minmax(0,1fr)}body[data-post-route=reels] #list{display:none}}body[data-post-route=reels] #pane{min-height:0;min-width:0;overflow:hidden}.mp-reel-scroll{position:relative;flex:1 1 0;min-height:0}.mp-reel{box-sizing:border-box}.mp-comment-sheet.mp-sheet-short[open],.mp-share-sheet.mp-sheet-short[open]{height:var(--mp-sheet-vh,100dvh);max-height:var(--mp-sheet-vh,100dvh);top:var(--mp-sheet-top,0px);animation:none}.mp-comment-sheet.mp-sheet-short .mp-comment-composer{flex-shrink:0}.mp-comment-sheet.mp-sheet-short .mp-comment-input-row{min-height:44px}

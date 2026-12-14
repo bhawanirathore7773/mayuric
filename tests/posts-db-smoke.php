@@ -183,7 +183,7 @@ denies(fn()=>mv_story_archive_set_auto(1,true),503,'disabled feature cannot opt 
 denies(fn()=>mv_story_archive_set_auto(1,'true'),400,'archive preference rejects non-boolean');
 q("UPDATE settings SET v='1' WHERE k='mv_story_archive'");
 check(mv_story_archive_set_auto(1,true)&&mv_story_archive_auto(1)&&!mv_story_archive_auto(2),'explicit opt-in applies only to owner');
-$autoPublish=function($uid){return mv_db_transaction(function()use($uid,$db){mv_lock_accounts($uid);q('INSERT INTO stories(user_id,exp) VALUES(?,UNIX_TIMESTAMP()+86400)',[$uid]);$sid=(int)$db->lastInsertId();return [$sid,mv_story_archive_on_publish_locked($uid,$sid)];});};
+$autoPublish=function($uid)use($db){return mv_db_transaction(function()use($uid,$db){mv_lock_accounts($uid);q('INSERT INTO stories(user_id,exp) VALUES(?,UNIX_TIMESTAMP()+86400)',[$uid]);$sid=(int)$db->lastInsertId();return [$sid,mv_story_archive_on_publish_locked($uid,$sid)];});};
 [$autoId,$autoStatus]=$autoPublish(1);[$otherId,$otherStatus]=$autoPublish(2);
 check($autoStatus==='saved'&&$otherStatus==='off','new publish saves only opted-in account');
 $retain=q('SELECT retain_until FROM mv_story_archive WHERE story_id=?',[$autoId])->fetchColumn();
