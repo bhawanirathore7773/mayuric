@@ -218,7 +218,8 @@ function p_review_version($r,$public){
  // Reason distribution can change without changing total report count.
  $n=q('SELECT reason,COUNT(*) count FROM mv_post_reports WHERE target_type=? AND target_id=? GROUP BY reason ORDER BY reason',[$r['target_type'],$r['target_id']])->fetchAll();
  $last=q('SELECT COALESCE(MAX(id),0) FROM mv_post_review_log WHERE case_key=?',[$r['case_key']])->fetchColumn();
- return hash('sha256',json_encode([$r['case_key'],$r['state'],$n,$last,$public?:null],JSON_THROW_ON_ERROR));
+ $cover=(int)$r['target_type']===0?q('SELECT thumb,fullfile FROM mv_post_media WHERE post_id=? AND pos=0',[$r['target_id']])->fetch():null;
+ return hash('sha256',json_encode([$r['case_key'],$r['state'],$n,$last,$public?:null,$cover],JSON_THROW_ON_ERROR));
 }
 // Public review only, including quarantined items. Never expose hidden words,
 // private accounts, blocked parties, raw voice bytes or reporter identities.
@@ -2315,14 +2316,24 @@ function posts_action($a,$in,$post) {
  $pk=$post?($in['pk']??''):($_GET['pk']??'');
  if(in_array($a,['p_edit','p_del','p_restore','p_archive','p_pin','p_purge','p_insights'],true)){
    if($a==='p_insights'){$r=p_owner($pk,$uid);out(q('SELECT like_c,cmt_c,save_c,share_c,view_c FROM mv_posts WHERE id=?',[$r['id']])->fetch());}
-   [$files,$targets]=mv_db_transaction(function()use($a,$in,$uid,$pk){mv_lock_accounts($uid);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];$targets=[];
-   if($a==='p_edit'){if(array_key_exists('audio_source',$in)||array_key_exists('audio_start_ms',$in)||!empty($in['music'])&&q('SELECT 1 FROM mv_post_audio_uses WHERE post_id=?',[$id])->fetchColumn())err('Published audio attribution cannot be changed');if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??$r['caption'],2200);if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,`sensitive`=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??$r['audience'],3),p_enum($in['comments_mode']??$r['comments_mode'],2),!empty($in['hide_likes']??$r['hide_likes'])?1:0,!empty($in['sensitive']??$r['sensitive'])?1:0,p_text($in['place']??$r['place'],60),p_text($in['vibe']??$r['vibe'],24),$id]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in);$targets=p_caption_mentions($id,$pk,$caption,$uid);}
+   [$files,$targets,$reel]=mv_db_transaction(function()use($a,$in,$uid,$pk){mv_lock_accounts($uid);$r=p_owner($pk,$uid,true);$id=$r['id'];$files=[];$targets=[];$reel=(bool)q('SELECT 1 FROM mv_posts p WHERE p.id=?'.p_reel_filter(),[$id])->fetchColumn();
+   if(array_key_exists('cover_token',$in)&&$a!=='p_edit')err('Invalid cover operation');
+   if($a==='p_edit'){if(array_key_exists('audio_source',$in)||array_key_exists('audio_start_ms',$in)||!empty($in['music'])&&q('SELECT 1 FROM mv_post_audio_uses WHERE post_id=?',[$id])->fetchColumn())err('Published audio attribution cannot be changed');if($r['deleted_at'])err('Restore the post first');$caption=p_text($in['caption']??$r['caption'],2200);if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');q('UPDATE mv_posts SET edited_at=IF(caption<>?,UNIX_TIMESTAMP(),edited_at),caption=?,audience=?,comments_mode=?,hide_likes=?,`sensitive`=?,place=?,vibe=? WHERE id=?',[$caption,$caption,p_enum($in['audience']??$r['audience'],3),p_enum($in['comments_mode']??$r['comments_mode'],2),!empty($in['hide_likes']??$r['hide_likes'])?1:0,!empty($in['sensitive']??$r['sensitive'])?1:0,p_text($in['place']??$r['place'],60),p_text($in['vibe']??$r['vibe'],24),$id]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in);
+     if(array_key_exists('cover_token',$in)){
+       if(!$reel||!p_reels_enabled()||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Published Reel unavailable',409);
+       if(q('SELECT 1 FROM mv_post_review WHERE target_type=0 AND target_id=? AND state=2',[$id])->fetchColumn())err('Reel under moderation',409);
+       $token=p_key($in['cover_token']);$cover=q('SELECT file,thumb,fullfile FROM mv_post_stage WHERE token=? AND user_id=? AND kind=0 AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$token,$uid])->fetch();if(!$cover)err('Cover upload expired or unavailable',409);
+       $old=q('SELECT thumb,fullfile FROM mv_post_media WHERE post_id=? AND pos=0 AND kind=1 FOR UPDATE',[$id])->fetch();if(!$old)err('Reel unavailable',409);
+       q('UPDATE mv_post_media SET thumb=?,fullfile=? WHERE post_id=? AND pos=0 AND kind=1',[$cover['thumb'],$cover['fullfile'],$id]);q('DELETE FROM mv_post_stage WHERE token=? AND user_id=?',[$token,$uid]);$files=[$old,['file'=>$cover['file']]];q('UPDATE mv_posts SET edited_at=UNIX_TIMESTAMP() WHERE id=?',[$id]);
+     }
+     if($reel&&($caption!==$r['caption']||array_key_exists('cover_token',$in)))q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=0 AND target_id=? AND state=1',[$id]);
+     $targets=p_caption_mentions($id,$pk,$caption,$uid);}
    if($a==='p_del')q('UPDATE mv_posts SET deleted_at=COALESCE(deleted_at,UNIX_TIMESTAMP()),pinned_at=NULL WHERE id=?',[$id]);
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL,pinned_at=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
    if($a==='p_pin'){if($r['deleted_at']||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL AND archived=0 AND (expires IS NULL OR expires>UNIX_TIMESTAMP()) AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
    if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$id]);q('DELETE FROM mv_posts WHERE id=?',[$id]);}
-   p_queue_files($files);return [$files,$targets];});if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}p_push_many($targets,['ok'=>1]);
+   p_queue_files($files);return [$files,$targets,$reel];});if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}if($reel)error_log('Mayuric Reel creator action '.json_encode(['action'=>$a,'actor'=>(int)$uid,'pk'=>$pk,'cover'=>array_key_exists('cover_token',$in)]));p_push_many($targets,['ok'=>1]);
  }
  if($a==='p_likers'){
    rl('postlikers:'.$uid,60,60);$r=p_available($pk,$uid);$u=(int)$uid;
