@@ -171,6 +171,7 @@ jobs:
           cat > "$RUNNER_TEMP/mayuric-web/config.php" <<'PHP'
           <?php
           define('DB_HOST','127.0.0.1');
+          define('MV_PUBLIC_BASE_URL','https://preview.example.test/');
           define('DB_NAME','mayuric_e2e');
           define('DB_USER','root');
           define('DB_PASS','ci_disposable_only');
