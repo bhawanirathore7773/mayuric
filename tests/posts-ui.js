@@ -146,7 +146,7 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
 })().catch(e=>{console.error(e);process.exitCode=1});
 
 {
- const {createReelGesture,reelSoundRead,reelSoundWrite}=new Function(section('function createReelGesture(','function reelsView(')+';return {createReelGesture,reelSoundRead,reelSoundWrite}')();
+ const {createReelGesture,reelSoundRead,reelSoundWrite}=new Function(section('function createReelGesture(','// Route and history data')+';return {createReelGesture,reelSoundRead,reelSoundWrite}')();
  let clock=0,id=0,active=true,playing=true,events=[];const timers=new Map();
  const advance=ms=>{const end=clock+ms;while(true){const due=[...timers].filter(([,x])=>x.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!due)break;clock=due[1].at;timers.delete(due[0]);due[1].fn()}clock=end};
  const g=createReelGesture({active:()=>active,now:()=>clock,schedule:(fn,ms)=>{timers.set(++id,{fn,at:clock+ms});return id},unschedule:n=>timers.delete(n),single:()=>{events.push('single');playing=!playing},double:()=>events.push('double'),hold:()=>{events.push('hold');const was=playing;playing=false;return was},release:(resume,allowed)=>{events.push('release');if(resume&&allowed)playing=true}});
@@ -180,4 +180,14 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const body=section('let sheetSequence=0;','function enableSheetDrag(');
  new Function('assert',mock+body+";const video={paused:false};active=video;d.activeElement={isConnected:true,focus(){}};const token={video,valid:()=>true,cancelGesture:()=>cancels++};const a=sheet('Comments',()=>{},token);assert.equal(pauses,0);assert.equal(cancels,1);assert.equal(a._mpReelPlayback,token);close();assert.equal(pauses,0);const b=sheet('Share',()=>{},token);const c=sheet('Quality',()=>{});assert.equal(b.isConnected,false);assert.equal(pauses,1);assert.equal(c._mpReelPlayback,undefined);close();assert.equal(pauses,2);")(assert);
  console.log('PASS actual sheet open/close retains Reel and pauses for unrelated destinations')
+}
+
+{
+ const {reelRouteKey,reelReturnState,reelHistoryPatch,reelLink}=new Function(section('function reelRouteKey(','function reelsView(')+';return {reelRouteKey,reelReturnState,reelHistoryPatch,reelLink}')();
+ const pk='AbC12345678',route='#/reels/'+pk,now=2000000;
+ assert.equal(reelRouteKey('#/reels'),null);assert.equal(reelRouteKey(route),pk);assert.equal(reelRouteKey(route+'/extra'),undefined);assert.equal(reelRouteKey('#/reels/%3Cscript%3E'),undefined);assert.equal(reelLink(pk),route);assert.equal(reelLink('bad'),null);
+ const state={other:1,mpReelReturn:{route,account:7,generation:2,pk,time:3.25,paused:true,saved:now}};
+ assert.deepEqual(reelReturnState(state,route,7,2,now),{pk,time:3.25,paused:true});assert.equal(reelReturnState(state,route,8,2,now),null);assert.equal(reelReturnState(state,route,7,3,now),null);assert.equal(reelReturnState(state,'#/reels',7,2,now),null);assert.equal(reelReturnState(state,route,7,2,now+1800001),null);assert.equal(reelReturnState({...state,mpReelReturn:{...state.mpReelReturn,time:121}},route,7,2,now),null);assert.equal(reelHistoryPatch(state,{mpCommentReturn:null}).other,1);
+ const chat=new Function(section('function chatToken(','function hydrateChat(')+';return chatToken')();assert(chat('[[reel:'+pk+']]').includes(route));assert(chat('[[post:'+pk+']]').includes('#/p/'+pk));assert.equal(chat('[[reel:<script>]]'),null);
+ console.log('PASS Reel deep-link validation, account-bound history checkpoints and chat references')
 }

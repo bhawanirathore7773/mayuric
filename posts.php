@@ -990,6 +990,16 @@ function p_reel_cards($rows,$uid){
  $variants=p_reel_variants_enabled();$by=[];foreach($meta as $r){$qualities=['original'];if($variants)foreach(['low','medium'] as $quality)if(p_reel_variant_available($r['file'],$quality))$qualities[]=$quality;$by[$r['pk']]=['qualities'=>$qualities,'duration_ms'=>(int)$r['duration_ms'],'width'=>(int)$r['width'],'height'=>(int)$r['height'],'bytes'=>(int)$r['bytes'],'moov_first'=>(bool)$r['moov_first'],'url'=>'api.php?a=p_media&pk='.$r['pk'].'&pos=0&v=feed&account='.(int)$uid.'&reel=1'];}
  foreach($cards as &$card)if(isset($by[$card['pk']]))$card['reel_sources']=$by[$card['pk']];unset($card);return $cards;
 }
+// Public-only single-video links. Reuse discovery visibility for all callers.
+function p_reel_link_row($pk,$uid){
+ if(!p_reels_enabled()||!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err('Reel unavailable',404);
+ $row=q('SELECT '.p_select().' FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_discovery_public_where($uid).p_reel_filter(),[$pk])->fetch();
+ if(!$row)err('Reel unavailable',404);return $row;
+}
+function p_reel_get($uid){
+ $row=p_reel_link_row($_GET['pk']??'', $uid);
+ out(p_reel_cards([$row],$uid)[0]);
+}
 function p_reel_sources($uid){
  if(!p_reels_enabled())err('Reels are temporarily unavailable',503);
  rl('reelsources:'.$uid,180,60);
@@ -1218,7 +1228,7 @@ function p_publish_receipt($uid,$key){
 }
 function posts_action($a,$in,$post) {
  global $uid,$db;
- $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary'];
+ $reads=['p_config','p_feed','p_feed_new','p_get','p_user','p_profile_count','p_saved','p_manage','p_explore','p_tag','p_media','p_cmt_list','p_likers','p_places','p_suggest','p_insights','p_cf_list','p_prefs_get','p_preview','p_collections','p_music','p_for_you','p_close_feed','p_quotes','p_collab_list','p_collab_inbox','p_chunk_status','p_draft_get','p_draft_media','p_wellbeing_get','p_memories','p_prompt','p_voice_media','p_review_list','p_grid_get','p_publish_status','p_reels','p_reels_recent','p_reel_insights','p_reel_sources','p_reel_get','p_tag_policy_get','p_tag_inbox','p_tagged','p_home_restore','p_home_suggestions','p_tag_suggest','p_search_posts','p_search_trending','p_creator_summary'];
  if(!is_array($in))err('Invalid request body');
  if(!(int)$uid||!q('SELECT 1 FROM users WHERE id=?',[$uid])->fetchColumn())err('Please log in',401);
  $read=in_array($a,$reads,true);
@@ -1242,6 +1252,7 @@ function posts_action($a,$in,$post) {
  }
  if($a==='p_media')p_media($uid);
  if($a==='p_reel_sources')p_reel_sources($uid);
+ if($a==='p_reel_get')p_reel_get($uid);
  if($a==='p_music')out(['tracks'=>array_values(p_music_library())]);
  if($a==='p_voice_media')p_voice_media($uid);
  if($a==='p_review_list')p_review_actions($a,$in,$uid);

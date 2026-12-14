@@ -589,6 +589,7 @@ case 'g_send':
  $gid=gid_of((string)($in['gk']??''));if(!$gid)err('Group not found',404);
  $b=trim((string)($in['body']??''));if($b===''||mb_strlen($b)>2000)err('Message must be 1-2000 characters');
  if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
+  if(strpos($b,'[[reel:')===0){if(!preg_match('/^\[\[reel:([A-Za-z0-9]{11})\]\]$/D',$b,$reelMatch))err('Reel unavailable',404);p_reel_link_row($reelMatch[1],$uid);}
  mv_media_reference_guard($b);
  if(strpos($b,'[[gif:')===0){if(!preg_match('/^\\[\\[gif:(local|giphy):([A-Za-z0-9_-]{1,64})\\]\\]$/D',$b,$gm))err('Invalid GIF');if($gm[1]==='local'&&!is_file(__DIR__.'/gifs/'.$gm[2].'.gif'))err('GIF not available');if($gm[1]==='giphy'&&!defined('GIPHY_PUBLIC_KEY'))err('Online GIFs are not configured');}
  $rt=(int)($in['reply_to']??0);if($rt&&!q('SELECT 1 FROM gmsgs WHERE id=? AND group_id=?',[$rt,$gid])->fetch())$rt=0;
@@ -710,7 +711,7 @@ case 'inbox':
  if($mode!=='normal')out($rows);
  $gr=q('SELECT g.id gid,g.gk tk,g.name,g.img avatar,(SELECT COUNT(*) FROM gmsgs x WHERE x.group_id=g.id AND x.id>m.last_read AND x.sender_id<>:a AND x.sys=0 AND x.deleted=0) unread,l.body,l.sender_id lsid,l.sys,l.deleted d,COALESCE(l.created,g.created) t,s.name sname FROM cgroups g JOIN gmembers m ON m.group_id=g.id AND m.user_id=:b LEFT JOIN gmsgs l ON l.id=(SELECT MAX(id) FROM gmsgs WHERE group_id=g.id) LEFT JOIN users s ON s.id=l.sender_id',['a'=>$uid,'b'=>$uid])->fetchAll();
  foreach($gr as &$g1){$b=(string)$g1['body'];
-  if($g1['d'])$p='Message unsent';elseif(preg_match('/^\[\[img:/',$b))$p='📷 Photo';elseif(preg_match('/^\[\[post:[A-Za-z0-9]{11}\]\]$/D',$b))$p='Shared post';elseif(preg_match('/^\[\[gcall:(v|a)/',$b,$mm))$p=($mm[1]==='v'?'📹':'📞').' Group call';else $p=$b;
+  if($g1['d'])$p='Message unsent';elseif(preg_match('/^\[\[img:/',$b))$p='📷 Photo';elseif(preg_match('/^\[\[post:[A-Za-z0-9]{11}\]\]$/D',$b))$p='Shared post';elseif(preg_match('/^\[\[reel:[A-Za-z0-9]{11}\]\]$/D',$b))$p='Shared reel';elseif(preg_match('/^\[\[gcall:(v|a)/',$b,$mm))$p=($mm[1]==='v'?'📹':'📞').' Group call';else $p=$b;
   $who=((int)$g1['lsid']===$uid)?'You':(string)$g1['sname'];
   $g1['body']=$g1['body']===null?'Group created':($g1['sys']?$who.' '.$p:$who.': '.$p);
   $g1['id']=-(int)$g1['gid'];$g1['g']=1;$g1['username']='';$g1['sender_id']=0;$g1['d']=0;$g1['rd']=0;$g1['t']=(int)$g1['t'];$g1['unread']=(int)$g1['unread'];unset($g1['gid'],$g1['lsid'],$g1['sys'],$g1['sname']);}unset($g1);
@@ -739,6 +740,7 @@ case 'send':
  $reply=p_comment_id($in['reply_to']??0,true);$attempt=array_key_exists('attempt',$in)?mv_direct_attempt($in['attempt']):null;
  $result=mv_direct_text_write($uid,$w,$b,$reply,$attempt,function()use($w,$b,$reply,$uid){
   if(strpos($b,'[[post:')===0){if(!p_enabled()||!preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$b,$postMatch))err('Post unavailable',404);p_available($postMatch[1],$uid);}
+  if(strpos($b,'[[reel:')===0){if(!preg_match('/^\[\[reel:([A-Za-z0-9]{11})\]\]$/D',$b,$reelMatch))err('Reel unavailable',404);p_reel_link_row($reelMatch[1],$uid);}
   if(!may_send($w,$why))err($why,403);
   return rtv($w,$reply);
  });
@@ -784,11 +786,12 @@ case 'notif':
 
  if($r)$r['h']='#/dm/'.$r['username'];
  if($r&&preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$r['body'],$pm)){$r['body']='sent you a post';$r['post_thumb']=mv_push_post_thumb($pm[1],$uid);}
+ if($r&&preg_match('/^\[\[reel:[A-Za-z0-9]{11}\]\]$/D',$r['body']))$r['body']='sent you a reel';
  if($r&&strpos($r['body'],'[[gif:')===0)$r['body']='GIF';
  if($r&&strpos($r['body'],'[[voice:')===0)$r['body']='🎙 Voice message';
  if($r)$r['body']=preg_match('/^\[\[img:/',$r['body'])?'📷 Photo':(preg_match('/^\[\[fx:/',$r['body'])?'✨ Sent you a surprise':mb_substr($r['body'],0,120));
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname,s.avatar savatar FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
-  if($gm){if(preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$gm['body'],$pm))out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['sname']?:$gm['name'],'avatar'=>$gm['savatar'],'body'=>'sent you a post in '.$gm['name'],'post_thumb'=>mv_push_post_thumb($pm[1],$uid),'tag'=>'group-'.$gm['gk']]);out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}}
+  if($gm){if(preg_match('/^\[\[reel:[A-Za-z0-9]{11}\]\]$/D',$gm['body']))$gm['body']='Shared reel';if(preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$gm['body'],$pm))out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['sname']?:$gm['name'],'avatar'=>$gm['savatar'],'body'=>'sent you a post in '.$gm['name'],'post_thumb'=>mv_push_post_thumb($pm[1],$uid),'tag'=>'group-'.$gm['gk']]);out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}}
  {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name,u.avatar FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))'.legacy_notif_where($uid).p_notif_where($uid).' ORDER BY n.created DESC,n.id DESC LIMIT 1',[$uid])->fetch();
   if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(in_array($n['type'],['plike','pcomment','preply','pmention','pcmention','pquote','pcollab'],true))out(['n'=>1,'name'=>$n['name']?:'Mayuric','avatar'=>$n['avatar'],'body'=>['plike'=>'liked your post','pcomment'=>'commented on your post','preply'=>'replied to your comment','pmention'=>'mentioned you in a post','pcmention'=>'mentioned you in a comment','pquote'=>'quoted your post','pcollab'=>'invited you to collaborate'][$n['type']],'post_thumb'=>$n['type']==='plike'?mv_push_post_thumb($n['data'],$uid):null,'h'=>'#/p/'.$n['data'],'tag'=>'post-'.$n['type'].'-'.str_replace('/','-',$n['data'])]);if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
    out(['n'=>1,'id'=>0,'h'=>'#/alerts','name'=>$n['name']?:'Mayuric','body'=>$tx]);}}

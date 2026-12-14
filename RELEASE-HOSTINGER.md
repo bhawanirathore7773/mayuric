@@ -190,3 +190,6 @@ V18 adds `mv_post_reel_meta` with a post-ID primary key and cascading deletion, 
 
 ### Reels watch retry queue (Phase 1.5)
 No new migration or cron. Existing Reels flag controls watch collection. Client coalesces cumulative samples, sends account-bound keepalive requests and retries transient errors using Retry-After. Pending checkpoints are tab/account-local and expire after 30 minutes; explicit logout and recommendation reset discard obsolete events. Server retains elapsed-time, per-post and daily caps. Browser suspension or storage failure can still prevent delivery; not an offline analytics guarantee. Verify 429 recovery and account isolation in staging before release.
+
+### Reel direct links (Phase 1.8)
+Install matching api.php, posts.php, posts.js, posts.css and index.html only as part of validated V18 release. Existing Reels flag controls authorized deep links. Generic Reel chat references remain stored as text and older clients may show their raw token until upgraded. No new database schema. Verify direct/group delivery, denied private/blocked/hidden links, browser history restoration and old post shares on staging before enabling. No production changes.
