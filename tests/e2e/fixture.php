@@ -6,10 +6,10 @@ $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4',
 
 if(($argv[1]??'')==='test-rate-boundary'){
  // Cases run sequentially on a disposable database. Remove only shared fixture
- // read/login buckets BETWEEN tests; never change a production limit or reset mid-case.
+ // read/login/create buckets BETWEEN tests; never change a production limit or reset mid-case.
  $buckets=[hash('sha256','600:lg:127.0.0.1')];
  $users=$db->query("SELECT id,username FROM users WHERE username IN ('e2e_owner','e2e_follower','e2e_outsider','e2e_blocked')")->fetchAll(PDO::FETCH_ASSOC);
- foreach($users as $user){foreach(['postsread','postsmedia','postdiscovery','homerestore'] as $key)$buckets[]=hash('sha256','60:'.$key.':'.$user['id']);$buckets[]=hash('sha256','600:lu:'.$user['username']);}
+ foreach($users as $user){foreach(['postsread','postsmedia','postdiscovery','homerestore'] as $key)$buckets[]=hash('sha256','60:'.$key.':'.$user['id']);$buckets[]=hash('sha256','600:lu:'.$user['username']);$buckets[]=hash('sha256','3600:postcreate:'.$user['id']);}
  $s=$db->prepare('DELETE FROM mv_rate_windows WHERE bucket IN ('.implode(',',array_fill(0,count($buckets),'?')).')');$s->execute($buckets);exit;
 }
 if(in_array($argv[1]??'',['reel-network-arm','reel-network-status','reel-network-clear'],true)){

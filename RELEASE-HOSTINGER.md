@@ -238,3 +238,5 @@ Phase 4.4: JS 127 and matching index.html only runtime changes; schema and CSS u
 Phase 4.5: posts.js V128, posts.css V71 and matching index.html. No migration. Verify creator permission changes, draft reference and device navigation; outstanding WebKit playback release blocker. No deployment.
 
 Phase 4.6: posts.js V129, posts.css V72, index.html and posts.php (collection SQL alias). No migration. Verify collaborator visibility, caption controls and collection picker across browser CI; unresolved WebKit release blockers. No deployment.
+
+Phase 4.7: posts.js V130, posts.css V73 and matching index.html. No schema changes. Verify creator mute/block, caption track behavior and all browser tests before upload; WebKit playback and Firefox Remix remain unverified. No deployment.
