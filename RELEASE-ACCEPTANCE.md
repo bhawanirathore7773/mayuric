@@ -587,3 +587,35 @@ CI 49260467452: five jobs passed; WebKit exact Video filter label lookup failed 
 
 ## Phase 5.7 — Tier B capability and resource safeguards (CI pending)
 CI 49262450072: WebKit passed; static harness lacked shared uploadToken helper, and desktop Chromium interruption fixture was normalized by Tier B importer to one chunk. Include real validator and valid fake receipt in unit harness; force only browser capability response to Tier A for the multi-chunk fixture, retain real authenticated upload and publishing checks. Existing opt-in FFmpeg rendering, bounded CLI variant scanning and local ASR remain. Require all process-control primitives; reject elapsed deadlines and oversized final stdout; share actual batch deadline across encodes; validate faststart and rendition bounds before atomic publication; reject oversized legacy inputs and speech extraction. Operator-only --check-capabilities performs a real synthetic AVC/AAC and faststart smoke test under shared lock and reports drawtext/ASR configuration separately. ASR adapter validates local WAV format and duration, finite cue times and bounded text. Browser E2E exercises smoke probe on approved disposable DB; real ASR speech quality and host OS isolation remain unverified. No migration or deployment.
+
+## Phase 5.8 — Creation studio acceptance audit (new CI pending)
+Baseline: 8b3da2deee69ebfad7cc0b2697859510de818c80, CI 49267239003, all six jobs green. This does not verify the new changes.
+
+| Requirement | Evidence / status |
+|---|---|
+| 5.1 capture/edit/details route, back and framing | Studio navigation/reload E2E |
+| 5.2 camera segments, flip, countdown, permission, release | Simulated camera E2E; native Chromium fake-device test added |
+| 5.3 bounded AVC/AAC export, nonfragmented front index, cancel, fallback | Packet mux/FFmpeg decode fixture; capable-browser export test extended to PHP duration, MP4 boxes, publish and feed; unsupported browsers must show explicit fallback |
+| 5.4 trim/split/reorder/speed/filter/cover/text/stickers/captions/voice/mix | UI/helper regressions, slider boundaries, restored overlay/voice values; real-device performance unverified |
+| 5.5 caption/tags/remix/cover/public note | Details navigation E2E, privacy and autocomplete; collaborator invitations post-publish only |
+| 5.6 retry/reload/cancel/draft/receipt | Interrupted multi-chunk E2E, lost acknowledgement, publish-client tests; explicit quota message; cloud checkpoints staged media only |
+| 5.7 optional Tier B | Synthetic FFmpeg/faststart probe, rendition and caption endpoint tests; no production ASR quality or OS isolation claim |
+| 5.8 final E2E | Native fake-device Chromium test records with actual MediaRecorder, trims/exports/publishes if required codecs available; explicit fallback and retained capture otherwise. Capable-browser selected clip export-publish also tested. New CI pending. |
+
+Full browser editing requires secure context, AVC VideoEncoder, AAC AudioEncoder, VideoFrame, AudioData, OfflineAudioContext and working source decode. Otherwise Tier A accepts suitable unedited standard MP4; Tier B may normalize/render when enabled. Do not infer full toolset from a green capability-gated test. Previous desktop Chromium codec test completed its fallback quickly; WebKit exercised the codec test. Actual full Chromium fake-camera chain remains unverified until the runner supports both codecs. No licensed catalogue until Phase 6. No new server dependencies.
+
+### Manual device release gate — NOT YET VERIFIED
+Run on real iPhone Safari (including iPhone 13) and mid-range Android Chrome. Record OS/browser versions and actual codec results. Repeat with Tier A (server FFmpeg off) and approved isolated Tier B if available.
+
+| Scenario | iOS Safari | Android Chrome |
+|---|---|---|
+| Camera/mic allow, deny, retry, flip; picker; 9:16; pause/resume; camera indicator off on exit/background | Not verified | Not verified |
+| MP4/MOV and supported recorder output; explicit fallback; no remote renderer in Tier A | Not verified | Not verified |
+| 1–5 clips, trim, split, reorder, speed, cover, filters, layers, captions, voice and own-file audio; preview responsiveness | Not verified | Not verified |
+| Export progress/cancel/background, near size/time limit; duration, A/V sync, cover, PHP acceptance | Not verified | Not verified |
+| Back/reload/PWA restart, quota recovery, logout/switch, no draft leakage | Not verified | Not verified |
+| Throttle/offline mid-upload, reload/retry, cancellation, lost acknowledgement produces one Reel | Not verified | Not verified |
+| Public/restricted account, tags/mentions, remix, cover, profile pending card, feed and deletion | Not verified | Not verified |
+| Tier B capability, rendition/ASR quality, timeout/cleanup, private media denial | Not verified | Not verified |
+
+Record evidence without credentials/private media; output size/duration, codec availability, memory/thermal behavior and skipped steps. Release remains blocked until required device checks and latest CI are accepted. No deploy.

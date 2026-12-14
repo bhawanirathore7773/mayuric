@@ -405,3 +405,13 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  const {uploadOffset,uploadToken}=new Function(section('function uploadOffset(','async function resumeVideo(')+';return {uploadOffset,uploadToken}')();
  const token='a'.repeat(32);assert.equal(uploadToken(token,token),token);assert.throws(()=>uploadToken('other'));assert.throws(()=>uploadToken(token,'b'.repeat(32)));assert.equal(uploadOffset({received:524288,total:800000},800000,524288),524288);assert.equal(uploadOffset({received:800000,completed:true},800000,524288),800000);for(const status of [{received:12},{received:-1},{received:900000},{received:0,completed:true},{received:0,total:999}])assert.throws(()=>uploadOffset(status,800000,524288));const can=new Function(section('function canCheckpointCloud(','async function checkpointReelCloud(')+';return canCheckpointCloud')();assert(can(null,token));assert(can({client_key:token},token));assert(!can({client_key:'b'.repeat(32)},token));console.log('PASS chunk resume receipt and cloud draft ownership safeguards');
 }
+
+{
+ const {reelEditValidClip,reelEditValidLayers,reelEditSplit}=new Function(section('function reelEditPresets(','function reelLocalSupported(')+';return {reelEditValidClip,reelEditValidLayers,reelEditSplit}')();
+ for(const [name,min,max] of [['speed',.5,2],['intensity',0,1],['brightness',.5,1.5],['contrast',.5,1.5],['saturation',0,2],['warmth',-1,1]]){assert(reelEditValidClip({[name]:min}));assert(reelEditValidClip({[name]:max}));for(const v of [min-.001,max+.001,NaN,Infinity])assert(!reelEditValidClip({[name]:v}),name)}
+ const layer={kind:'text',text:'literal',font:'sans-serif',color:'#ffffff',background:false,x:.5,y:.5,start:0,end:1};
+ for(const name of ['x','y'])for(const v of [.049,.951,Infinity,NaN])assert(!reelEditValidLayers([{...layer,[name]:v}]),name);
+ for(const patch of [{start:-.01},{end:60.01},{start:1,end:1},{end:Infinity}])assert(!reelEditValidLayers([{...layer,...patch}]));
+ const clips=Array.from({length:5},()=>({start:0,end:2,speed:1}));assert(!reelEditSplit(clips,0,1));assert.equal(clips.length,5);
+ console.log('PASS Phase 5.8 edit slider boundaries, overlay bounds and five-clip limit');
+}
