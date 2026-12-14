@@ -274,3 +274,5 @@ Phase 5.4 verification follow-up: posts.js V144 and index.html; no schema change
 Phase 5.5: posts.js V145 and index.html. No schema change or new dependency. Verify caption suggestions, tag persistence, public/private guards, cover, remix and supported post-publish collaboration workflow before deploying.
 
 Phase 5.5 lifecycle follow-up: posts.js V146 and index.html; no schema changes or deployment.
+
+Phase 5.6: posts.js V147 and index.html; existing PHP upload/draft APIs and schema unchanged. Verify interrupted multi-chunk upload, cloud checkpoint, own-profile pending card, cancellation and receipt replay before deploying.

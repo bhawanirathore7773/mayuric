@@ -400,3 +400,8 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  assert.equal(captionCompletion('a@foo',5,5),null);assert.equal(captionCompletion('@foobar',4,4),null);assert.equal(captionCompletion('#tag',4,2),null);assert.equal(captionCompletionApply('@foo',captionCompletion('@foo',4,4),'<script>'),null);assert.equal(captionCompletionApply('a'.repeat(2196)+' @ab',captionCompletion('a'.repeat(2196)+' @ab',2200,2200),'abcdef'),null);assert.equal(captionCompletion('#भारत',5,5).query,'भारत');
  assert.equal(reelDetailsPrivacy(0,0),'');assert.match(reelDetailsPrivacy(3,0),/restricted draft/);assert.match(reelDetailsPrivacy(0,1),/public account/);console.log('PASS bounded caption completion, literal suggestions and explicit Reel privacy');
 }
+
+{
+ const {uploadOffset,uploadToken}=new Function(section('function uploadOffset(','async function resumeVideo(')+';return {uploadOffset,uploadToken}')();
+ const token='a'.repeat(32);assert.equal(uploadToken(token,token),token);assert.throws(()=>uploadToken('other'));assert.throws(()=>uploadToken(token,'b'.repeat(32)));assert.equal(uploadOffset({received:524288,total:800000},800000,524288),524288);assert.equal(uploadOffset({received:800000,completed:true},800000,524288),800000);for(const status of [{received:12},{received:-1},{received:900000},{received:0,completed:true},{received:0,total:999}])assert.throws(()=>uploadOffset(status,800000,524288));const can=new Function(section('function canCheckpointCloud(','async function checkpointReelCloud(')+';return canCheckpointCloud')();assert(can(null,token));assert(can({client_key:token},token));assert(!can({client_key:'b'.repeat(32)},token));console.log('PASS chunk resume receipt and cloud draft ownership safeguards');
+}
