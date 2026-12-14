@@ -742,6 +742,12 @@ check(!action(970,'p_reel_search',null,['mode'=>'audio','q'=>'tabprivate'])['ite
 check(!action(970,'p_reel_search',null,['mode'=>'accounts','q'=>'%_'])['items'],'Account wildcard treated literally');
 check(in_array('reelsearchfixture',array_column(action(970,'p_reel_search',null,['mode'=>'hashtags','q'=>'reelsearch'])['items'],'tag'),true),'Hashtag prefix search');
 q('INSERT INTO blocks VALUES(972,970)');check(!action(970,'p_reel_search',null,['mode'=>'tag','q'=>'reelsearchfixture'])['items'],'Search block revalidated');q('DELETE FROM blocks WHERE blocker=972 AND blocked=970');
+$tagPid=$searchIds[0];for($i=0;$i<14;$i++)q('INSERT INTO mv_post_tags(post_id,tag) VALUES(?,?)',[$tagPid,'reelpagefixture'.sprintf('%02d',$i)]);
+$first=action(970,'p_reel_search',null,['mode'=>'hashtags','q'=>'reelpagefixture']);check(count($first['items'])===12&&is_string($first['cursor']),'Hashtag search bounded first page');
+$second=action(970,'p_reel_search',null,['mode'=>'hashtags','q'=>'reelpagefixture','cursor'=>$first['cursor']]);check(count($second['items'])===2&&$second['cursor']===null&&!array_intersect(array_column($first['items'],'tag'),array_column($second['items'],'tag')),'Hashtag cursor no duplicates');
+$trends=action(970,'p_search_trending',null,['kind'=>'reels']);check(in_array('reelsearchfixture',array_column($trends['items'],'tag'),true)||count($trends['items'])===12,'Seven-day public Reel trends bounded');
+q("DELETE FROM mv_post_tags WHERE post_id=? AND tag LIKE 'reelpagefixture%'",[$tagPid]);
+action(970,'p_reel_search',null,['mode'=>'tag','q'=>'reelsearchfixture','cursor'=>'bad-cursor'],400);
 q("DELETE FROM mv_post_tags WHERE tag='reelsearchfixture'");
 $profileReels=action(970,'p_user',null,['u'=>'tabfollow','kind'=>'reels']);check(array_column($profileReels['items'],'pk')===[$tabKeys[972]],'Profile public Reel grid');check(isset($profileReels['items'][0]['reel_view_count']),'Public Reel grid view count');
 check(!action(970,'p_user',null,['u'=>'tabprivate','kind'=>'reels'])['items'],'Private account Reel grid empty even for follower');

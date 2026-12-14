@@ -1712,7 +1712,7 @@ function p_reel_search($uid){
  if($mode==='hashtags'){
   $tag=mb_strtolower(ltrim($term,'#'));if($tag!==''&&!preg_match('/^[\p{L}\p{M}\p{N}_]{1,60}$/uD',$tag))out(['items'=>[],'cursor'=>null]);
   if($cursor!==''&&!preg_match('/^[\p{L}\p{M}\p{N}_]{1,60}$/uD',$cursor))err('Invalid search cursor');
-  $rows=q("SELECT DISTINCT h.tag FROM mv_post_tags h JOIN mv_posts p ON p.id=h.post_id JOIN users a ON a.id=p.user_id WHERE h.tag LIKE ? ESCAPE '!' AND h.tag>? AND ".$where.' ORDER BY h.tag LIMIT 13',[p_search_prefix($tag),$cursor])->fetchAll();
+  $rows=q("SELECT DISTINCT h.tag FROM mv_post_tags h JOIN mv_posts p ON p.id=h.post_id JOIN users a ON a.id=p.user_id WHERE h.tag LIKE ? ESCAPE '!' AND h.tag>? AND ".p_discovery_public_where($uid).' ORDER BY h.tag LIMIT 13',[p_search_prefix($tag),$cursor])->fetchAll();
   $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);out(['items'=>$rows,'cursor'=>$more?$last['tag']:null]);
  }
  if($mode==='accounts'){
