@@ -639,6 +639,8 @@ $deletedAttempt=time().':'.str_repeat('e',32);q('INSERT INTO mv_story_publish_re
 $deletedUpload=str_repeat('e',32);q('INSERT INTO mv_story_uploads(id,user_id,attempt,slot,kind,total,digest,received,expires) VALUES(?,5,?,"media","img",1,?,1,UNIX_TIMESTAMP()+3600)',[$deletedUpload,$deletedAttempt,hash('sha256','x')]);q('INSERT INTO mv_story_upload_chunks VALUES(?,0,?,?)',[$deletedUpload,hash('sha256','x'),'x']);
 q('INSERT INTO story_close_friends VALUES(5,2),(2,5)');q('INSERT INTO settings(k,v) VALUES(?,"1")',[mv_story_archive_auto_key(5)]);
 $survivorId=q('SELECT id FROM mv_posts WHERE pk=?',[$survivor])->fetchColumn();
+// Synthetic post-linked row tests actual FK deletion via the account cleanup path.
+$deletedMetaId=q('SELECT id FROM mv_posts WHERE pk=?',[$poll])->fetchColumn();q('INSERT INTO mv_post_reel_meta VALUES(?,1000,320,180,100,1,UNIX_TIMESTAMP())',[$deletedMetaId]);
 $deletedRoot=action(2,'p_cmt_list',null,['pk'=>$survivor])['items'][0]['id'];
 action(3,'p_cmt_add',array_replace($comment,['pk'=>$survivor,'parent'=>$deletedRoot,'body'=>'Surviving author descendant','client_key'=>bin2hex(random_bytes(16))]));
 $deletedChild=action(2,'p_cmt_list',null,['pk'=>$survivor,'parent'=>$deletedRoot])['items'][0]['id'];
@@ -646,7 +648,7 @@ action(2,'p_report',['pk'=>$survivor,'comment'=>$deletedChild,'reason'=>'spam'])
 $orphanCase=bin2hex(random_bytes(16));q('INSERT INTO mv_post_review(target_type,target_id,case_key,state,updated) VALUES(0,999999999,?,0,UNIX_TIMESTAMP())',[$orphanCase]);
 q('INSERT INTO mv_post_reports VALUES(3,0,999999999,\'spam\',UNIX_TIMESTAMP())');
 q('DELETE FROM users WHERE id=5');$preview=p_deleted_account_preview(5);check($preview['direct_rows']['mv_posts']>=1&&$preview['direct_rows']['descendant_comments']>=1&&q('SELECT 1 FROM mv_post_comments WHERE id=?',[$deletedChild])->fetchColumn(),'deleted-user preview is read-only and includes descendants');
-p_deleted_account_cleanup(5);p_deleted_account_cleanup(5);
+p_deleted_account_cleanup(5);p_deleted_account_cleanup(5);check(!q('SELECT 1 FROM mv_post_reel_meta WHERE post_id=?',[$deletedMetaId])->fetchColumn(),'deleted account cascades Reel metadata');
 check(mv_story_deleted_preview(5)['direct_rows']['stories']===1&&q('SELECT 1 FROM stories WHERE id=?',[$deletedStory])->fetchColumn(),'deleted Story preview is read-only');
 check(mv_story_deleted_batch(5,1)['complete']&&mv_story_deleted_batch(5,1)['complete'],'deleted Story cleanup is idempotent');
 check(!q('SELECT 1 FROM stories WHERE id=?',[$deletedStory])->fetchColumn()&&!q('SELECT 1 FROM mv_story_archive WHERE story_id=?',[$deletedStory])->fetchColumn()&&!q('SELECT 1 FROM mv_story_highlight_covers WHERE highlight_id=?',[$deletedHighlight])->fetchColumn(),'owned Story archive and cover cascade removed');

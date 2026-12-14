@@ -994,7 +994,7 @@ function p_reel_sources($uid){
  if(!p_reels_enabled())err('Reels are temporarily unavailable',503);
  rl('reelsources:'.$uid,180,60);
  $pk=$_GET['pk']??'';if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk))err('Reel unavailable',404);
- $file=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter(),[$pk])->fetchColumn();
+ $file=q('SELECT m.file FROM mv_posts p JOIN users a ON a.id=p.user_id JOIN mv_post_media m ON m.post_id=p.id AND m.pos=0 WHERE p.pk=? AND '.p_discovery_public_where($uid).p_reel_filter(),[$pk])->fetchColumn();
  if(!$file)err('Reel unavailable',404);
  $qualities=['original'];if(p_reel_variants_enabled())foreach(['low','medium'] as $quality)if(p_reel_variant_available($file,$quality))$qualities[]=$quality;
  out(['qualities'=>$qualities]);
