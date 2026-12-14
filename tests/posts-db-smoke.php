@@ -67,7 +67,7 @@ check((int)q("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=
 check(q("SELECT v FROM settings WHERE k='mv_posts_v11'")->fetchColumn()==='1','file queue migration v11');
 check(q("SELECT v FROM settings WHERE k='mv_posts_v12'")->fetchColumn()==='1','publish receipt migration v12');
 check(q("SELECT v FROM settings WHERE k='mv_posts_v18'")->fetchColumn()==='1','Reel metadata migration v18');check(!p_reel_meta_enabled(),'Reel metadata feature defaults off');
-check(q("SELECT v FROM settings WHERE k='mv_posts_v19'")->fetchColumn()==='1','QoE migration v19');check(!p_reel_qoe_enabled(),'QoE defaults off');
+check(q("SELECT v FROM settings WHERE k='mv_posts_v19'")->fetchColumn()==='1','QoE migration v19');check(!p_reel_qoe_enabled(),'QoE defaults off');check(p_migration_ready()&&!p_reel_events_enabled(),'V20 ready and event collection defaults off');
 $row=['quality'=>'low','network'=>'slow','plays'=>1,'first_frames'=>1,'ttff_ms'=>150,'stalls'=>1,'stall_ms'=>300,'frames'=>20,'dropped'=>2];
 $rows=p_reel_qoe_rows([$row]);p_reel_qoe_store($rows);p_reel_qoe_store($rows);
 $agg=q("SELECT plays,first_frames,ttff_ms,stalls,stall_ms,frames,dropped FROM mv_post_reel_qoe WHERE day_no=? AND quality='low' AND network='slow'",[intdiv(time(),86400)])->fetch();
@@ -759,6 +759,19 @@ check(count($keys)===count(array_unique($keys))&&!in_array($tabKeys[974],$keys,t
 check(!p_reel_follow_slot(2,0)&&p_reel_follow_slot(3,0)&&!p_reel_follow_slot(6,1)&&p_reel_follow_slot(7,1),'Followed quota applies to short pages');
 q('INSERT INTO blocks VALUES(972,970)');$blocked=p_reel_merge_sources(p_reel_candidate_sources(970,p_reel_epoch(970),time(),[],[972=>1],[]));check(!in_array($tabKeys[972],array_column($blocked,'pk'),true),'All candidate sources exclude blocked creators');q('DELETE FROM blocks WHERE blocker=972 AND blocked=970');
 q("UPDATE settings SET v='0' WHERE k='mv_reel_sources_on'");
+$event=['key'=>str_repeat('a',32),'session'=>str_repeat('b',32),'pk'=>$tabKeys[971],'type'=>'impression'];
+$batch=['session'=>str_repeat('c',32),'generation'=>p_reel_epoch(970),'rows'=>[$event]];
+action(970,'p_reel_events',$batch,[],503);
+q("INSERT INTO settings(k,v) VALUES('mv_reel_events_on','1') ON DUPLICATE KEY UPDATE v='1'");
+check(action(970,'p_reel_events',$batch)['accepted']===1,'Reel event accepted');
+action(970,'p_reel_events',$batch);
+check((int)q('SELECT COUNT(*) FROM mv_post_reel_events WHERE user_id=970')->fetchColumn()===1,'Reel event retry idempotent');
+$bad=$batch;$bad['rows'][]=$event;action(970,'p_reel_events',$bad,[],400);
+$bad=$batch;$bad['generation']++;action(970,'p_reel_events',$bad,[],409);
+$bad=$batch;$bad['rows'][0]['key']=str_repeat('d',32);$bad['rows'][0]['pk']=$tabKeys[974];check(action(970,'p_reel_events',$bad)['accepted']===0,'Private author event dropped');
+q('INSERT INTO blocks VALUES(971,970)');$bad['rows'][0]['pk']=$tabKeys[971];check(action(970,'p_reel_events',$bad)['accepted']===0,'Blocked author event dropped');q('DELETE FROM blocks WHERE blocker=971 AND blocked=970');
+q("UPDATE settings SET v='0' WHERE k='mv_reel_events_on'");
+q('DELETE FROM mv_post_reel_events WHERE user_id=970');
 q("UPDATE settings SET v='0' WHERE k='mv_reel_tabs_on'");action(970,'p_reels_recent',null,['feed'=>'following'],503);
 q("UPDATE settings SET v='0' WHERE k='mv_reels_enabled'");
 q('DELETE FROM mv_posts WHERE user_id BETWEEN 970 AND 975');q('DELETE FROM follows WHERE follower_id BETWEEN 970 AND 975 OR followee_id BETWEEN 970 AND 975');q('DELETE FROM users WHERE id BETWEEN 970 AND 975');

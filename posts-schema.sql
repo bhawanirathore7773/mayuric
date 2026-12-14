@@ -238,3 +238,12 @@ CREATE TABLE IF NOT EXISTS mv_post_reel_qoe (
  stalls BIGINT UNSIGNED NOT NULL,stall_ms BIGINT UNSIGNED NOT NULL,frames BIGINT UNSIGNED NOT NULL,dropped BIGINT UNSIGNED NOT NULL,
  PRIMARY KEY(day_no,quality,network)
 ) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS mv_post_reel_events (
+ user_id BIGINT UNSIGNED NOT NULL,event_key CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ post_id BIGINT UNSIGNED NOT NULL,session_key CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ generation INT UNSIGNED NOT NULL,event_type VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ value INT UNSIGNED NOT NULL,ts INT UNSIGNED NOT NULL,
+ PRIMARY KEY(user_id,event_key),KEY expiry(ts),KEY post_recent(post_id,ts),KEY viewer_recent(user_id,generation,ts),
+ FOREIGN KEY(post_id) REFERENCES mv_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB;

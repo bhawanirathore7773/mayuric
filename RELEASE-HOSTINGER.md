@@ -202,3 +202,5 @@ Phase 2.10 legacy settings compatibility: use `mv_reel_cache_on`, `mv_reel_cache
 Phase 3.1: optional `mv_reel_tabs_on=1` enables public For You/Following/Friends tabs after staging. Set to 0 for rollback; no new migration.
 
 Phase 3.2: keep `mv_reel_sources_on=0` until staging/CI acceptance. Requires existing tabs flag; evergreen also requires existing widening flag. Roll back by disabling the source flag. No migration.
+
+Posts V20: additive `mv_post_reel_events`. Keep `mv_reel_events_on=0`, disable Posts and rehearse migration/rollback before enabling on staging. Matching V20 maintenance required; 60-day event expiry via existing bounded cleanup. Existing watch retention remains 30 days. No production migration or cron changes.
