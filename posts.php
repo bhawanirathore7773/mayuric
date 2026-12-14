@@ -2277,6 +2277,12 @@ function p_reel_data_export($uid,$section,$offset){
   'watches'=>['SELECT '.$visible.' reel,x.generation,x.duration_ms,x.watch_ms,x.created,x.updated,c.credited_ms FROM mv_post_reel_watches x'.$join.' LEFT JOIN mv_post_reel_stat_watches c ON c.session_key=x.session_key WHERE x.user_id=? ORDER BY x.created,x.session_key',[$u]],
   'events'=>['SELECT '.$visible.' reel,x.generation,x.event_type,x.value,x.ts FROM mv_post_reel_events x'.$join.' WHERE x.user_id=? ORDER BY x.ts,x.event_key',[$u]],
   'views'=>['SELECT '.$visible.' reel,x.created,COALESCE(v.last_day,FLOOR(x.created/86400)) last_day,COALESCE(v.extra_count,0) extra_count FROM mv_post_views x'.$join.' LEFT JOIN mv_post_reel_view_counts v ON v.post_id=x.post_id AND v.user_id=x.user_id WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.created,x.post_id',[$u]],
+  'reactions'=>['SELECT '.$visible.' reel,x.emoji FROM mv_post_reacts x'.$join.' WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.post_id',[$u]],
+  'saved_reels'=>['SELECT '.$visible.' reel,x.created FROM mv_post_saves x'.$join.' WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.created,x.post_id',[$u]],
+  'comments'=>['SELECT '.$visible.' reel,x.body,x.created,x.edited_at,x.deleted_at FROM mv_post_comments x'.$join.' WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.created,x.id',[$u]],
+  'comment_likes'=>['SELECT '.$visible.' reel FROM mv_post_comment_likes x JOIN mv_post_comments c ON c.id=x.comment_id JOIN mv_posts p ON p.id=c.post_id JOIN users a ON a.id=p.user_id WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.comment_id',[$u]],
+  'shares'=>['SELECT '.$visible.' reel FROM mv_post_shares x'.$join.' WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.post_id,x.client_key',[$u]],
+  'hidden_reels'=>['SELECT '.$visible.' reel FROM mv_post_hidden x'.$join.' WHERE x.user_id=?'.p_reel_filter().' ORDER BY x.post_id',[$u]],
   'audio_saves'=>["SELECT CASE WHEN x.audio_key LIKE 'original:%' THEN CASE WHEN a.act=1 AND p.sensitive=0 AND ".p_vis($u)." THEN x.audio_key ELSE NULL END ELSE x.audio_key END audio_key,x.created FROM mv_post_audio_saves x LEFT JOIN mv_posts p ON x.audio_key=CONCAT('original:',p.pk) LEFT JOIN users a ON a.id=p.user_id WHERE x.user_id=? ORDER BY x.created,x.audio_key",[$u]],
   'milestones'=>['SELECT p.pk,x.threshold,x.created FROM mv_post_reel_milestones x JOIN mv_posts p ON p.id=x.post_id WHERE p.user_id=? ORDER BY x.created,x.post_id,x.threshold',[$u]],
   'discovery'=>['SELECT created,JSON_LENGTH(ranked) candidate_count FROM mv_post_discovery WHERE user_id=? ORDER BY created,token',[$u]],
@@ -2285,7 +2291,7 @@ function p_reel_data_export($uid,$section,$offset){
  if($section==='preferences'){
   if($offset!==0)err('Invalid export page');$prefs=p_reel_control_read($u);
   $feedback=[];foreach($prefs['excluded'] as $item)$feedback[]=['scope'=>$item['scope']??null,'label'=>($item['scope']??null)==='topic'?($item['label']??null):null];
-  return ['section'=>$section,'items'=>[['wellbeing'=>p_wellbeing($u),'milestone_notifications'=>p_reel_milestone_enabled($u),'notification_mask'=>p_notif_mask($u),'generation'=>p_reel_epoch($u),'sensitive'=>$prefs['sensitive'],'interests'=>$prefs['interests'],'feedback'=>$feedback]],'next_offset'=>null];
+  return ['section'=>$section,'items'=>[['wellbeing'=>p_wellbeing($u),'milestone_notifications'=>p_reel_milestone_enabled($u),'notification_mask'=>p_notif_mask($u),'quiet_notifications'=>(bool)q('SELECT quiet FROM mv_post_prefs WHERE user_id=?',[$u])->fetchColumn(),'generation'=>p_reel_epoch($u),'sensitive'=>$prefs['sensitive'],'interests'=>$prefs['interests'],'feedback'=>$feedback]],'next_offset'=>null];
  }
  if(!isset($queries[$section]))err('Invalid export section');
  [$sql,$args]=$queries[$section];$rows=q($sql.' LIMIT 101 OFFSET '.$offset,$args)->fetchAll();$more=count($rows)>100;if($more)array_pop($rows);
