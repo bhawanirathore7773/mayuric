@@ -649,7 +649,7 @@ $deletedUpload=str_repeat('e',32);q('INSERT INTO mv_story_uploads(id,user_id,att
 q('INSERT INTO story_close_friends VALUES(5,2),(2,5)');q('INSERT INTO settings(k,v) VALUES(?,"1")',[mv_story_archive_auto_key(5)]);
 $survivorId=q('SELECT id FROM mv_posts WHERE pk=?',[$survivor])->fetchColumn();
 // Synthetic post-linked row tests actual FK deletion via the account cleanup path.
-$deletedMetaId=q('SELECT id FROM mv_posts WHERE pk=?',[$poll])->fetchColumn();q('INSERT INTO mv_post_reel_meta VALUES(?,1000,320,180,100,1,UNIX_TIMESTAMP())',[$deletedMetaId]);
+$deletedMetaId=q('SELECT id FROM mv_posts WHERE pk=?',[$poll])->fetchColumn();q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created) VALUES(?,1000,320,180,100,1,UNIX_TIMESTAMP())',[$deletedMetaId]);
 $deletedRoot=action(2,'p_cmt_list',null,['pk'=>$survivor])['items'][0]['id'];
 action(3,'p_cmt_add',array_replace($comment,['pk'=>$survivor,'parent'=>$deletedRoot,'body'=>'Surviving author descendant','client_key'=>bin2hex(random_bytes(16))]));
 $deletedChild=action(2,'p_cmt_list',null,['pk'=>$survivor,'parent'=>$deletedRoot])['items'][0]['id'];
