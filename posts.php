@@ -2,7 +2,7 @@
 if (!defined('MAYURIC_POSTS')) { http_response_code(404); exit; }
 
 function p_migration_ready(){
- return q("SELECT v FROM settings WHERE k='mv_posts_v23'")->fetchColumn()==='1';
+ return q("SELECT v FROM settings WHERE k='mv_posts_v24'")->fetchColumn()==='1';
 }
 function p_migration_sql(){
  $sql=file_get_contents(__DIR__.'/posts-schema.sql');
@@ -15,7 +15,7 @@ function p_index_definitions(){
   'mv_post_stage'=>['gc_file'=>'file','gc_thumb'=>'thumb','gc_fullfile'=>'fullfile'],
   'mv_post_media'=>['gc_file'=>'file','gc_thumb'=>'thumb','gc_fullfile'=>'fullfile'],
   'mv_post_comments'=>['author_posts'=>'user_id,post_id'],
-  'mv_post_views'=>['viewer_posts'=>'user_id,post_id'],
+  'mv_post_views'=>['viewer_posts'=>'user_id,post_id'],'mv_post_reel_view_counts'=>['viewer_posts'=>'user_id,post_id'],'mv_post_reel_meta'=>['content_hash'=>'content_sha256'],
   'mv_post_votes'=>['voter_posts'=>'user_id,post_id'],
   'mv_post_reel_events'=>['expiry'=>'ts','post_recent'=>'post_id,ts','viewer_recent'=>'user_id,generation,ts'],'mv_post_reel_watches'=>['viewer_recent'=>'user_id,generation,updated','post_recent'=>'post_id,created','expiry'=>'created'],'mv_post_media_tags'=>['tagged_user'=>'user_id,media_id'],'mv_post_media_tag_details'=>['pending'=>'user_id,status,media_id']
  ];
@@ -44,7 +44,7 @@ function p_migration_issues(){
   }
  }
  foreach(p_index_definitions() as $table=>$defs)foreach($defs as $name=>$columns)if(p_index_columns($table,$name)!==$columns)$issues[]='Missing or incompatible index: '.$table.'.'.$name;
- $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_meta'=>['PRIMARY'=>'post_id'],'mv_post_reel_qoe'=>['PRIMARY'=>'day_no,quality,network'],'mv_post_reel_events'=>['PRIMARY'=>'user_id,event_key'],'mv_post_reel_stats'=>['PRIMARY'=>'post_id'],'mv_post_reel_stat_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id'],'mv_post_audio'=>['PRIMARY'=>'post_id'],'mv_post_audio_uses'=>['PRIMARY'=>'post_id'],'mv_post_audio_saves'=>['PRIMARY'=>'user_id,audio_key']];
+ $keys=['mv_posts'=>['owner_attempt'=>'user_id,client_key'],'mv_post_comments'=>['attempt'=>'user_id,client_key'],'mv_post_publish_attempts'=>['PRIMARY'=>'user_id,client_key'],'mv_post_reacts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_saves'=>['PRIMARY'=>'user_id,post_id'],'mv_post_votes'=>['PRIMARY'=>'post_id,user_id'],'mv_post_lqip'=>['PRIMARY'=>'file'],'mv_post_reel_meta'=>['PRIMARY'=>'post_id'],'mv_post_reel_view_counts'=>['PRIMARY'=>'post_id,user_id'],'mv_post_reel_qoe'=>['PRIMARY'=>'day_no,quality,network'],'mv_post_reel_events'=>['PRIMARY'=>'user_id,event_key'],'mv_post_reel_stats'=>['PRIMARY'=>'post_id'],'mv_post_reel_stat_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_watches'=>['PRIMARY'=>'session_key'],'mv_post_reel_epochs'=>['PRIMARY'=>'user_id'],'mv_post_media_notes'=>['PRIMARY'=>'media_id'],'mv_post_media_tags'=>['PRIMARY'=>'media_id,user_id'],'mv_post_stage_receipts'=>['PRIMARY'=>'token'],'mv_post_media_tag_details'=>['PRIMARY'=>'media_id,user_id'],'mv_post_tag_policy'=>['PRIMARY'=>'user_id'],'mv_post_audio'=>['PRIMARY'=>'post_id'],'mv_post_audio_uses'=>['PRIMARY'=>'post_id'],'mv_post_audio_saves'=>['PRIMARY'=>'user_id,audio_key']];
  foreach($keys as $table=>$defs)foreach($defs as $name=>$columns){
   $nonUnique=q('SELECT MAX(non_unique) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?',[$table,$name])->fetchColumn();
   if(p_index_columns($table,$name)!==$columns||$nonUnique===null||(int)$nonUnique!==0)$issues[]='Missing or incompatible uniqueness: '.$table.'.'.$name;
@@ -71,10 +71,11 @@ function posts_init($manual=false) {
   // MySQL DDL implicitly commits; never advertise readiness before all steps succeed.
   foreach(explode(';',p_migration_sql()) as $stmt)if(trim($stmt)!=='')q(trim($stmt));
   q('INSERT IGNORE INTO mv_post_review(target_type,target_id,case_key,state,updated) SELECT target_type,target_id,LOWER(REPLACE(UUID(),\'-\',\'\')),0,UNIX_TIMESTAMP() FROM mv_post_reports GROUP BY target_type,target_id');
+  if(!q("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='mv_post_reel_meta' AND column_name='content_sha256'")->fetchColumn())q('ALTER TABLE mv_post_reel_meta ADD COLUMN content_sha256 CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL');
   p_performance_indexes();
   $issues=p_migration_issues();if($issues)throw new RuntimeException(implode('; ',$issues));
   q("INSERT IGNORE INTO settings(k,v) VALUES('mv_posts_enabled','0')");
-  $values=[];for($i=1;$i<=23;$i++)$values[]="('mv_posts_v".$i."','1')";
+  $values=[];for($i=1;$i<=24;$i++)$values[]="('mv_posts_v".$i."','1')";
   q('INSERT INTO settings(k,v) VALUES'.implode(',',$values)." ON DUPLICATE KEY UPDATE v='1'");
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -127,7 +128,7 @@ function p_caption_spam_guard($uid,$caption){
  $rows=q('SELECT p.caption FROM mv_posts p WHERE p.user_id=? AND p.created>UNIX_TIMESTAMP()-3600 AND NOT EXISTS(SELECT 1 FROM mv_post_media m WHERE m.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_options o WHERE o.post_id=p.id) AND NOT EXISTS(SELECT 1 FROM mv_post_quotes z WHERE z.post_id=p.id) ORDER BY p.id DESC LIMIT 50',[$uid])->fetchAll(PDO::FETCH_COLUMN);
  $matches=0;foreach($rows as $old)if(p_spam_text($old)===$normalized&&++$matches>=3)err('Repeated text post. Please write something different.',409);
 }
-function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v23') AND v='1'")->fetchColumn() === 2; }
+function p_enabled() { return (int)q("SELECT COUNT(*) FROM settings WHERE k IN('mv_posts_enabled','mv_posts_v24') AND v='1'")->fetchColumn() === 2; }
 function p_text($v,$n) {
     if (!is_string($v) || !mb_check_encoding($v,'UTF-8') || mb_strlen($v)>$n) err('Invalid text or text is too long');
     return trim($v);
@@ -705,9 +706,32 @@ function p_reel_faststart_upload($name){
 }
 function p_reel_meta_enabled(){return (string)q("SELECT v FROM settings WHERE k='mv_reel_meta_enabled'")->fetchColumn()==='1';}
 // Called while the publishing transaction owns the post. Metadata is optional.
-function p_reel_meta_store($postId,$name){
- $path=p_path($name);if(!is_file($path))return false;$m=p_reel_meta_read($path);if(!$m)return false;
- q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created) VALUES(?,?,?,?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE duration_ms=VALUES(duration_ms),width=VALUES(width),height=VALUES(height),bytes=VALUES(bytes),moov_first=VALUES(moov_first)',[$postId,$m['duration_ms'],$m['width'],$m['height'],$m['bytes'],$m['moov_first']]);return true;
+function p_reel_meta_store($postId,$name,$width=0,$height=0){
+ $path=p_path($name);if(!is_file($path))return false;$hash=hash_file('sha256',$path);if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash))throw new RuntimeException('Video digest unavailable');
+ $m=p_reel_meta_read($path);if(!$m){$duration=(int)round(p_mp4_duration($path)*1000);if($duration<250||$duration>120000||$width<1||$height<1)return false;$m=['duration_ms'=>$duration,'width'=>$width,'height'=>$height,'bytes'=>filesize($path),'moov_first'=>0];}
+ // Exact matches are an internal abuse signal, not proof of infringement or an automatic rejection.
+ $duplicate=(bool)q('SELECT 1 FROM mv_post_reel_meta WHERE content_sha256=? AND post_id<>? LIMIT 1',[$hash,$postId])->fetchColumn();
+ q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created,content_sha256) VALUES(?,?,?,?,?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE duration_ms=VALUES(duration_ms),width=VALUES(width),height=VALUES(height),bytes=VALUES(bytes),moov_first=VALUES(moov_first),content_sha256=VALUES(content_sha256)',[$postId,$m['duration_ms'],$m['width'],$m['height'],$m['bytes'],$m['moov_first'],$hash]);
+ if($duplicate)error_log('Mayuric exact Reel re-upload detected');return true;
+}
+// Serialized by the creator account lock. Keep the existing global post limit,
+// and a configurable daily Reel-specific ceiling (default 50 for compatibility).
+function p_reel_publish_limit($uid,$id){
+ $raw=q("SELECT v FROM settings WHERE k='mv_reel_publish_max'")->fetchColumn();$max=is_string($raw)&&preg_match('/^(?:[1-9]|[1-4][0-9]|50)$/D',$raw)?(int)$raw:50;
+ if((int)q('SELECT COUNT(*) FROM mv_posts p WHERE p.user_id=? AND p.id<>? AND p.created>UNIX_TIMESTAMP()-86400'.p_reel_filter(),[$uid,$id])->fetchColumn()>=$max)err('Daily Reel publishing limit reached',429);
+}
+// A lifetime seen row remains compatible with Posts. Count at most one public
+// Reel view per UTC calendar day; store only the last day and aggregate repeats.
+function p_count_view($row,$uid){
+ $id=$row['id'];$reel=(bool)$row['is_reel'];if($reel&&(!(bool)$row['public_reel']||(int)$row['user_id']===(int)$uid))return;
+ $now=(int)q('SELECT UNIX_TIMESTAMP()')->fetchColumn();$day=intdiv($now,86400);
+ if(q('INSERT IGNORE INTO mv_post_views(post_id,user_id,created) VALUES(?,?,?)',[$id,$uid,$now])->rowCount()){q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$id]);return;}
+ if(!$reel)return;
+ $first=(int)q('SELECT created FROM mv_post_views WHERE post_id=? AND user_id=?',[$id,$uid])->fetchColumn();
+ $old=q('SELECT last_day FROM mv_post_reel_view_counts WHERE post_id=? AND user_id=? FOR UPDATE',[$id,$uid])->fetchColumn();
+ if($day<=($old===false?intdiv($first,86400):(int)$old))return;
+ q('INSERT INTO mv_post_reel_view_counts(post_id,user_id,last_day,extra_count) VALUES(?,?,?,1) ON DUPLICATE KEY UPDATE last_day=VALUES(last_day),extra_count=extra_count+1',[$id,$uid,$day]);
+ q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$id]);
 }
 // Queue in the same transaction as the removal of the last DB reference.
 function p_queue_files($rows){
@@ -2355,7 +2379,7 @@ function posts_action($a,$in,$post) {
    $source=null;$sourceKey=$in['remix_source']??'';if($sourceKey!==''){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if(count($slides)!==1||$opts||$publish>time()+5)err('A response remix requires one video and immediate publishing');$source=p_remix_source($sourceKey,$uid);if(!q('SELECT 1 FROM mv_posts p WHERE p.id=?'.p_reel_filter(),[$source['id']])->fetchColumn())err('Reel unavailable',404);}
    $pk=p_pk();q('INSERT INTO mv_posts(pk,user_id,client_key,caption,audience,comments_mode,hide_likes,`sensitive`,vibe,place,created,publish_at,expires) VALUES(?,?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP(),?,?)',[$pk,$uid,$key,$caption,$aud,$cm,!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,$vibe,$place,$publish,$expires]);$id=$db->lastInsertId();
    foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$note=p_media_note($sl);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
-     if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));$mediaId=$db->lastInsertId();p_media_note_save($mediaId,$note,$uid);if($pos===0&&count($slides)===1&&(int)$m['kind']===1&&p_reel_meta_enabled())p_reel_meta_store($id,$m['file']);q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
+     if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));$mediaId=$db->lastInsertId();p_media_note_save($mediaId,$note,$uid);if($pos===0&&count($slides)===1&&(int)$m['kind']===1){p_reel_publish_limit($uid,$id);if(!p_reel_meta_store($id,$m['file'],(int)$m['w'],(int)$m['h']))throw new RuntimeException('Reel metadata unavailable');}q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
    if($source)q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in,true);p_audio_attach($id,$in,$uid);$targets=p_caption_mentions($id,$pk,$caption,$uid);if($source){$to=(int)$source['user_id'];if($to!=$uid&&q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($to),[$id])->fetchColumn()&&p_notify($to,'pquote',$pk))array_unshift($targets,$to);}q('INSERT INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,$key,$pk]);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk,'state'=>$publish>time()?'scheduled':'published']);
  }
@@ -2407,7 +2431,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_view'){
    rl('postview:'.$uid,30,60);$keys=$in['keys']??[];if(!is_array($keys)||count($keys)>20)err('Invalid view batch');
    $keys=array_values(array_unique(array_filter($keys,fn($k)=>is_string($k)&&preg_match('/^[A-Za-z0-9]{11}$/D',$k))));
-   foreach($keys as $k){mv_db_transaction(function()use($k,$uid){$r=q('SELECT p.id FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r&&q('INSERT IGNORE INTO mv_post_views VALUES(?,?,UNIX_TIMESTAMP())',[$r['id'],$uid])->rowCount())q('UPDATE mv_posts SET view_c=view_c+1 WHERE id=?',[$r['id']]);});}out(['ok'=>1]);
+   foreach($keys as $k){mv_db_transaction(function()use($k,$uid){$filter=substr(p_reel_filter(),5);$r=q('SELECT p.id,p.user_id,('.$filter.') is_reel,(a.act=1 AND a.priv=0 AND p.audience=0 AND p.sensitive=0) public_reel FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_vis($uid).' FOR UPDATE',[$k])->fetch();if($r)p_count_view($r,$uid);});}out(['ok'=>1]);
  }
  if($a==='p_story')rl('sp:'.$uid,20,3600);if($a==='p_cmt_add')rl('postcmt:'.$uid,30,60);if($a==='p_report'){rl('postreport:'.$uid,20,3600);rl('postreportday:'.$uid,100,86400);}
  $db->beginTransaction();
@@ -2474,7 +2498,7 @@ function p_deleted_account_guard($target){
 // Read-only estimate, never disclose content or file paths.
 function p_deleted_account_preview($target){
  p_deleted_account_guard($target);$counts=[];
- foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
+ foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
  $counts['owned_media']=(int)q('SELECT COUNT(*) FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id WHERE p.user_id=?',[$target])->fetchColumn();
  $counts['account_reports']=(int)q('SELECT COUNT(*) FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target])->fetchColumn();
  $counts['descendant_comments']=0;for($depth=1;$depth<=3;$depth++)$counts['descendant_comments']+=(int)q('SELECT COUNT(*) FROM mv_post_comments c0'.p_comment_ancestor_joins($depth)." WHERE c$depth.user_id=?",[$target])->fetchColumn();
@@ -2504,7 +2528,7 @@ function p_deleted_account_cleanup($target){
    q('DELETE c0 FROM mv_post_comments c0'.$joins.$where,[$target]);
   }
   q('DELETE FROM mv_post_comment_likes WHERE user_id=?',[$target]);
-  foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_media_tags','mv_post_tag_policy','mv_post_audio_saves'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
+  foreach(['mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_hidden','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_collections','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_discovery','mv_post_prefs','mv_post_wellbeing','mv_post_voice_policy','mv_post_publish_attempts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_media_tags','mv_post_tag_policy','mv_post_audio_saves'] as $table)q('DELETE FROM '.$table.' WHERE user_id=?',[$target]);
   foreach(['mv_post_mutes','mv_post_cf'] as $table)q('DELETE FROM '.$table.' WHERE user_id=? OR peer_id=?',[$target,$target]);
   q('DELETE FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target]);
   q('DELETE FROM mv_post_review WHERE target_type=2 AND target_id=?',[$target]);
@@ -2513,7 +2537,7 @@ function p_deleted_account_cleanup($target){
   q('DELETE FROM settings WHERE k IN (?,?)',[p_notif_pref_key($target),p_reel_control_key($target)]);
   q('DELETE FROM mv_posts WHERE user_id=?',[$target]);
   foreach($affected as $id){
-    q('UPDATE mv_posts p SET like_c=(SELECT COUNT(*) FROM mv_post_reacts r WHERE r.post_id=p.id),save_c=(SELECT COUNT(*) FROM mv_post_saves s WHERE s.post_id=p.id),view_c=(SELECT COUNT(*) FROM mv_post_views v WHERE v.post_id=p.id),share_c=(SELECT COUNT(*) FROM mv_post_shares s WHERE s.post_id=p.id) WHERE p.id=?',[$id]);
+    q('UPDATE mv_posts p SET like_c=(SELECT COUNT(*) FROM mv_post_reacts r WHERE r.post_id=p.id),save_c=(SELECT COUNT(*) FROM mv_post_saves s WHERE s.post_id=p.id),view_c=(SELECT COUNT(*) FROM mv_post_views v WHERE v.post_id=p.id)+(SELECT COALESCE(SUM(extra_count),0) FROM mv_post_reel_view_counts rv WHERE rv.post_id=p.id),share_c=(SELECT COUNT(*) FROM mv_post_shares s WHERE s.post_id=p.id) WHERE p.id=?',[$id]);
     p_recount_comments($id);
     q('UPDATE mv_post_options o SET votes=(SELECT COUNT(*) FROM mv_post_votes v WHERE v.post_id=o.post_id AND v.pos=o.pos) WHERE o.post_id=?',[$id]);
   }
