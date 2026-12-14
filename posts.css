@@ -332,3 +332,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 .mp-profile .mp-tile.mp-profile-reel-tile{aspect-ratio:9/16;position:relative}.mp-profile-reel-views{position:absolute;bottom:0;left:0;right:0;padding:8px 5px;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.8));font-size:12px;font-weight:600;text-align:left;pointer-events:none}.mp-profile-reel-tile .mp-mark{z-index:1}
 
 .mp-search-tabs{flex-wrap:wrap}.mp-search-result-list{display:grid;gap:8px;margin:8px 0}.mp-search-result-list>a{text-align:left;overflow-wrap:anywhere}.mp-search-grid .mp-profile-reel-tile,.mp-page .mp-profile-reel-tile{aspect-ratio:9/16}
+
+/* Explore mosaic: each group is two columns wide on the left, with two stacked tiles on the right. */
+.mp-grid.mp-explore-mosaic{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:auto;gap:3px;align-items:stretch}.mp-explore-mosaic>.mp-tile{aspect-ratio:9/16;min-width:0;min-height:0;border-radius:0}.mp-explore-mosaic>.mp-tile:nth-child(3n+1){grid-column:span 2;grid-row:span 2;aspect-ratio:9/16}.mp-explore-mosaic>.mp-tile img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.mp-explore-tabs{margin-bottom:8px}

@@ -762,6 +762,14 @@ action(970,'p_reels_recent',null,['feed'=>'friends','cursor'=>'following:1:'.$ta
 action(970,'p_reels_recent',null,['feed'=>'invalid'],400);
 action(970,'p_reels_recent',null,['feed'=>'friends','stage'=>'recent'],400);
 action(970,'p_reel_get',null,['pk'=>$tabKeys[972],'feed'=>'friends'],404);
+$exploreSession=action(970,'p_reel_explore_start',[]);$exploreToken=explode(':',$exploreSession['cursor'])[0];$explorePage=action(970,'p_reel_explore',null,['cursor'=>$exploreSession['cursor']]);
+$exploreKeys=array_column($explorePage['items'],'pk');check(in_array($tabKeys[973],$exploreKeys,true)&&!array_intersect([$tabKeys[971],$tabKeys[972],$tabKeys[974]],$exploreKeys),'Explore excludes followed and private creators');
+check($explorePage['context']==='explore'&&count($exploreKeys)<=12,'Explore page bounded and context labelled');
+action(971,'p_reel_explore',null,['cursor'=>$exploreSession['cursor']],404);action(970,'p_reels',null,['cursor'=>$exploreSession['cursor']],400);
+action(970,'p_reel_get',null,['pk'=>$tabKeys[971],'explore'=>$exploreToken],404);
+$selected=action(970,'p_reel_get',null,['pk'=>$tabKeys[973],'explore'=>$exploreToken]);check($selected['pk']===$tabKeys[973],'Explore tile opens authorized context');
+$tail=action(970,'p_reel_explore',null,['cursor'=>$exploreSession['cursor'],'after'=>$tabKeys[973]]);check(!in_array($tabKeys[973],array_column($tail['items'],'pk'),true),'Explore continuation excludes anchor');
+q('UPDATE mv_posts SET audience=3 WHERE pk=?',[$tabKeys[973]]);check(!in_array($tabKeys[973],array_column(action(970,'p_reel_explore',null,['cursor'=>$exploreSession['cursor']])['items'],'pk'),true),'Explore snapshot revalidates privacy');action(970,'p_reel_get',null,['pk'=>$tabKeys[973],'explore'=>$exploreToken],404);q('UPDATE mv_posts SET audience=0 WHERE pk=?',[$tabKeys[973]]);
 $followed=q('SELECT p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_reel_rank_where(970,true).p_reel_filter(),[$tabKeys[971]])->fetchColumn();check($followed===$tabKeys[971],'Reels For You includes followed creators');
 check(!q('SELECT p.pk FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_discover_where(970),[$tabKeys[971]])->fetchColumn(),'Explore discovery excludes followed creators unchanged');
 q('INSERT INTO mv_post_mutes VALUES(970,971)');check(!action(970,'p_reels_recent',null,['feed'=>'friends'])['items'],'muted mutual excluded');q('DELETE FROM mv_post_mutes WHERE user_id=970');
