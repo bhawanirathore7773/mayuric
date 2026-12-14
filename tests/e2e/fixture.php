@@ -49,7 +49,7 @@ if(($argv[1]??'')==='reel-widen-age'){
 if(in_array($argv[1]??'',['reel-abuse-limit','reel-abuse-state','reel-abuse-yesterday'],true)){
  $value=$argv[2]??'';
  if($argv[1]==='reel-abuse-limit'){
-  if($value==='default')$db->exec("DELETE FROM settings WHERE k='mv_reel_publish_max'");elseif($value==='1')$db->exec("INSERT INTO settings(k,v) VALUES('mv_reel_publish_max','1') ON DUPLICATE KEY UPDATE v='1'");else throw new RuntimeException('Invalid limit');exit;
+  if($value==='default')$db->exec("DELETE FROM settings WHERE k='mv_reel_publish_max'");elseif(in_array($value,['1','2'],true)){$s=$db->prepare("INSERT INTO settings(k,v) VALUES('mv_reel_publish_max',?) ON DUPLICATE KEY UPDATE v=VALUES(v)");$s->execute([$value]);}else throw new RuntimeException('Invalid limit');exit;
  }
  if(!preg_match('/^[A-Za-z0-9]{11}$/D',$value))throw new RuntimeException('Invalid Reel');
  if($argv[1]==='reel-abuse-yesterday'){

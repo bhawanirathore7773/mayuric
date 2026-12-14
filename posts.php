@@ -714,11 +714,17 @@ function p_reel_meta_store($postId,$name,$width=0,$height=0){
  q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created,content_sha256) VALUES(?,?,?,?,?,?,UNIX_TIMESTAMP(),?) ON DUPLICATE KEY UPDATE duration_ms=VALUES(duration_ms),width=VALUES(width),height=VALUES(height),bytes=VALUES(bytes),moov_first=VALUES(moov_first),content_sha256=VALUES(content_sha256)',[$postId,$m['duration_ms'],$m['width'],$m['height'],$m['bytes'],$m['moov_first'],$hash]);
  if($duplicate)error_log('Mayuric exact Reel re-upload detected');return true;
 }
+// Count committed hard-purged attempts once, excluding cancellations and live
+// posts. The receipt does not retain the post type; conservatively count unknown
+// purged posts against the Reel ceiling too. No new personal-data table is needed.
+function p_recent_purged_publish_count($uid){
+ return (int)q('SELECT COUNT(*) FROM mv_post_publish_attempts r WHERE r.user_id=? AND r.pk IS NOT NULL AND r.created>UNIX_TIMESTAMP()-86400 AND NOT EXISTS(SELECT 1 FROM mv_posts p WHERE p.user_id=r.user_id AND p.client_key=r.client_key)',[$uid])->fetchColumn();
+}
 // Serialized by the creator account lock. Keep the existing global post limit,
 // and a configurable daily Reel-specific ceiling (default 50 for compatibility).
 function p_reel_publish_limit($uid,$id){
  $raw=q("SELECT v FROM settings WHERE k='mv_reel_publish_max'")->fetchColumn();$max=is_string($raw)&&preg_match('/^(?:[1-9]|[1-4][0-9]|50)$/D',$raw)?(int)$raw:50;
- if((int)q('SELECT COUNT(*) FROM mv_posts p WHERE p.user_id=? AND p.id<>? AND p.created>UNIX_TIMESTAMP()-86400'.p_reel_filter(),[$uid,$id])->fetchColumn()>=$max)err('Daily Reel publishing limit reached',429);
+ if((int)q('SELECT COUNT(*) FROM mv_posts p WHERE p.user_id=? AND p.id<>? AND p.created>UNIX_TIMESTAMP()-86400'.p_reel_filter(),[$uid,$id])->fetchColumn()+p_recent_purged_publish_count($uid)>=$max)err('Daily Reel publishing limit reached',429);
 }
 // A lifetime seen row remains compatible with Posts. Count at most one public
 // Reel view per UTC calendar day; store only the last day and aggregate repeats.
@@ -825,7 +831,7 @@ function p_cleanup($force=false){
   if($old){
    $ph=implode(',',array_fill(0,count($old),'?'));
    $rows=array_merge($rows,q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id IN ('.$ph.')',$old)->fetchAll());
-   q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id IN ('.$ph.')',$old);
+   q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,created FROM mv_posts WHERE id IN ('.$ph.')',$old);
    p_reel_purge_references($old);
    q('DELETE FROM mv_posts WHERE id IN ('.$ph.')',$old);
   }
@@ -959,7 +965,7 @@ function p_quote_create($in,$uid) {
  if(preg_match_all('/#[\p{L}\p{M}\p{N}_]+/u',$caption)>30||preg_match_all('/@[A-Za-z0-9_]+/u',$caption)>20||preg_match_all('~https?://~i',$caption)>8)err('Too many tags, mentions or links');
  $aud=p_enum($in['audience']??0,3);$db->beginTransaction();mv_lock_accounts($uid);
  $receipt=p_publish_receipt($uid,$key);if($receipt['committed']){$db->commit();out(['pk'=>$receipt['pk'],'state'=>$receipt['state']]);}if($receipt['state']==='cancelled')err('Publishing attempt cancelled',409);
- if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=50)err('Daily post limit reached',429);
+ if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_recent_purged_publish_count($uid)>=50)err('Daily post limit reached',429);
  $source=p_remix_source($in['source']??'',$uid);$pk=p_pk();
  q('INSERT INTO mv_posts(pk,user_id,client_key,caption,audience,created,publish_at) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP())',[$pk,$uid,$key,$caption,$aud]);$id=$db->lastInsertId();
  q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);
@@ -2439,7 +2445,7 @@ function posts_action($a,$in,$post) {
  if($a==='p_create'){
    $key=p_key($in['client_key']??'');rl('postcreate:'.$uid,20,3600);$db->beginTransaction();mv_lock_accounts($uid);
    $receipt=p_publish_receipt($uid,$key);if($receipt['committed']){$db->commit();out(['pk'=>$receipt['pk'],'state'=>$receipt['state']]);}if($receipt['state']==='cancelled')err('Publishing attempt cancelled',409);
-   if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()>=50)err('Daily post limit reached',429);
+   if((int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND created>UNIX_TIMESTAMP()-86400',[$uid])->fetchColumn()+p_recent_purged_publish_count($uid)>=50)err('Daily post limit reached',429);
    $caption=p_text($in['caption']??'',2200);$slides=$in['media']??[];$opts=$in['poll']??[];
    if(!is_array($slides)||count($slides)>10||!is_array($opts)||(count($opts)!==0&&(count($opts)<2||count($opts)>4)))err('Invalid media or poll');
    if(!$slides&&!$opts&&$caption==='')err('Write something or add media');
@@ -2475,7 +2481,7 @@ function posts_action($a,$in,$post) {
    if($a==='p_restore'){if($r['deleted_at']&&$r['deleted_at']<time()-2592000)err('Restore window expired',409);if($r['deleted_at']||$r['archived']||($r['expires']!==null&&$r['expires']<=time()))q('UPDATE mv_posts SET deleted_at=NULL,archived=0,expires=NULL,pinned_at=NULL WHERE id=?',[$id]);}
    if($a==='p_archive')q('UPDATE mv_posts SET archived=?,pinned_at=NULL WHERE id=?',[!empty($in['on'])?1:0,$id]);
    if($a==='p_pin'){if($r['deleted_at']||$r['archived']||$r['publish_at']>time()||($r['expires']!==null&&$r['expires']<=time()))err('Post unavailable');if(!empty($in['on'])&&(int)q('SELECT COUNT(*) FROM mv_posts WHERE user_id=? AND pinned_at IS NOT NULL AND deleted_at IS NULL AND archived=0 AND (expires IS NULL OR expires>UNIX_TIMESTAMP()) AND id<>?',[$uid,$id])->fetchColumn()>=3)err('You can pin up to three posts',409);q('UPDATE mv_posts SET pinned_at=? WHERE id=?',[!empty($in['on'])?time():null,$id]);}
-   if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,UNIX_TIMESTAMP() FROM mv_posts WHERE id=?',[$id]);p_reel_purge_references([$id]);q('DELETE FROM mv_posts WHERE id=?',[$id]);}
+   if($a==='p_purge'){if(!$r['deleted_at'])err('Delete the post first');$files=q('SELECT file,thumb,fullfile FROM mv_post_media WHERE post_id=?',[$id])->fetchAll();q('INSERT IGNORE INTO mv_post_publish_attempts(user_id,client_key,pk,created) SELECT user_id,client_key,pk,created FROM mv_posts WHERE id=?',[$id]);p_reel_purge_references([$id]);q('DELETE FROM mv_posts WHERE id=?',[$id]);}
    p_queue_files($files);return [$files,$targets,$reel];});if($files){try{p_gc_files();}catch(Throwable $e){error_log('Mayuric post cleanup pending: '.$e->getMessage());}}if($reel)error_log('Mayuric Reel creator action '.json_encode(['action'=>$a,'actor'=>(int)$uid,'pk'=>$pk,'cover'=>array_key_exists('cover_token',$in)]));p_push_many($targets,['ok'=>1]);
  }
  if($a==='p_likers'){

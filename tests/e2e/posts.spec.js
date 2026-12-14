@@ -1062,6 +1062,13 @@ test('Phase 8.2 exact digest, daily publish limit and counted public views',asyn
   const generation=(await (await req(creator,'p_reels_start',{data:{}})).json()).generation,session=attempt();
   await req(creator,'p_reel_watch_start',{data:{pk,session,generation}});await req(creator,'p_reel_watch',{data:{session,generation,seq:1,watch_ms:500}});
   const insights=await (await req(creator,'p_reel_insights',{params:{pk}})).json();expect(insights.reach).toBe(0);expect(insights.plays).toBe(0);
+  // Deleting a published Reel must not free another publish slot that day.
+  await req(creator,'p_del',{data:{pk}});await req(creator,'p_purge',{data:{pk}});keys=keys.filter(k=>k!==pk);
+  networkFixture('reel-abuse-limit','2');
+  const third=post('Abuse fixture after purge '+attempt(),{media:[{token:await stage()}]});
+  await req(creator,'p_create',{data:third,status:429});
+  expect(await publish(first)).toBe(pk); // retained receipt; no new post
+  await req(creator,'p_get',{params:{pk},status:404});
  }finally{
   networkFixture('reel-abuse-limit','default');
   try{for(const pk of keys)if(creator){await req(creator,'p_del',{data:{pk}});await req(creator,'p_purge',{data:{pk}})}if(keys.length)networkFixture('reel-report-clean',prefix,keys[0]);}

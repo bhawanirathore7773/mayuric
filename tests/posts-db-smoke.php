@@ -1113,6 +1113,18 @@ q("UPDATE settings SET v='0' WHERE k='mv_reel_stats_on'");
 q("UPDATE settings SET v='0' WHERE k='mv_reel_events_on'");
 q('DELETE FROM mv_post_reel_events WHERE user_id=970');
 q("UPDATE settings SET v='0' WHERE k='mv_reel_tabs_on'");action(970,'p_reels_recent',null,['feed'=>'following'],503);
+// Phase 8.8: retained publish receipts cannot be used to bypass daily limits.
+$receiptOwner=973;$priorPurged=p_recent_purged_publish_count($receiptOwner);$receiptKeys=[];
+foreach([['PurgedTest1',time()],['PurgedTest2',time()-90000],[null,time()]] as [$receiptPk,$receiptAt]){
+ $attemptKey=bin2hex(random_bytes(16));$receiptKeys[]=$attemptKey;
+ q('INSERT INTO mv_post_publish_attempts(user_id,client_key,pk,created) VALUES(?,?,?,?)',[$receiptOwner,$attemptKey,$receiptPk,$receiptAt]);
+}
+check(p_recent_purged_publish_count($receiptOwner)===$priorPurged+1,'Only recent committed purged attempts count; cancellation and old receipts ignored');
+$liveReceipt=q('SELECT client_key,pk FROM mv_posts WHERE user_id=? AND pk=?',[$receiptOwner,$tabKeys[973]])->fetch();
+q('INSERT IGNORE INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$receiptOwner,$liveReceipt['client_key'],$liveReceipt['pk']]);
+check(p_recent_purged_publish_count($receiptOwner)===$priorPurged+1,'Live publish receipt does not double-count');
+foreach($receiptKeys as $attemptKey)q('DELETE FROM mv_post_publish_attempts WHERE user_id=? AND client_key=?',[$receiptOwner,$attemptKey]);
+q('DELETE FROM mv_post_publish_attempts WHERE user_id=? AND client_key=?',[$receiptOwner,$liveReceipt['client_key']]);
 // Phase 8.4: a post lock and persistent ledger claim milestones only once.
 $milestonePk=$tabKeys[973];$milestoneId=q('SELECT id FROM mv_posts WHERE pk=?',[$milestonePk])->fetchColumn();
 q('DELETE FROM mv_post_reel_view_counts WHERE post_id=?',[$milestoneId]);q('DELETE FROM mv_post_views WHERE post_id=?',[$milestoneId]);
