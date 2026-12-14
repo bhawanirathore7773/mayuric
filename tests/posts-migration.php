@@ -40,7 +40,7 @@ foreach($counts as $version=>$count){
  $file=str_repeat('c',32).'.jpg';q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(1,0,0,?,?,?,64,64,?)',[$file,$file,$file,'fixture']);
  q("INSERT INTO mv_post_reports VALUES(2,0,1,'spam',1)");
  if($version>=9)q("INSERT INTO mv_post_review VALUES(0,1,?,0,1)",[str_repeat('b',32)]);
- if($version>=13){foreach(p_index_definitions() as $table=>$defs){if(($table==='mv_post_reel_view_counts'&&$version<24)||($table==='mv_post_reel_meta'&&$name==='content_hash'&&$version<24)||($table==='mv_post_reel_watches'&&$version<15)||($table==='mv_post_media_tags'&&$version<16)||($table==='mv_post_media_tag_details'&&$version<17)||($table==='mv_post_reel_events'&&$version<20))continue;foreach($defs as $name=>$cols)if(!p_index_columns($table,$name))q("ALTER TABLE $table ADD INDEX $name ($cols)");}}
+ if($version>=13){foreach(p_index_definitions() as $table=>$defs){if(($table==='mv_post_reel_view_counts'&&$version<24)||($table==='mv_post_reel_meta'&&$version<24)||($table==='mv_post_reel_watches'&&$version<15)||($table==='mv_post_media_tags'&&$version<16)||($table==='mv_post_media_tag_details'&&$version<17)||($table==='mv_post_reel_events'&&$version<20))continue;foreach($defs as $name=>$cols)if(!p_index_columns($table,$name))q("ALTER TABLE $table ADD INDEX $name ($cols)");}}
  if($version===1){
   try{posts_init();throw new LogicException('automatic migration unexpectedly allowed');}
   catch(RuntimeException $e){check($e->getMessage()==='Posts migration required'&&!p_migration_ready(),'manual mode refuses automatic migration');}
