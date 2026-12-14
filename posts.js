@@ -370,6 +370,23 @@ function creatorDashboard(){sheet('Creator dashboard',m=>{const root=node('div',
  period.onchange=load;load()
 })}
 
+function reelDataExport(){
+ sheet('Download Reel data',m=>{
+  const box=node('div','mp-pad'),sections=['preferences','reels','watches','events','views','audio_saves','milestones','discovery','reports'];
+  const labels=['Preferences','My Reels and metadata','Watch history','Interaction events','Counted views','Saved audio','Milestones','Discovery session history','Reports I submitted'];
+  box.append(node('p','mp-muted','Download retained account data as JSON, one section at a time. Media files, other viewers’ identities and anonymous aggregate telemetry are not included. Keep downloads private.'));
+  const choice=select(box,'Data section',labels),status=node('p','mp-muted','Choose a section to download.');status.setAttribute('role','status');
+  let offset=0;const owner=me?.id,generation=accountGeneration,current=()=>m.isConnected&&owner===me?.id&&generation===accountGeneration;
+  const download=btn('Download JSON',async()=>{if(!current())return;download.disabled=true;choice.disabled=true;const section=sections[Number(choice.value)],start=offset;
+   try{const result=await get('p_reel_data_export',{section,offset:String(start)});if(!current())return;
+    if(result.section!==section||!Array.isArray(result.items)||result.next_offset!==null&&result.next_offset!==start+100)throw Error('Invalid export response');
+    const blob=new Blob([JSON.stringify({exported_at:new Date().toISOString(),...result},null,2)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),link=node('a');link.href=url;link.download='mayuric-reel-'+section+'-'+start+'.json';d.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    offset=result.next_offset??0;status.textContent=result.next_offset===null?'Last page downloaded.':'Page downloaded. Download the next page for remaining records.';download.textContent=result.next_offset===null?'Download again':'Download next page';
+   }catch(e){if(current())status.textContent=e.message||'Export unavailable';}finally{if(current()){choice.disabled=false;download.disabled=false;}}
+  },'mp-primary');
+  choice.addEventListener('change',()=>{offset=0;download.textContent='Download JSON';status.textContent='Choose a section to download.'});box.append(download,status);m.append(box);
+ })
+}
 function profileSettings(root,dismiss,screen){if(!cfg?.enabled||!me||!root)return;const heading=node('h3','','How you use Mayuric');root.append(heading);const row=(label,path,action)=>{const b=btn('',()=>{const restore=()=>{if(screen?.isConnected){screen.hidden=false;screen.classList.add('mp-settings-resumed');b.focus({preventScroll:true})}};if(!screen){dismiss();return action()}screen.classList.add('mp-settings-resumed');screen.hidden=true;nextSettingsPage={restore};try{action();if(nextSettingsPage)restore()}finally{nextSettingsPage=null}},'srow mp-setting-action');const glyph=node('span','sic');glyph.innerHTML=ic(path);glyph.setAttribute('aria-hidden','true');const copy=node('div');copy.append(node('b','',label));b.append(glyph,copy,node('em','','›'));root.append(b)};
  row('Saved',feedGlyphs.save,savedPage);if(cfg.reel_audio){row('Music catalogue',feedGlyphs.save,()=>location.hash='#/audio/catalogue');row('Saved audio',feedGlyphs.save,()=>location.hash='#/audio/saved');}
  row('Photo tags',feedGlyphs.react,tagSettings);
@@ -379,6 +396,7 @@ function profileSettings(root,dismiss,screen){if(!cfg?.enabled||!me||!root)retur
  row('Scheduled posts','<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/>',()=>manage('scheduled'));
  row('Post privacy','<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',prefs);
  row('Wellbeing','<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',wellbeingSettings);
+ row('Download Reel data','<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',reelDataExport);
  row('Collaborations','<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5"/>',collabInbox);
  row('Reorder grid','<path d="M4 6h16M4 12h16M4 18h16"/>',reorderGrid);
  row('Creator dashboard',feedGlyphs.react,creatorDashboard);
