@@ -961,8 +961,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
    const position=v.currentTime;
    if(v.error)x.failurePending=true;
    else if(Number.isFinite(position)&&x.failurePosition!==null&&x.failurePosition!==undefined&&Math.abs(position-x.failurePosition)>.05){x.failureSince=now;x.failurePosition=position;x.failurePending=false;consecutiveFailures=0}
-   else if(!v.paused||v.readyState<2||x.restore){if(!Number.isFinite(x.failureSince)){x.failureSince=now;x.failurePosition=position}if(now-x.failureSince>=8000)x.failurePending=true}
-   else{x.failureSince=null;x.failurePosition=null}
+   else {if(!Number.isFinite(x.failureSince)){x.failureSince=now;x.failurePosition=position;x.resumeProbe=false}if(v.paused&&!x.restore&&!v.ended&&v.readyState>=2&&!x.resumeProbe){x.resumeProbe=true;playActive(x)}if(now-x.failureSince>=8000)x.failurePending=true}
   }
   if(!x.failurePending)return;
   const hasNext=current+1<entries.length;
@@ -971,7 +970,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   if(action==='retry'){
    x.recoveryAttempts=1;x.failurePending=false;const pos=x.seekIntent?.time??x.resumeAt??x.restore?.time??v?.currentTime;
    if(v?.error&&x.loaded&&x.available?.some(q=>q!==x.loaded)) {x.failedQualities??=new Set();x.failedQualities.add(x.loaded)}
-   releaseBuffer(x);x.resumeAt=Number.isFinite(pos)&&pos>0&&(!Number.isFinite(v?.duration)||pos<v.duration-.15)?pos:null;
+   const duration=v?.duration;const resume=Number.isFinite(pos)&&pos>0&&(!Number.isFinite(duration)||pos<duration-.15)?pos:null;releaseBuffer(x);x.resumeAt=resume;
    x.retry.hidden=true;activate(x,true,true);return
   }
   // Terminal failure never loops reloads. Keep a manual retry if there is

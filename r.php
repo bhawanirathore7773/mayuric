@@ -21,7 +21,7 @@ function preview_poster($name){
  if(!is_string($name)||!preg_match('/^[a-f0-9]{32}\.(jpg|webp)$/D',$name))return null;
  $directory=defined('POST_PRIVATE_DIR')?POST_PRIVATE_DIR:dirname(__DIR__).'/mayuric-private/posts';
  if(!is_string($directory)||!is_dir($directory)||is_link($directory))return null;
- $path=p_path($name);if(!is_file($path)||!is_readable($path))return null;
+ try{$path=p_path($name);}catch(Throwable $e){return null;}if(!is_file($path)||!is_readable($path))return null;
  $size=filesize($path);if(!$size||$size>2000000)return null;
  $bytes=file_get_contents($path,false,null,0,2000001);if($bytes===false||strlen($bytes)!==$size)return null;
  $image=@getimagesizefromstring($bytes);if(!$image||!in_array($image['mime']??'',['image/jpeg','image/webp'],true)||$image[0]<1||$image[1]<1||$image[0]>4096||$image[1]>4096)return null;
