@@ -1149,12 +1149,12 @@ function p_reel_event_rows($in){
 }
 // Adaptive attribution is limited to immutable delivered page boundaries.
 function p_reel_delivered_count($ranked){
- $n=count($ranked);if(empty($ranked[0]['session_adapt']))return $n;
+ $n=count($ranked);if(!empty($ranked[0]['explore_mode'])&&!isset($ranked[0]['pk']))return 0;if(empty($ranked[0]['session_adapt']))return $n;
  $end=0;while($end<$n&&isset($ranked[$end]['page_end'])){$next=(int)$ranked[$end]['page_end'];if($next<=$end||$next>$n)break;$end=$next;}return $end;
 }
 function p_reel_rank_event_index($ranked,$pk,$generation){
  $end=p_reel_delivered_count($ranked);
- for($k=0;$k<$end;$k++){if($ranked[$k]['pk']!==$pk)continue;if(!empty($ranked[$k]['session_adapt'])&&(int)($ranked[$k]['session_generation']??-1)!==$generation)return null;return $k;}return null;
+ for($k=0;$k<$end;$k++){if(($ranked[$k]['pk']??null)!==$pk)continue;if(!empty($ranked[$k]['explore_mode'])&&(int)($ranked[$k]['explore_generation']??-1)!==$generation)return null;if(!empty($ranked[$k]['session_adapt'])&&(int)($ranked[$k]['session_generation']??-1)!==$generation)return null;return $k;}return null;
 }
 
 function p_reel_events_action($in,$uid){
@@ -1394,7 +1394,7 @@ function p_reel_control_action($a,$in,$uid){
   $pk=$_GET['pk']??'';$token=p_key($_GET['rank_token']??'');
   if(!is_string($pk)||!preg_match('/^[A-Za-z0-9]{11}$/D',$pk)||!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.pk=? AND '.p_discovery_public_where($u).p_reel_filter().p_reel_control_gate($u),[$pk])->fetchColumn())err('Reel unavailable',404);
   $raw=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$token,$u])->fetchColumn();if(!$raw)err('Recommendation expired',404);
-  $ranked=json_decode($raw,true,512,JSON_THROW_ON_ERROR);$limit=count($ranked);if(!empty($ranked[0]['session_adapt'])){$limit=0;while($limit<count($ranked)&&isset($ranked[$limit]['page_end'])){$end=(int)$ranked[$limit]['page_end'];if($end<=$limit||$end>count($ranked))break;$limit=$end;}}foreach(array_slice($ranked,0,$limit) as $r)if($r['pk']===$pk){out(['reasons'=>$r['why_factors']??[],'exploration'=>!empty($r['exploration_slot'])]);}
+  $ranked=json_decode($raw,true,512,JSON_THROW_ON_ERROR);$limit=count($ranked);if(!empty($ranked[0]['session_adapt'])){$limit=0;while($limit<count($ranked)&&isset($ranked[$limit]['page_end'])){$end=(int)$ranked[$limit]['page_end'];if($end<=$limit||$end>count($ranked))break;$limit=$end;}}foreach(array_slice($ranked,0,$limit) as $r)if(($r['pk']??null)===$pk&& (empty($r['explore_mode'])||(int)($r['explore_generation']??-1)===p_reel_epoch($uid))){out(['reasons'=>$r['why_factors']??[],'exploration'=>!empty($r['exploration_slot'])]);}
   err('Recommendation unavailable',404);
  }
  rl('reelcontrols:'.$u,40,60);$db->beginTransaction();mv_lock_accounts($u);$prefs=p_reel_control_read($u);
@@ -1621,18 +1621,18 @@ function p_discover_start($uid,$reels=false,$exploreMode=false) {
  out(['cursor'=>$token.':0','generation'=>$generation]);
 }
 // Explore uses the same bounded Phase 3 ranking, but freezes presentation order.
-function p_reel_explore_session($uid,$token){
+function p_reel_explore_session($uid,$token,&$generation=null){
  if(!is_string($token)||!preg_match('/^[a-f0-9]{32}$/D',$token))err('Invalid Explore session');
  $raw=q('SELECT ranked FROM mv_post_discovery WHERE token=? AND user_id=? AND created>=UNIX_TIMESTAMP()-1800',[$token,$uid])->fetchColumn();
  if($raw===false)err('Refresh Explore',404);
  $ranked=json_decode($raw,true,512,JSON_THROW_ON_ERROR);
- if(empty($ranked[0]['explore_mode'])||(int)$ranked[0]['explore_generation']!==p_reel_epoch($uid))err('Refresh Explore',404);
+ $generation=p_reel_epoch($uid);if(empty($ranked[0]['explore_mode'])||(int)$ranked[0]['explore_generation']!==$generation)err('Refresh Explore',404);
  return array_values(array_filter($ranked,fn($r)=>isset($r['pk'])));
 }
 function p_reel_explore_page($uid){
  rl('reelexplore:'.$uid,60,60);
  $cursor=$_GET['cursor']??'';if(!is_string($cursor)||!preg_match('/^([a-f0-9]{32}):([0-9]{1,3})$/D',$cursor,$m)||(int)$m[2]>120)err('Invalid Explore cursor');
- $ranked=p_reel_explore_session($uid,$m[1]);$generation=p_reel_epoch($uid);$start=(int)$m[2];$anchor=$_GET['after']??null;
+ $ranked=p_reel_explore_session($uid,$m[1],$generation);$start=(int)$m[2];$anchor=$_GET['after']??null;
  if($anchor!==null){if(!is_string($anchor)||!preg_match('/^[A-Za-z0-9]{11}$/D',$anchor)||$start!==0)err('Invalid Explore anchor');$index=array_search($anchor,array_column($ranked,'pk'),true);if($index===false)err('Reel unavailable',404);$start=$index+1;}
  $rows=[];$i=$start;
  foreach(array_chunk(array_slice($ranked,$start),24) as $chunk){
@@ -1836,7 +1836,7 @@ function p_reel_profile($uid){
 }
 function p_reel_get($uid){
  $row=p_reel_link_row($_GET['pk']??'', $uid);
- if(isset($_GET['explore'])){$token=$_GET['explore'];$ranked=p_reel_explore_session($uid,$token);if(!in_array($row['pk'],array_column($ranked,'pk'),true)||!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_reel_explore_where($uid),[$row['id']])->fetchColumn())err('Reel unavailable',404);$row['rank_token']=$token;}
+ if(isset($_GET['explore'])){$token=$_GET['explore'];$ranked=p_reel_explore_session($uid,$token,$generation);if(!in_array($row['pk'],array_column($ranked,'pk'),true)||!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_reel_explore_where($uid),[$row['id']])->fetchColumn()||$generation!==p_reel_epoch($uid))err('Reel unavailable',404);$row['rank_token']=$token;}
  if(isset($_GET['feed'])){if(!p_reel_tabs_enabled())err('Reel feeds unavailable',503);if(!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_reel_social_where($uid,$_GET['feed']),[$row['id']])->fetchColumn())err('Reel unavailable',404);}
  out(p_reel_cards([$row],$uid)[0]);
 }

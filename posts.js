@@ -1102,7 +1102,7 @@ function reelsView(pane,stamp,cfg,fresh=false){
   compact();if(current>=entries.length-(cfg.reel_session_adapt?4:3)&&!done&&!loadBlocked){if(cfg.reel_session_adapt){flushWatch(entries[current],true);flushReelEvents()}load()}
  }
  function visibility(){if(d.hidden)pagehide();else if(!entries.length)load();sync(!d.hidden)}function scroll(){if(!slideObserver&&!frame)frame=requestAnimationFrame(()=>{frame=0;sync()})}scroller.addEventListener('scroll',scroll,{passive:true});d.addEventListener('visibilitychange',visibility);
- function unavailableLink(){if(!alive())return;loadBlocked=true;initialDone=true;state.hidden=false;state.replaceChildren(node('span','','This reel is unavailable. '),btn('Browse Reels',()=>{try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}if(routeHash!=='#/reels')location.hash='#/reels';else{reelDispose?.();reelsView(pane,stamp,cfg,true)}}));}
+ function unavailableLink(){if(!alive())return;loadBlocked=true;initialDone=true;state.hidden=false;state.replaceChildren(node('span','','This reel is unavailable. '),btn(exploreToken?'Refresh Explore':'Browse Reels',()=>{try{history.replaceState(reelHistoryPatch(history.state,{mpReelReturn:null,mpCommentReturn:null}),'',location.href)}catch{}if(exploreToken){location.hash='#/explore';return}if(routeHash!=='#/reels')location.hash='#/reels';else{reelDispose?.();reelsView(pane,stamp,cfg,true)}}));}
  function showEnd(){
   if(endCard)return;
   state.hidden=true;endCard=node('article','mp-reel mp-reel-end');
