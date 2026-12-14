@@ -208,6 +208,16 @@ jobs:
           MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --check mayuric_e2e "$RUNNER_TEMP/mayuric-web"
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --preflight wrong_db "$RUNNER_TEMP/mayuric-web"; then echo 'Unexpected target acceptance'; exit 1; fi
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=wrong_db php tools/posts-maintenance.php --run-cleanup 1; then echo 'Unexpected maintenance target acceptance'; exit 1; fi
+          if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=wrong_db php tools/reels-admin.php --daily 7; then echo 'Unexpected Reel admin target acceptance'; exit 1; fi
+          export MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=mayuric_e2e
+          php tools/reels-admin.php --daily 7 | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if(count($r["rows"])!==7||$r["timezone"]!=="UTC")exit(1);'
+          php tools/reels-admin.php --storage 0
+          php tools/reels-admin.php --storage-files 1 0
+          php tools/reels-admin.php --reported 7
+          php tools/reels-admin.php --qoe 7
+          php tools/reels-admin.php --retention 1 | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["dry_run"]!==true)exit(1);'
+          php tools/posts-maintenance.php --run-cleanup 1 | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["dry_run"]!==true)exit(1);'
+          php tools/reels-admin.php --retention 1 --apply | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["dry_run"]!==false||$r["busy"]!==false)exit(1);'
           php tests/e2e/fixture.php enable
           php tests/e2e/fixture.php reels-disable
           MV_APP_DIR="$RUNNER_TEMP/mayuric-web" MV_EXPECT_DB=mayuric_e2e php tools/reel-capabilities.php --json | php -r '$r=json_decode(stream_get_contents(STDIN),true,512,JSON_THROW_ON_ERROR);if($r["tier"]!=="B"||$r["schema_marker"]!=="mv_posts_v25"||$r["mv_reels_enabled"]!==false||$r["p_config"]["reels"]!==false||$r["p_config"]["reel_editor"]!==false||$r["errors"]!==[])exit(1);'
