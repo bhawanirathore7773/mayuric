@@ -850,3 +850,21 @@ test('Phase 6.2 original audio page, save, reuse attribution and revocation',asy
   await req(ctx,'p_del',{data:{pk}});await req(ctx,'p_purge',{data:{pk}});await req(other,'p_del',{data:{pk:derived.pk}});await req(other,'p_purge',{data:{pk:derived.pk}});
  }finally{if(other)await other.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
 });
+
+test('Phase 6.3 empty rights-cleared catalogue and validator deny invalid metadata',async({page})=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{execFileSync}=require('node:child_process');
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-music-validation-'));
+ try{
+  // Isolated metadata-only test; no song or approved entry is added to the runtime catalogue.
+  fs.writeFileSync(path.join(tmp,'fixture.wav'),'test-only placeholder');
+  const code='define("MAYURIC_POSTS",true);require $argv[1];$dir=$argv[2];$r=["id"=>"l:fixture.wav","title"=>"Fixture","artist"=>"Test","license"=>"TEST ONLY","source_url"=>"https://example.invalid/fixture","attribution"=>"Test only","approved"=>true];$errors=[];if(count(p_music_validate($dir,[$r],$errors))!==1||$errors)exit(1);foreach(["license","source_url","attribution","approved"] as $f){$bad=$r;unset($bad[$f]);if(p_music_validate($dir,[$bad],$errors)||!$errors)exit(2);}foreach(["javascript:alert(1)","http://example.invalid","https://user:pw@example.invalid"] as $url){$bad=$r;$bad["source_url"]=$url;if(p_music_validate($dir,[$bad],$errors)||!$errors)exit(3);}if(p_music_validate($dir,[$r,$r],$errors)||!$errors)exit(4);$bad=$r;$bad["id"]="l:../fixture.wav";if(p_music_validate($dir,[$bad],$errors)||!$errors)exit(5);if(p_music_validate($dir,[],$errors)||$errors)exit(6);';
+  execFileSync('php',['-r',code,path.resolve('posts.php'),tmp]);
+  execFileSync('php',[path.resolve('tools/music-validate.php')]);
+  networkFixture('reels-enable');await uiLogin(page);const ctx=page.context();
+  for(const mode of ['all','saved','trending'])expect(await (await req(ctx,'p_audio_catalogue',{params:{mode,q:'no such track'}})).json()).toEqual({items:[]});
+  await req(ctx,'p_audio_catalogue',{params:{mode:'invalid'},status:400});
+  await req(ctx,'p_audio_get',{params:{id:'catalogue:l:unapproved.mp3'},status:404});
+  await req(ctx,'p_audio_save',{data:{id:'catalogue:l:unapproved.mp3',on:true},status:404});
+  await page.goto('/#/audio/catalogue');await expect(page.getByRole('heading',{name:'Audio',exact:true})).toBeVisible();await expect(page.getByText('No approved tracks available')).toBeVisible();await page.getByRole('searchbox',{name:'Search track titles'}).fill('unapproved');await page.getByLabel('Catalogue filter').selectOption('saved');await expect(page.getByText('No approved tracks available')).toBeVisible();
+ }finally{networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+});
