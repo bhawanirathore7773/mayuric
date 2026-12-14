@@ -345,3 +345,15 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  assert.equal(count(1200),'1.2K');assert.equal(count(0),'0');
  console.log('PASS shared reaction transitions and compact counts');
 }
+
+{
+ const {reelCommentPositionKey,reelCommentPositionSave,commentScrollSnapshot,commentScrollRestore}=new Function('const A=(s,list)=>list.rows;'+section('const reelCommentPositions=new Map();','function comments(p,c,focus=')+';return {reelCommentPositionKey,reelCommentPositionSave,commentScrollSnapshot,commentScrollRestore}')();
+ const cache=new Map();for(let n=0;n<30;n++)reelCommentPositionSave(cache,reelCommentPositionKey(1,0,'p'+n),{top:n});
+ assert.equal(cache.size,24);assert(!cache.has(reelCommentPositionKey(1,0,'p0')));assert(!cache.has(reelCommentPositionKey(2,0,'p29')));assert(!cache.has(reelCommentPositionKey(1,1,'p29')));
+ const row={dataset:{commentId:'7'},getBoundingClientRect:()=>({top:90,bottom:150})};const list={rows:[row],getBoundingClientRect:()=>({top:100}),scrollTop:200,scrollHeight:1000,clientHeight:300};
+ const snap=commentScrollSnapshot(list);assert.deepEqual(snap,{top:200,anchor:'7',offset:-10});
+ list.scrollTop=0;row.getBoundingClientRect=()=>({top:330,bottom:390});commentScrollRestore(list,snap);assert.equal(list.scrollTop,240);
+ list.rows=[];commentScrollRestore(list,snap);assert.equal(list.scrollTop,200);
+ commentScrollRestore(list,{top:9999});assert.equal(list.scrollTop,700);
+ console.log('PASS Reel comment positions bounded, account scoped and anchor restored');
+}
