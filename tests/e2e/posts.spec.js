@@ -785,7 +785,7 @@ test('Phase 5.3 browser timeline checks codecs and exports without a server rend
   const clip=path.join(tmp,'clip.mp4'),music=path.join(tmp,'audio.wav');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=red:s=64x64:r=24:d=1','-c:v','libx264','-pix_fmt','yuv420p','-y',clip]);execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','sine=frequency=440:duration=0.5','-y',music]);
   await editor.getByLabel('Timeline clips').setInputFiles({name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(clip)});await expect(editor.locator('.mp-reel-clip')).toHaveCount(1);
   await expect(editor.getByLabel('Clip thumbnails').locator('img')).toHaveCount(4,{timeout:30000});
-  await editor.getByLabel('Speed',{exact:true}).evaluate(el=>{el.value='1.25';el.dispatchEvent(new Event('input',{bubbles:true}))});
+  const speed=editor.getByRole('slider',{name:'Speed',exact:true});await expect(speed).toHaveValue('1');await speed.evaluate(el=>{el.value='1.25';el.dispatchEvent(new Event('input',{bubbles:true}))});await expect(speed).toHaveValue('1.25');await expect(speed).toHaveAttribute('aria-valuetext','1.25×');await expect(editor.getByRole('slider',{name:'Filter intensity',exact:true})).toHaveValue('1');
   await editor.getByLabel('Video filter',{exact:true}).selectOption('2');
   await editor.getByRole('button',{name:'Add text',exact:true}).click();await editor.getByLabel('Overlay content').fill('<b>literal overlay</b>');await editor.getByLabel('Overlay content').press('Tab');await expect(editor.locator('.mp-local-layer b')).toHaveCount(0);
   await editor.getByRole('button',{name:'Add timed caption',exact:true}).click();await expect(editor.getByLabel('Overlay content')).toHaveCount(2);
