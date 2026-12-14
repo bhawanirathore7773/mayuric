@@ -735,6 +735,8 @@ foreach([971,972,973,974,975] as $author){
  $id=$db->lastInsertId();$file=str_repeat('d',32).'.mp4';q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,320,480,?)',[$id,$file,$file,$file,'fixture']);
 }
 $following=action(970,'p_reels_recent',null,['feed'=>'following']);check(array_column($following['items'],'pk')===[$tabKeys[972],$tabKeys[971]],'Following public accepted accounts newest first');
+foreach($following['items'] as $item)check((int)$item['reel_creator_id']>=971&&(int)$item['reel_follow_rel']===2,'Reel creator payload and accepted follow state independent of event flag');
+$pendingCard=action(970,'p_reel_get',null,['pk'=>$tabKeys[975]]);check((int)$pendingCard['reel_creator_id']===975&&(int)$pendingCard['reel_follow_rel']===1,'Reel pending follow state preserved');
 $friends=action(970,'p_reels_recent',null,['feed'=>'friends']);check(array_column($friends['items'],'pk')===[$tabKeys[971]],'Friends mutual follows only');
 action(970,'p_reels_recent',null,['feed'=>'friends','cursor'=>'following:1:'.$tabKeys[971]],400);
 action(970,'p_reels_recent',null,['feed'=>'invalid'],400);

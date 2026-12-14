@@ -1610,7 +1610,10 @@ function p_reel_variant_available($name,$quality){
 }
 function p_reel_cards($rows,$uid){
  $cards=p_cards($rows,$uid);if(!$cards)return $cards;
- if(p_reel_events_enabled()){$authors=array_values(array_unique(array_column($rows,'user_id')));$ph=implode(',',array_fill(0,count($authors),'?'));$follows=array_fill_keys(q('SELECT followee_id FROM follows WHERE follower_id=? AND status=1 AND followee_id IN ('.$ph.')',array_merge([$uid],$authors))->fetchAll(PDO::FETCH_COLUMN),true);foreach($cards as &$card)$card['reel_followed']=isset($follows[$card['user_id']]);unset($card);}
+ // Cards deliberately omit internal user_id. Map from the already-authorized rows.
+ $authors=array_values(array_unique(array_column($rows,'user_id')));$ph=implode(',',array_fill(0,count($authors),'?'));
+ $follows=array_column(q('SELECT followee_id,status FROM follows WHERE follower_id=? AND followee_id IN ('.$ph.')',array_merge([$uid],$authors))->fetchAll(),'status','followee_id');$owners=array_column($rows,'user_id','pk');
+ foreach($cards as &$card){$owner=(int)$owners[$card['pk']];$card['reel_creator_id']=$owner;$card['reel_follow_rel']=isset($follows[$owner])?(int)$follows[$owner]+1:0;$card['reel_followed']=$card['reel_follow_rel']===2;}unset($card);
  if(p_reel_controls_enabled()){$ids=array_column($rows,'id');$ph=implode(',',array_fill(0,count($ids),'?'));$topics=[];foreach(q('SELECT t.post_id,t.tag FROM mv_post_tags t JOIN mv_posts p ON p.id=t.post_id JOIN users a ON a.id=p.user_id WHERE t.post_id IN ('.$ph.') AND '.p_discovery_public_where($uid).p_reel_filter().' ORDER BY t.post_id,t.tag',$ids)->fetchAll() as $r)$topics[$r['post_id']][]=$r['tag'];$byPk=array_column($rows,'id','pk');foreach($cards as &$card)$card['reel_topics']=array_slice($topics[$byPk[$card['pk']]]??[],0,12);unset($card);}
  if(!p_reel_meta_enabled())return $cards;
  $keys=array_column($rows,'id');if(count($keys)>12)return $cards;$ph=implode(',',array_fill(0,count($keys),'?'));

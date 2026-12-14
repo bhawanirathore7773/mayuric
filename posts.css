@@ -304,3 +304,6 @@ body:not([data-post-route=home]) #list .mp-top-create{display:none}
 .mp-reels-head .mp-reel-feed-tab{border:0;background:transparent;color:#fffd;font-size:12px;font-weight:600;padding:0 6px;min-height:44px;white-space:nowrap;text-shadow:0 1px 4px #000}
 .mp-reels-head .mp-reel-feed-tab[aria-pressed=true]{color:#fff;text-decoration:underline;text-underline-offset:6px;text-decoration-thickness:2px}
 @media(max-width:390px){.mp-reels-head:has(.mp-reel-feed-tabs){padding:8px 4px;gap:2px}.mp-reels-head:has(.mp-reel-feed-tabs) .mp-actions{gap:0}.mp-reels-head .mp-reel-feed-tab{padding:0 4px;font-size:11px}}
+
+/* Phase 4.1: compact inline creator action, shared reaction picker. */
+.mp-reel-creator-row{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap}.mp-reel-creator-row .mp-author{min-width:0}.mp-reel-follow{min-height:44px;min-width:72px;padding:4px 10px;border:1px solid #ffffffb0;border-radius:9px;color:#fff;background:#0005;font-size:13px;font-weight:650}.mp-reel-follow[aria-pressed=true]{background:#fff2}.mp-reel-follow:disabled{opacity:.8}.mp-reel-follow[hidden]{display:none}.mp-reaction-picker{padding:12px;flex-wrap:wrap;justify-content:center}.mp-reaction-picker button{min-width:44px;min-height:44px;font-size:24px}.mp-reel-rail .mp-icon{touch-action:manipulation;-webkit-touch-callout:none}

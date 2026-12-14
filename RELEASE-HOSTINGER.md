@@ -226,3 +226,5 @@ Phase 3.11 pass 1: JS 121 cache bump; no schema migration. Keep recommendation f
 Phase 3.11 pass 2: JS 122; sampled recent-event trending and audio/sound observation wiring. Earlier benchmark passed on JS 121 commit, rerun full CI against this head. Do not enable flags or deploy before staging acceptance.
 
 Phase 3.11 pass 3: upload inventory includes api.php if eventually approved; JS 123, V21 unchanged. Keep flags off until full CI and staging/physical iOS acceptance. No deployment.
+
+Phase 4.1: JS 124 and CSS 69 cache bumps, matching posts.php payload. No migration. Run full CI before upload; Phase 3 final release blockers remain open. No deployment.

@@ -333,3 +333,15 @@ const sa=scheduleSource.indexOf('function scheduleTimestamp('),sb=scheduleSource
  assert.equal(reelFeedChoice('invalid'),'for_you');assert.equal(reelFeedRead(3,()=>{throw Error('storage disabled')}),'for_you');
  console.log('PASS account-isolated Reel feed preference and invalid storage fallback')
 }
+
+{
+ const {reactionTransition}=new Function(section('function reactionTransition(','function paintReaction(')+';return {reactionTransition}')();
+ assert.deepEqual(reactionTransition({reaction:0,like_c:1200},1),{reaction:1,like_c:1201});
+ assert.deepEqual(reactionTransition({reaction:1,like_c:1201},5),{reaction:5,like_c:1201});
+ assert.deepEqual(reactionTransition({reaction:5,like_c:1201},0),{reaction:0,like_c:1200});
+ assert.deepEqual(reactionTransition({reaction:1,like_c:null},0),{reaction:0,like_c:null});
+ assert.deepEqual(reactionTransition({reaction:1,like_c:0},0),{reaction:0,like_c:0});
+ const count=new Function(section('function compactCount(','// Shared optimistic transition')+';return compactCount')();
+ assert.equal(count(1200),'1.2K');assert.equal(count(0),'0');
+ console.log('PASS shared reaction transitions and compact counts');
+}
