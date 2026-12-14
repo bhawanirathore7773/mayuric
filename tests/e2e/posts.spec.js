@@ -858,8 +858,8 @@ test('Phase 6.3 empty rights-cleared catalogue and validator deny invalid metada
   // Isolated metadata-only test; no song or approved entry is added to the runtime catalogue.
   fs.writeFileSync(path.join(tmp,'fixture.wav'),'test-only placeholder');
   const code='define("MAYURIC_POSTS",true);require $argv[1];$dir=$argv[2];$r=["id"=>"l:fixture.wav","title"=>"Fixture","artist"=>"Test","license"=>"TEST ONLY","source_url"=>"https://example.invalid/fixture","attribution"=>"Test only","approved"=>true];$errors=[];if(count(p_music_validate($dir,[$r],$errors))!==1||$errors)exit(1);foreach(["license","source_url","attribution","approved"] as $f){$bad=$r;unset($bad[$f]);if(p_music_validate($dir,[$bad],$errors)||!$errors)exit(2);}foreach(["javascript:alert(1)","http://example.invalid","https://user:pw@example.invalid"] as $url){$bad=$r;$bad["source_url"]=$url;if(p_music_validate($dir,[$bad],$errors)||!$errors)exit(3);}if(p_music_validate($dir,[$r,$r],$errors)||!$errors)exit(4);$bad=$r;$bad["id"]="l:../fixture.wav";if(p_music_validate($dir,[$bad],$errors)||!$errors)exit(5);if(p_music_validate($dir,[],$errors)||$errors)exit(6);';
-  execFileSync('php',['-r',code,path.resolve('posts.php'),tmp]);
-  execFileSync('php',[path.resolve('tools/music-validate.php')]);
+  execFileSync('php',['-r',code,path.resolve(__dirname,'../../posts.php'),tmp]);
+  execFileSync('php',[path.resolve(__dirname,'../../tools/music-validate.php')]);
   networkFixture('reels-enable');await uiLogin(page);const ctx=page.context();
   for(const mode of ['all','saved','trending'])expect(await (await req(ctx,'p_audio_catalogue',{params:{mode,q:'no such track'}})).json()).toEqual({items:[]});
   await req(ctx,'p_audio_catalogue',{params:{mode:'invalid'},status:400});
@@ -867,4 +867,35 @@ test('Phase 6.3 empty rights-cleared catalogue and validator deny invalid metada
   await req(ctx,'p_audio_save',{data:{id:'catalogue:l:unapproved.mp3',on:true},status:404});
   await page.goto('/#/audio/catalogue');await expect(page.getByRole('heading',{name:'Audio',exact:true})).toBeVisible();await expect(page.getByText('No approved tracks available')).toBeVisible();await page.getByRole('searchbox',{name:'Search track titles'}).fill('unapproved');await page.getByLabel('Catalogue filter').selectOption('saved');await expect(page.getByText('No approved tracks available')).toBeVisible();
  }finally{networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('Phase 6.3 approved disposable catalogue track: discovery, privacy, save and studio',async({page,browser})=>{
+ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{execFileSync}=require('node:child_process');
+ const root=path.resolve(__dirname,'../..'),manifest=path.join(root,'music','tracks.json'),backup=fs.readFileSync(manifest);
+ // Never overwrite a real operator catalogue. This is disposable CI only.
+ expect(JSON.parse(backup.toString())).toEqual([]);
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-music-approved-')),name='ci-silence-'+attempt()+'.wav',track='l:'+name,id='catalogue:'+track,file=path.join(root,'music',name);let other,pk,changed=false,createdFile=false;
+ try{
+  // A generated one-second silent PCM WAV, no recording or composition from anyone else.
+  const wav=Buffer.alloc(44+16000*2);wav.write('RIFF',0);wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(wav.length-44,40);fs.writeFileSync(file,wav,{flag:'wx'});createdFile=true;
+  fs.writeFileSync(manifest,JSON.stringify([{id:track,title:'CI Silent Fixture',artist:'Mayuric CI',license:'Generated silence, disposable test only',source_url:'https://example.invalid/ci-silence',attribution:'Generated CI silence — test only',approved:true}]));changed=true;
+  execFileSync('php',[path.join(root,'tools/music-validate.php')]);
+  networkFixture('reels-enable');await uiLogin(page);const ctx=page.context();other=await account(browser,'e2e_follower');
+  const catalog=async(c,mode='trending',q='')=>(await (await req(c,'p_audio_catalogue',{params:{mode,q}})).json()).items;
+  expect(await catalog(ctx,'all','silent')).toEqual([expect.objectContaining({audio_id:id,title:'CI Silent Fixture',saved:false,recent_uses:0})]);expect(await catalog(ctx,'all','no such title')).toEqual([]);
+  await req(ctx,'p_audio_save',{data:{id,on:true}});expect(await catalog(ctx,'saved')).toEqual([expect.objectContaining({audio_id:id,saved:true})]);expect(await catalog(other,'saved')).toEqual([]);
+  const video=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=c=green:s=64x64:r=10:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',video]);
+  const upload=await (await req(ctx,'p_up',{multipart:{media:{name:'clip.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(video)},poster:{name:'poster.png',mimeType:'image/png',buffer:await png(page)}}})).json();
+  const created=await (await req(ctx,'p_create',{data:post('Catalogue fixture '+attempt(),{media:[{token:upload.token}],music:track,music_start:0})})).json();pk=created.pk;
+  expect(await catalog(other)).toEqual([expect.objectContaining({audio_id:id,recent_uses:1})]);
+  const info=await (await req(other,'p_audio_get',{params:{id}})).json();expect(info.audio).toMatchObject({kind:'catalogue',can_reuse:true,uses_count:1,attribution:'Generated CI silence — test only'});expect(info.items.map(x=>x.pk)).toContain(pk);
+  await req(ctx,'p_edit',{data:{pk,audience:3}});expect(await catalog(other)).toEqual([expect.objectContaining({audio_id:id,recent_uses:0})]);expect((await (await req(other,'p_audio_get',{params:{id}})).json()).items).toEqual([]);
+  await page.goto('/#/audio/catalogue');await page.getByRole('link',{name:'CI Silent Fixture · Mayuric CI'}).click();await expect(page.getByText('Generated CI silence — test only')).toBeVisible();await page.getByRole('button',{name:'Use this audio',exact:true}).click();await expect(page.locator('section.mp-reel-studio')).toBeVisible();await expect(page.getByLabel('Post music')).toHaveValue(track);
+  await req(ctx,'p_audio_save',{data:{id,on:false}});expect(await catalog(ctx,'saved')).toEqual([]);
+  // Revocation must also remove direct catalogue metadata and prevent new saves.
+  fs.writeFileSync(manifest,backup);changed=false;await req(ctx,'p_audio_get',{params:{id},status:404});await req(ctx,'p_audio_save',{data:{id,on:true},status:404});
+ }finally{
+  if(changed)fs.writeFileSync(manifest,backup);if(createdFile)fs.rmSync(file,{force:true});
+  try{if(pk){await req(page.context(),'p_del',{data:{pk}});await req(page.context(),'p_purge',{data:{pk}})}}finally{if(other)await other.close();networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+ }
 });
