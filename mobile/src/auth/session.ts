@@ -3,7 +3,7 @@ import { ApiError } from '../api/client.ts';
 import type { SessionEnvelope } from './envelope.ts';
 export type TokenPair = { account_id:string; access_token:string; refresh_token:string; expires_in:number };
 type Vault = { read(origin:string):Promise<SessionEnvelope|null>; write(value:SessionEnvelope):Promise<void>; clear():Promise<void> };
-export type NativeRequest = (action:string, method:'GET'|'POST', params:Record<string,string>, body:Record<string,string>|null, headers:Record<string,string>)=>Promise<Record<string,unknown>>;
+export type NativeRequest = (action:string, method:'GET'|'POST', params:Record<string,string>, body:Record<string,string|number|boolean>|null, headers:Record<string,string>)=>Promise<Record<string,unknown>>;
 const id = (s:unknown):s is string => typeof s==='string'&&/^[1-9]\d{0,19}$/.test(s);
 function pair(x:Record<string,unknown>):TokenPair{
  if(!id(x.account_id)||typeof x.access_token!=='string'||!/^a\.[a-f0-9]{64}$/.test(x.access_token)||typeof x.refresh_token!=='string'||!/^r\.[a-f0-9]{64}$/.test(x.refresh_token)||typeof x.expires_in!=='number'||!Number.isInteger(x.expires_in)||x.expires_in<1||x.expires_in>900)throw new Error('Invalid authentication response');
@@ -26,8 +26,9 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
   catch(e){if(e instanceof ApiError&&e.status===401)await clear();throw e}
  }
  const snapshot=()=>current&&!logoutPending?{id:current.account_id,generation}:null;
- const reads=new Set(['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export']);
- const keys:Record<string,string[]>={p_feed:['cursor'],p_reels:['cursor'],p_get:['pk'],p_reel_get:['pk'],p_reel_data_export:['section','cursor']};
+ const reads=new Set(['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status','profile','p_user','p_cmt_list','p_media']);
+ const writes=new Set(['p_react','p_cmt_add','follow']);
+ const keys:Record<string,string[]>={p_feed:['cursor'],p_reels:['cursor'],p_get:['pk'],p_reel_get:['pk'],p_reel_data_export:['section','cursor'],profile:['u'],p_user:['u','kind','cursor'],p_cmt_list:['pk','parent','before'],p_media:['pk','pos','v','account']};
  return {
   snapshot,
   restore:()=>enqueue(async()=>{if(current)return current.account_id;const saved=await vault.read(origin);return saved?rotate(saved):null}),
@@ -38,18 +39,20 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
    logoutPending=true;generation++;
    return enqueue(async()=>{try{const saved=await vault.read(origin);if(saved)await request('m_logout','POST',{}, {refresh_token:saved.refreshToken},headers(saved.accountId));await clear()}finally{logoutPending=false}});
   },
-  read:(action:string,params:Record<string,string>={},signal?:AbortSignal)=>{const requested=snapshot();return enqueue(async()=>{
-   if(!reads.has(action)||Object.entries(params).some(([k,v])=>!keys[action]?.includes(k)||typeof v!=='string'||v.length>2048))throw new Error('Unsupported read');
+  read:(action:string,params:Record<string,string>={},signal?:AbortSignal)=>execute(action,params,null,signal),
+  write:(action:string,body:Record<string,string|number|boolean>,signal?:AbortSignal)=>execute(action,{},body,signal)
+ };
+ function execute(action:string,params:Record<string,string>,body:Record<string,string|number|boolean>|null,signal?:AbortSignal){const requested=snapshot();return enqueue(async()=>{
+   if(body?!writes.has(action):!reads.has(action)||Object.entries(params).some(([k,v])=>!keys[action]?.includes(k)||typeof v!=='string'||v.length>2048))throw new Error('Unsupported read');
    const account=snapshot();if(!requested||!account||!current)throw new ApiError(requested?409:401,requested?'Request no longer current':'Sign in required');if(account.id!==requested.id||account.generation!==requested.generation)throw new ApiError(409,'Request no longer current');
    if(signal?.aborted)throw new ApiError(0,'Request cancelled');
    async function renew(){const saved=await vault.read(origin!);if(!saved||saved.accountId!==account!.id)throw new ApiError(401,'Sign in required');await rotate(saved)}
    if(Date.now()>=expiresAt-30000)await renew();
    if(snapshot()?.generation!==account.generation||signal?.aborted)throw new ApiError(409,'Request no longer current');
-   const call=()=>request(action,'GET',params,null,{...headers(account.id),...(action.startsWith('p_')?{'X-Posts-Account':account.id}:{}),Authorization:'Bearer '+current!.access_token});
-   let data:Record<string,unknown>;try{data=await call()}catch(e){if(!(e instanceof ApiError)||e.status!==401||signal?.aborted)throw e;await renew();if(snapshot()?.generation!==account.generation||signal?.aborted)throw new ApiError(409,'Request no longer current');data=await call()}
+   const call=()=>request(action,body?'POST':'GET',params,body,{...headers(account.id),...(action.startsWith('p_')?{'X-Posts-Account':account.id}:{}),Authorization:'Bearer '+current!.access_token});
+   let data:Record<string,unknown>;try{data=await call()}catch(e){if(body||!(e instanceof ApiError)||e.status!==401||signal?.aborted)throw e;await renew();if(snapshot()?.generation!==account.generation||signal?.aborted)throw new ApiError(409,'Request no longer current');data=await call()}
    if(signal?.aborted||snapshot()?.generation!==account.generation)throw new ApiError(409,'Request no longer current');
    if(action==='me'&&String((data.me as {id?:unknown}|null)?.id)!==account.id){await clear();throw new ApiError(409,'Account changed')}
    return data;
   })}
- };
 }

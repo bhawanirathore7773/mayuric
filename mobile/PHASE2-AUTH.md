@@ -5,3 +5,5 @@ Phase 1 CI 49477573452 and 49477995084 passed all platform jobs. Phase 2 uses an
 ## Follow-up security verification
 
 Added HTTP-level API routing regressions with real PHP/MySQL, using a strictly guarded disposable loopback router to simulate the HTTPS server indicator. This is not a real TLS/physical native network test. Checks native cookie isolation, explicit signup, required headers, bearer access, refresh replay, disabled feature gate, legacy browser login/logout and native mutation denial. Logout now invalidates in-flight reads immediately and checks account generation after token rotation. Both native build jobs depend on all auth regression jobs. Real HTTPS staging, device-level tests, independent security review and global expired-session maintenance remain outstanding.
+
+Phase 3 follow-up: native Shell now immediately unmounts account UI when logout is initiated, including failed network revocation. Retry/sign-in recovery remains explicit. Phase 3 code is a separate default-off candidate, not a release acceptance of Phase 2.

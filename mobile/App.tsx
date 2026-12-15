@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { BackHandler, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { tabs, screenCopy, type Screen } from './src/navigation';
@@ -9,6 +9,7 @@ import { getMediaCapabilities, type MediaCapabilities } from './modules/mayuric-
 import { createSession } from './src/auth/session';
 import { sessionVault } from './src/auth/vault';
 import { nativeTransport } from './src/api/nativeTransport';
+import { FeedScreen } from './src/feed/FeedScreen';
 const environment = readEnvironment(process.env.EXPO_PUBLIC_API_ORIGIN);
 const session = environment.origin ? createSession(environment.origin,sessionVault,nativeTransport(environment.origin)) : null;
 function Shell() {
@@ -25,11 +26,13 @@ function Shell() {
   const [password,setPassword]=useState('');
   const [error,setError]=useState('');
   const [display,setDisplay]=useState('');
-  const loadAccount=async(id:string)=>{const me=await session!.read('me');const profile=me.me as {name?:string};setDisplay(profile?.name||'');setAccount(id)};
+  const [ownUsername,setOwnUsername]=useState('');
+  const onSessionLost=useCallback(()=>{setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false)},[]);
+  const loadAccount=async(id:string)=>{const me=await session!.read('me');const profile=me.me as {name?:string;username?:string};setDisplay(profile?.name||'');setOwnUsername(profile?.username||'');setAccount(id)};
   const restore=async()=>{if(!session)return;setBusy(true);setError('');try{const id=await session.restore();if(id)await loadAccount(id);else setAccount(null);setAuthReady(true)}catch(e){setAccount(null);setError(e instanceof Error?e.message:'Session unavailable');setAuthReady(false)}finally{setBusy(false)}};
   useEffect(()=>{void restore()},[]);
   const submit=async()=>{if(!session||busy)return;setBusy(true);setError('');try{const id=await session.authenticate(signup,username,password,name);setPassword('');await loadAccount(id);setScreen('Home')}catch(e){setPassword('');setError(e instanceof Error?e.message:'Authentication failed');if(session.snapshot())setAuthReady(false)}finally{setBusy(false)}};
-  const logout=async()=>{if(!session||busy)return;setBusy(true);setError('');try{await session.logout();setAccount(null);setDisplay('');setPassword('');setUsername('');setName('');setScreen('Home');setAuthReady(true)}catch(e){setError(e instanceof Error?e.message:'Logout failed. Retry online.')}finally{setBusy(false)}};
+  const logout=async()=>{if(!session||busy)return;setBusy(true);setError('');setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false);try{await session.logout();setAccount(null);setDisplay('');setPassword('');setUsername('');setName('');setScreen('Home');setAuthReady(true)}catch(e){setError(e instanceof Error?e.message:'Logout failed. Retry online.')}finally{setBusy(false)}};
   const inputStyle=[styles.input,{color:theme.text,borderColor:theme.line,backgroundColor:theme.surface}];
   useEffect(()=>{let active=true;getMediaCapabilities().then(value=>{if(active)setBridge(value)}).catch(()=>{}).finally(()=>{if(active)setChecked(true)});return()=>{active=false};},[]);
   useEffect(()=>{const subscription=BackHandler.addEventListener('hardwareBackPress',()=>{if(screen==='Home')return false;setScreen('Home');return true});return()=>subscription.remove()},[screen]);
@@ -51,7 +54,7 @@ function Shell() {
       <Text style={[styles.brand,{color:theme.text}]}>Mayuric</Text>
       <Action label="Settings" theme={theme} onPress={()=>setScreen('Settings')}/>
     </View>
-    <ScrollView contentContainerStyle={styles.content}>
+    {session&&account&&ownUsername&&(screen==='Home'||screen==='Profile')?<FeedScreen key={account+':'+screen} session={session} account={account} username={ownUsername} theme={theme} initialProfile={screen==='Profile'} onSessionLost={onSessionLost}/>:<ScrollView contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>{screen}</Text>
       <Text style={[styles.copy,{color:theme.muted}]}>{screenCopy[screen]}</Text>
       <View style={[styles.panel,{backgroundColor:theme.surface,borderColor:theme.line}]}>
@@ -63,7 +66,7 @@ function Shell() {
         {bridge && <><Text style={[styles.copy,{color:theme.muted}]}>{bridge.galleryBackend}</Text><Text style={[styles.copy,{color:theme.muted}]}>{bridge.editorBackend}</Text></>}
       </View>
       {screen==='Home' && <View style={styles.links}>{(['Stories','Chat','Calls'] as const).map(item=><Action key={item} label={item} theme={theme} onPress={()=>setScreen(item)}/>)}</View>}
-    </ScrollView>
+    </ScrollView>}
     <View accessibilityRole="tablist" style={[styles.tabs,{backgroundColor:theme.surface,borderTopColor:theme.line}]}>
       {tabs.map(tab=><Pressable key={tab} accessibilityRole="tab" accessibilityState={{selected:screen===tab}} onPress={()=>setScreen(tab)} style={[styles.tab,screen===tab&&{backgroundColor:theme.accent}]}><Text style={{color:screen===tab?theme.onAccent:theme.text,fontWeight:screen===tab?'700':'500',fontSize:12}}>{tab}</Text></Pressable>)}
     </View>

@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import Foundation
+import Security
 
 private final class NativeNoRedirect: NSObject, URLSessionTaskDelegate {
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
@@ -8,6 +9,11 @@ private enum NativeRequestError: Error { case invalidRequest, invalidResponse, t
 public class MayuricMediaModule: Module {
   public func definition() -> ModuleDefinition {
     Name("MayuricMedia")
+    AsyncFunction("randomAttemptKey") { () throws -> String in
+      var bytes = [UInt8](repeating: 0, count: 16)
+      guard bytes.withUnsafeMutableBytes({ buffer in SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!) }) == errSecSuccess else { throw NativeRequestError.invalidRequest }
+      return bytes.map { String(format:"%02x",$0) }.joined()
+    }
     AsyncFunction("secureRequest") { (url: String, method: String, headers: [String:String], body: String?) async throws -> [String:Any] in
       guard let target = URL(string: url), target.scheme == "https", target.host != nil, target.user == nil, target.password == nil, target.port == nil, target.path == "/api.php", target.fragment == nil, ["GET","POST"].contains(method), (body?.utf8.count ?? 0) <= 8192 else { throw NativeRequestError.invalidRequest }
       let allowed = Set(["Accept","Content-Type","Cache-Control","X-Req","X-Mayuric-Native","X-Mayuric-Account","X-Posts-Account","Authorization"])
@@ -22,10 +28,13 @@ public class MayuricMediaModule: Module {
       if method == "POST" { request.httpBody = Data((body ?? "{}").utf8) }
       let (bytes,response) = try await session.bytes(for: request)
       guard let http = response as? HTTPURLResponse else { throw NativeRequestError.invalidResponse }
+      let mime = http.value(forHTTPHeaderField:"Content-Type") ?? ""
+      let image = http.statusCode == 200 && headers["Accept"] == "image/jpeg, image/webp" && ["image/jpeg","image/webp"].contains(String(mime.split(separator:";").first ?? "").trimmingCharacters(in:.whitespaces).lowercased())
+      let limit = image ? 512_000 : 2_000_000
       var data = Data()
-      for try await byte in bytes { guard data.count < 2_000_000 else { throw NativeRequestError.tooLarge }; data.append(byte) }
-      guard let text = String(data: data, encoding: .utf8) else { throw NativeRequestError.invalidResponse }
-      return ["status":http.statusCode,"contentType":http.value(forHTTPHeaderField:"Content-Type") ?? "","body":text]
+      for try await byte in bytes { guard data.count < limit else { throw NativeRequestError.tooLarge }; data.append(byte) }
+      guard let text = image ? data.base64EncodedString() : String(data: data, encoding: .utf8) else { throw NativeRequestError.invalidResponse }
+      return ["status":http.statusCode,"contentType":mime,"body":text]
     }
     AsyncFunction("capabilities") { () -> [String: Any] in
       [

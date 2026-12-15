@@ -26,3 +26,7 @@ Native workflow runs dependency-free tests, SDK alignment, TypeScript, Metro exp
 ## Phase 2 staging authentication
 
 Native auth is OFF unless the operator explicitly sets `define('MAYURIC_NATIVE_AUTH', true);` in the existing private staging config. HTTPS and the updated native development client are mandatory. Never enable on production before CI, staging and physical-device review. Login is separate from explicit signup; old website cookie login retains its behavior. Configure `EXPO_PUBLIC_API_ORIGIN` only for staging. No default live URL. Native login, refresh, logout and read-only me/Posts/Reels actions are wired; mutations, private media downloads, chat and uploads are not yet enabled for native clients. The next phase must add endpoint-specific contracts and explicit authorization. See PHASE2-AUTH.md.
+
+### Native Home and Profile (Phase 3 candidate)
+
+Keep both native authentication and native Posts flags disabled in production pending acceptance. On disposable staging only, after CI/security review, enable MAYURIC_NATIVE_AUTH and MAYURIC_NATIVE_POSTS via private server configuration. Existing Posts readiness and feature flags still apply. Rebuild the development client for the new secure thumbnail and random-key bridge. Only thumbnail image transport is implemented; video playback and publishing remain future work. Do not deploy mobile source to public_html.

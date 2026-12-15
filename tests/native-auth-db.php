@@ -41,3 +41,22 @@ q('UPDATE mv_native_sessions SET access_exp=UNIX_TIMESTAMP()-1 WHERE user_id=?',
 $e=mv_native_refresh($e['refresh_token'],$id);q('DELETE FROM users WHERE id=?',[$uid]);ok((int)q('SELECT COUNT(*) FROM mv_native_sessions')->fetchColumn()===0&&(int)q('SELECT COUNT(*) FROM mv_native_refresh')->fetchColumn()===0,'user deletion cascades native credentials');
 fails(fn()=>mv_native_access('Bearer '.$e['access_token'],$id),401,'deleted account denied');
 echo "PASS native authentication database regression\n";
+
+fails(fn()=>mv_native_guard('p_react',$server,true),403,'native Posts default off');
+define('MAYURIC_NATIVE_POSTS',true);
+$_GET=['a'=>'p_media','pk'=>'AbCd1234567','pos'=>'0','v'=>'thumb','account'=>'1'];
+mv_native_guard('p_media',$server,false);
+ok(mv_native_posts_enabled(),'native Posts explicitly enabled');
+$_GET['v']='full';fails(fn()=>mv_native_guard('p_media',$server,false),400,'native media only bounded thumbs');
+$_GET['v']='thumb';$_GET['path']='/private';fails(fn()=>mv_native_guard('p_media',$server,false),400,'arbitrary media parameters refused');
+fails(fn()=>mv_native_guard('follow',$server,false),405,'follow requires POST');
+mv_native_guard('follow',$server,true);
+mv_native_post_input('follow',['id'=>1,'on'=>true]);
+fails(fn()=>mv_native_post_input('follow',['id'=>1]),400,'follow explicit desired state');
+fails(fn()=>mv_native_post_input('follow',['id'=>1,'on'=>'false']),400,'follow strict boolean');
+mv_native_post_input('p_react',['pk'=>'AbCd1234567','emoji'=>1]);
+fails(fn()=>mv_native_post_input('p_react',['pk'=>'AbCd1234567','emoji'=>'1']),400,'reaction strict integer');
+fails(fn()=>mv_native_post_input('p_react',['pk'=>'AbCd1234567','emoji'=>1,'uid'=>1]),400,'unexpected mutation fields refused');
+mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>str_repeat('a',32),'parent'=>0]);
+fails(fn()=>mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>'bad','parent'=>0]),400,'comment attempt key required');
+fails(fn()=>mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>str_repeat('a',32),'parent'=>1]),400,'nested comment mutation not enabled');

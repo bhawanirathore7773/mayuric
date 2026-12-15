@@ -3,11 +3,36 @@
 if(!defined('MAYURIC_NATIVE_INTERNAL')){http_response_code(404);exit;}
 const MV_NATIVE_TTL=900;
 const MV_NATIVE_LIFETIME=2592000;
-const MV_NATIVE_READS=['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export'];
+const MV_NATIVE_READS=['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status'];
+const MV_NATIVE_POST_READS=['profile','p_user','p_cmt_list','p_media'];
+const MV_NATIVE_POST_WRITES=['p_react','p_cmt_add','follow'];
+function mv_native_posts_enabled(){return defined('MAYURIC_NATIVE_POSTS')&&MAYURIC_NATIVE_POSTS===true;}
+function mv_native_post_input($a,$in){
+ $keys=match($a){'p_react'=>['pk','emoji'],'p_cmt_add'=>['pk','body','client_key','parent'],'follow'=>['id','on'],default=>[]};
+ if(count($in)!==count($keys)||array_diff(array_keys($in),$keys)||array_diff($keys,array_keys($in)))err('Invalid native action body');
+ if($a==='follow'){if(!is_int($in['id'])||$in['id']<1||$in['id']>4294967295||!is_bool($in['on']))err('Invalid follow request');return;}
+ if(!is_string($in['pk'])||!preg_match('/^[A-Za-z0-9]{11}$/D',$in['pk']))err('Invalid post');
+ if($a==='p_react'&&(!is_int($in['emoji'])||!in_array($in['emoji'],[0,1],true)))err('Invalid reaction');
+ if($a==='p_cmt_add'&&(!is_string($in['body'])||!mb_check_encoding($in['body'],'UTF-8')||trim($in['body'])===''||mb_strlen($in['body'])>1000||!is_string($in['client_key'])||!preg_match('/^[a-f0-9]{32}$/D',$in['client_key'])||$in['parent']!==0))err('Invalid comment');
+}
+function mv_native_post_query($a,$query){
+ $keys=match($a){'profile'=>['u'],'p_user'=>['u','kind','cursor'],'p_cmt_list'=>['pk','parent','before'],'p_media'=>['pk','pos','v','account'],default=>[]};
+ if(array_diff(array_keys($query),array_merge(['a'],$keys)))err('Invalid native query');
+ if(in_array($a,['profile','p_user'],true)&&(!is_string($query['u']??null)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$query['u'])))err('Invalid profile');
+ if($a==='p_user'&&isset($query['kind'])&&$query['kind']!=='all')err('Invalid profile tab');
+ if(in_array($a,['p_media','p_cmt_list'],true)&&(!is_string($query['pk']??null)||!preg_match('/^[A-Za-z0-9]{11}$/D',$query['pk'])))err('Invalid post');
+ if($a==='p_cmt_list'&&($query['parent']??'0')!=='0')err('Invalid comment parent');
+ if($a==='p_media'&&(($query['v']??'')!=='thumb'||!is_string($query['pos']??null)||!preg_match('/^[0-9]$/D',$query['pos'])||!is_string($query['account']??null)))err('Invalid media request');
+ foreach(['cursor','before'] as $k)if(isset($query[$k])&&(!is_string($query[$k])||strlen($query[$k])>260))err('Invalid cursor');
+}
 function mv_native_guard($a,$server,$post){
  if(!defined('MAYURIC_NATIVE_AUTH')||MAYURIC_NATIVE_AUTH!==true)err('Native authentication unavailable',503);
  if(!mv_auth_secure()||($server['HTTP_X_MAYURIC_NATIVE']??'')!=='1'||($server['HTTP_X_REQ']??'')!=='1'||isset($server['HTTP_COOKIE'])||isset($server['HTTP_ORIGIN'])||isset($server['HTTP_SEC_FETCH_SITE']))err('Native request denied',403);
  if(in_array($a,['m_login','m_signup','m_refresh','m_logout'],true)){if(!$post)err('POST required',405);if(isset($server['HTTP_AUTHORIZATION']))err('Unexpected authorization',400);if(!preg_match('~^application/json(?:\s*;|$)~i',(string)($server['CONTENT_TYPE']??'')))err('JSON required',415);return;}
+ if(mv_native_posts_enabled()){
+  if(in_array($a,MV_NATIVE_POST_WRITES,true)){if(!$post)err('POST required',405);if(!preg_match('~^application/json(?:\s*;|$)~i',(string)($server['CONTENT_TYPE']??'')))err('JSON required',415);return;}
+  if(in_array($a,MV_NATIVE_POST_READS,true)){if($post)err('GET required',405);mv_native_post_query($a,$_GET);return;}
+ }
  if($post||!in_array($a,MV_NATIVE_READS,true))err('Native action unavailable',403);
 }
 function mv_native_body(){
@@ -96,5 +121,8 @@ function mv_native_dispatch($a,$in,$server){
  if($a==='m_refresh'||$a==='m_logout')out(mv_native_refresh($in['refresh_token']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null,$a==='m_logout'));
  $uid=mv_native_access($server['HTTP_AUTHORIZATION']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null);
  if(str_starts_with($a,'p_'))mv_native_account($server['HTTP_X_POSTS_ACCOUNT']??null,$uid);
+ if($a==='m_feed_status')out(['enabled'=>mv_native_posts_enabled()]);
+ if(in_array($a,MV_NATIVE_POST_WRITES,true))mv_native_post_input($a,$in);
+ if($a==='p_media')mv_native_account($_GET['account']??null,$uid);
  return $uid;
 }

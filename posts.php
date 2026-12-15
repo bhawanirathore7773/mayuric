@@ -2041,6 +2041,7 @@ function p_reel_cache_range($range,$ifRange,$etag){
 function p_media_lookup_sql($uid,$reel,$variant){
  $gate=$reel?p_discovery_public_where($uid).p_reel_filter():p_vis($uid);
  if($variant&&!$reel)$gate.=' AND a.priv=0 AND p.audience=0 AND p.sensitive=0'.p_reel_filter();
+ if(defined('MAYURIC_NATIVE_INTERNAL'))$gate.=' AND p.sensitive=0';
  return 'SELECT m.kind,m.file,m.thumb,m.fullfile FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id JOIN users a ON a.id=p.user_id WHERE p.pk=? AND m.pos=? AND '.$gate;
 }
 function p_media_byte_range($range,$len){

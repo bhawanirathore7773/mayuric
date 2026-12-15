@@ -1,0 +1,17 @@
+export type Media={pos:number;kind:0|1;alt:string};
+export type Post={pk:string;username:string;name:string;caption:string;sensitive:boolean;reaction:number;likeCount:number|null;commentCount:number;media:Media[]};
+export type Profile={id:number;username:string;name:string;bio:string;rel:0|1|2;followers:number;following:number;canView:boolean;blocked:boolean};
+export type Comment={id:string;username:string;body:string;voice:boolean};
+const obj=(v:unknown):Record<string,unknown>=>{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('Invalid server response');return v as Record<string,unknown>};
+const str=(v:unknown)=>typeof v==='string'?v:'';
+const number=(v:unknown)=>typeof v==='number'||typeof v==='string'&&/^\d+$/.test(v)?Number(v):NaN;
+const count=(v:unknown)=>{const n=number(v);if(!Number.isSafeInteger(n)||n<0)throw Error('Invalid count');return n};
+const flag=(v:unknown)=>v===true||v===1||v==='1';
+export function post(v:unknown):Post{const x=obj(v),pk=str(x.pk),username=str(x.username);if(!/^[A-Za-z0-9]{11}$/.test(pk)||!username||!Array.isArray(x.media)||x.media.length>10)throw Error('Invalid post');const sensitive=flag(x.sensitive);const media=sensitive?[]:x.media.map(m=>{const a=obj(m),pos=count(a.pos),kind=count(a.kind);if(pos>9||kind!==0&&kind!==1)throw Error('Invalid media');return {pos,kind,alt:str(a.alt)} as Media});if(new Set(media.map(m=>m.pos)).size!==media.length)throw Error('Invalid media order');return {pk,username,name:str(x.name),caption:sensitive?'':str(x.caption),sensitive,reaction:count(x.reaction),likeCount:x.like_c===null?null:count(x.like_c),commentCount:count(x.cmt_c),media};}
+function cursor(v:unknown):string|null{if(v===null)return null;if(typeof v!=='string'||!v||v.length>260)throw Error('Invalid cursor');return v}
+export function page(v:unknown){const x=obj(v);if(!Array.isArray(x.items)||x.items.length>12)throw Error('Invalid feed page');return {items:x.items.map(post),cursor:cursor(x.cursor)}}
+export function mergePage(old:Post[],next:Post[]){const map=new Map(old.map(p=>[p.pk,p]));for(const p of next)map.set(p.pk,p);return [...map.values()].slice(0,240)}
+export function profile(v:unknown):Profile{const x=obj(v),id=count(x.id),rel=count(x.rel),username=str(x.username);if(id<1||rel>2||!username)throw Error('Invalid profile');const blocked=flag(x.blocked);return {id,username,name:str(x.name),bio:blocked?'':str(x.bio),rel:rel as 0|1|2,followers:count(x.followers),following:count(x.following),canView:!blocked&&flag(x.can_view),blocked};}
+export function comments(v:unknown){const x=obj(v);if(!Array.isArray(x.items)||x.items.length>20)throw Error('Invalid comments');return {items:x.items.map(v=>{const c=obj(v),id=String(c.id??'');if(!/^[1-9]\d{0,19}$/.test(id))throw Error('Invalid comment');return {id,username:str(c.username),body:flag(c.voice)?'Voice comment':str(c.body),voice:flag(c.voice)}}),before:cursor(x.before)}}
+export function mediaParams(pk:string,pos:number,account:string){if(!/^[A-Za-z0-9]{11}$/.test(pk)||!Number.isInteger(pos)||pos<0||pos>9||!/^[1-9]\d{0,19}$/.test(account))throw Error('Invalid media');return {pk,pos:String(pos),v:'thumb',account}}
+export function commentPayload(pk:string,body:string,key:string){if(!/^[A-Za-z0-9]{11}$/.test(pk)||!body.trim()||[...body.trim()].length>1000||!/^[a-f0-9]{32}$/.test(key))throw Error('Invalid comment');return {pk,body:body.trim(),client_key:key,parent:0}}
