@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "Mayuric Dev",
+    "slug": "mayuric-mobile",
+    "version": "0.1.0",
+    "scheme": "mayuric-dev",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.mayuric.mobile.dev",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "com.mayuric.mobile.dev",
+      "allowBackup": false
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": true
+        }
+      ]
+    ],
+    "updates": {
+      "enabled": false
+    },
+    "autolinking": {
+      "nativeModulesDir": "./modules"
+    }
+  }
+}

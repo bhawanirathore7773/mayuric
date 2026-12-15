@@ -1,0 +1,31 @@
+{
+  "name": "mayuric-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "doctor": "expo install --check",
+    "bundle": "expo export --platform all --output-dir dist"
+  },
+  "dependencies": {
+    "expo": "~56.0.0",
+    "expo-dev-client": "~56.0.28",
+    "expo-secure-store": "~56.0.4",
+    "react": "19.2.3",
+    "react-native": "0.85.3",
+    "react-native-safe-area-context": "~5.7.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.0",
+    "typescript": "~5.9.2",
+    "@types/node": "^22.0.0"
+  }
+}

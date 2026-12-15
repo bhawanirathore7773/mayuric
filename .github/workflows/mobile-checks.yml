@@ -1,0 +1,88 @@
+name: Mayuric Native checks
+on:
+  push:
+    branches: [main]
+    paths: ['mobile/**', '.github/workflows/mobile-checks.yml']
+  pull_request:
+    paths: ['mobile/**', '.github/workflows/mobile-checks.yml']
+  workflow_dispatch:
+    inputs:
+      native_builds:
+        description: Compile unsigned/debug Android and iOS simulator binaries
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: mobile-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: mobile
+jobs:
+  foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - name: Install SDK dependencies (bootstrap until lock reviewed)
+        run: npm install --no-audit --no-fund
+      - run: npm run doctor
+      - run: npm run typecheck
+      - run: npm run bundle
+      - name: Android generated project and module registration
+        run: npx expo prebuild --platform android --no-install && test -f android/app/build.gradle && npx expo-modules-autolinking resolve --platform android > /tmp/mayuric-autolink.json && grep -q MayuricMediaModule /tmp/mayuric-autolink.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-bootstrap-lock
+          path: mobile/package-lock.json
+  android-debug:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_builds
+    needs: foundation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-bootstrap-lock
+          path: mobile
+      - run: npm ci --no-audit --no-fund
+      - run: npx expo prebuild --platform android --no-install
+      - run: cd android && ./gradlew :app:assembleDebug --no-daemon
+  ios-simulator:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_builds
+    needs: foundation
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-bootstrap-lock
+          path: mobile
+      - run: npm ci --no-audit --no-fund
+      - run: xcodebuild -version && npx expo prebuild --platform ios --no-install
+      - run: cd ios && pod install
+      - name: Compile simulator without signing
+        run: |
+          cd ios
+          workspace=$(find . -maxdepth 1 -name '*.xcworkspace' -print -quit)
+          test -n "$workspace"
+          scheme=$(xcodebuild -list -json -workspace "$workspace" | ruby -rjson -e 'puts JSON.parse(STDIN.read).fetch("workspace").fetch("schemes").find { |s| s.start_with?("Mayuric") }')
+          test -n "$scheme"
+          xcodebuild -workspace "$workspace" -scheme "$scheme" -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
