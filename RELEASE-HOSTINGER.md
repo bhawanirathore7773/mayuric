@@ -319,3 +319,44 @@ Stateful component follow-up: matched public assets posts.js V176, reels.js V2, 
 Viewer/timeline follow-up: matched public bundle posts.js V177, reels.js V2, reels-studio.js V2, reels-viewer.js V1, index.html and posts.php. Inventory and preflight include viewer module. No schema migration. Keep private CLI scripts private; no deployment until CI and staging gates pass.
 
 Final acceptance follow-up: posts.js V178, reels-studio.js V3, index.html and api.php; other extracted module versions unchanged. Reel data export GET requires the exact X-Posts-Account header sent by the matched client. Upload matched immutable inventory only after all acceptance gates; no schema change or deployment.
+
+## Exact runtime inventory — CI 49441488115
+
+Successful static job 152191919163 generated the following SHA256 inventory for `aa405eb1880cc186282217509e79c2fac42dd254`. This follow-up edits only browser test and documentation; all 32 runtime blobs remain identical. Generate a fresh manifest with `bash tools/release-inventory.sh FULL_APPROVED_COMMIT_SHA` and compare before/after any approved staging transfer. Do not use this as deployment authorization.
+
+```text
+01f4c5a4fc35fa4aaa84c1173e6d8444d79221f4431024571c57734fe3acd33d  .htaccess
+742bbad40a47a55d43d9b92ecbf83db4445d85c73dbdfbba4b42ea9e0c65acaa  api.php
+5c6db6486f133a3e0a093600f1bc4164d3a97d6cee365022e2e4eaa0f4020d73  apple-touch-icon.png
+7208aace5d84fc631824c063a9483a3def1bd449549365726972b20f06f04fe8  auth_security.php
+bdab8dc9605fd9b1a9fc34275055b1639dc1f641071f62f3210bd1bdc07d390a  chat_privacy.php
+1d33b032762393391afb1ff4313b3ad9ebfdfd474621dc25f5718d431e51ba29  chat_schedule.php
+0543af79f6cb119c29b1816d296c8e064f8e5ea3ef407ff23366b3e6bbee4493  db_retry.php
+2b25177ea87aba8762f96d8cff0eda58c5c11dfd02bb7f7bc6dd646ad4479004  gifs/catalog.json
+35bda6d0301112baa6b0be8b138bea5d3eb78a2340c81712deabffeb8a4063e0  gifs/heart.gif
+333e2efdd437b25a235204d120800b6a76262ac367d48d9db04cc9a3a46d63eb  gifs/laugh.gif
+2a56352c32aa2a518a8ff881bbfd56a80c342c0f74e246c52697ae4ed793c562  gifs/party.gif
+559fec84dae43e3d803c9308d63717c37b5107ece8f3512e4e47114894b45c53  gifs/sad.gif
+21a1ec65b3b2f7580d9feb4e101b31468d0851e82a5135056ef1982670414125  gifs/spark.gif
+7e89e7f44d9847310570606e3ea1bdc996fdb941fa28abd642e815db9252db0b  gifs/yes.gif
+5a52a61ad131063dbed4631295682404df68ae44fdb06a24d5a62eea9291ab42  icon-192.png
+c2e929ffb253eeb0ae1a045f75105ffcd26ea51230267ae42db0c975167756ea  icon-512.png
+409a0896decf0f0d3b6978741ff53a8dff7931d452c387101139e7b08c4ed6d1  index.html
+fa6466fdb5ce86823abe65580078eb1bed60245180e2ef4ec0053c52ea783038  legacy_media.php
+aeac0b5bbe0cd015b3857adc65da262da66ab23188a6fa214f37e6432f254565  manifest.json
+37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  music/tracks.json
+2ef5c6e0c43a7a97e09c88491e0891eadc0610c0556f97691f95fb0deeda197d  posts-schema.sql
+6b4b78943c6ba38b7928bc179272138d6275cb1a521c6268116399397e9f4ff2  posts.css
+f2ed7f6e1189cd483ec26ed8ea7e18b89fbcb4f371f047229ed372943c19d353  posts.js
+8c533782298180b44b9eaafaefd935e55167fc05e02745219c9fba79aef39f88  posts.php
+54c1d129f2e68e5e58ce14f2adf3915f595e35eecb214359c91fd8d393952cf4  r.php
+d4a552b2d6f5118add8748b7d299aacad9675308e2aa06bd9af5f64903e73226  rate_limit.php
+0a7b58bdea5c5bf996f2c944bf1ef1e3ac4f9038b81afa71997b8c9f349a5bac  reels-studio.js
+da225bc79b1f45a0088debf0808d419691de1d59976a6e28dfe821a2a5eaf7cf  reels-viewer.js
+1e40afab002770c7ec153be829ca35a2433db5a6097bce1e279e20072c3b8274  reels.css
+e48b100614be64f4128fa2202442873689e9664e4995d1e3e01e10a0d5504653  reels.js
+3d42ae1c4462b4265e5c1b4b465e0f468122fccbc3c262ec0664afd871be5a1a  sw.js
+dbdf47f62a27badc00789cd9369768de4d210117e6b04d534677154701c19435  uploads/posts/.htaccess
+```
+
+Keep the existing config.php and uploads/private storage; SQL direct HTTP access must be denied. CLI scripts stay in protected non-webroot operator directory, as enumerated above; no tests, docs, CI, Git, backups or secrets in public_html. Release HOLD, no production deployment.

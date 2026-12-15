@@ -846,3 +846,21 @@ Original Reels Master Prompt V2 phases 8.6–8.8 and 9.1–9.7 reviewed against 
 
 ### Still requires real-device or production QA
 - Fresh full browser CI (including capability skips), physical iOS/Android playback, permissions, flaky network, actual camera/export, VoiceOver/TalkBack, native memory, and independent security/rights review. Actual Hostinger configuration, staging backup/restore and exact immutable inventory verification required. Release decision HOLD. No deployment.
+
+## Exact final CI evidence (49440956220 and 49441488115)
+
+Runtime baseline: `aa405eb1880cc186282217509e79c2fac42dd254`. Run 49440956220: static and checks passed, all four browser jobs cancelled by workflow concurrency policy when a newer main run started (not browser passes). Run 49441488115: static and checks passed; Chromium 72 passed/0 skipped, Firefox 62 passed/10 skipped, Android 64 passed/8 skipped, WebKit 61 passed/10 skipped/1 failed. Total 259 passed, 28 skipped, 1 failed across browser projects. Capability skips are not positive evidence for unsupported paths.
+
+### Verified by automated tests
+- Database checks: account-isolated export, creator aggregate redaction, private source redaction, bounded pagination, JSON-only deleted creator detection/preview/idempotence, target-only moderation cleanup, active account exclusion, V25 migrations and restored backup including private media bytes, actual Apache TLS/redirect and protected path checks passed.
+- All four projects passed the real login/account assertion/export HTTP regression, camera controls and timeline structural axe (as well as share, more, three studio steps, audio and insights); normal module exports loaded and frozen. Only WebKit's missing-viewer fault-injection test failed. Chromium rollback/forward recovery preserved V25 receipt, metadata and exact media/Range.
+- Shared frontend: 902,790 raw bytes; 264,549 gzip bytes. Chromium 200 selections: 96,097 ms total, max 4 videos/7 rich cards, preloaded P50 32 ms/P95 49.9 ms (106 samples), cold P95 119.9 ms (94 samples). Disposable runner results, not production or physical-device guarantees.
+- Seeded benchmark P95 ms before/after: feed start 626.414/628.825, feed page 38.691/37.782, profile 19.284/19.598, Explore start 629.408/635.158, Explore grid 20.252/20.132, 20-event batch 22.370/14.598, watch ingest 6.644/6.275, 64 KiB Range 5.243/4.508. Event batch queries 95 to 57. Ranker 10k reels P95 625.487 ms; startup not measurably improved by this benchmark. Five samples per before/after path, not a production SLA.
+
+### Verified by code review only / remaining CI fix
+- WebKit failure: posts.spec.js missing-viewer status locator timed out after 15 seconds on the page.route abort + reload path. Logs do not establish a runtime module bug or exact caching cause. Replace network-dependent injection with verified deletion of the global viewer export in the current loaded document, navigate via the real app nav, assert visible fallback and absent viewer, reload and assert recovery and frozen exports. This tests missing-module state, not actual network/cache failure. No app runtime changes; full matrix rerun required.
+- Exact 32-file SHA256 runtime inventory from successful static job 152191919163 recorded in RELEASE-HOSTINGER.md. Runtime unchanged in this test/docs follow-up. No new flags, endpoints, migrations, credentials or assets.
+
+### Still requires real-device / production QA
+- Fresh all-green matrix, physical devices/assistive technology, actual Hostinger staging and backup restore, real media codec/device/network performance, independent security and rights verification. Opaque orphan keys without ownership evidence and full external legacy account deletion remain documented limitations.
+- Release HOLD. Do not deploy.

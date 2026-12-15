@@ -352,9 +352,14 @@ test('Extracted Reel runtime modules load and missing viewer fails visibly',asyn
  try{networkFixture('reels-enable');await uiLogin(page);
   const modules=()=>page.evaluate(()=>[window.MVReelPlayer,window.MVReelViewer,window.MVReelStudio].map(m=>!!m&&Object.isFrozen(m)));
   expect(await modules()).toEqual([true,true,true]);
-  const viewerAsset=/\/reels-viewer\.js(?:\?|$)/;await page.route(viewerAsset,route=>route.abort());
-  await page.goto('/#/reels');await page.reload();await expect(page.getByRole('status').filter({hasText:'Reels unavailable. Refresh the app'})).toBeVisible();await expect(page.locator('.mp-reel-video')).toHaveCount(0);
-  await page.unroute(viewerAsset);await page.reload();await expect(page.locator('.mp-reels')).toBeVisible();expect(await modules()).toEqual([true,true,true]);
+  // Inject the missing module state in the current document, rather than relying
+  // on WebKit reload/cache interception. The actual app route guard must run.
+  expect(await page.evaluate(()=>Reflect.deleteProperty(window,'MVReelViewer'))).toBe(true);
+  expect(await modules()).toEqual([true,false,true]);
+  await page.locator('#nav a[href="#/reels"]').click();
+  await expect(page.getByRole('status').filter({hasText:'Reels unavailable. Refresh the app'})).toBeVisible();
+  await expect(page.locator('.mp-reels')).toHaveCount(0);
+  await page.reload();await expect(page.locator('.mp-reels')).toBeVisible();expect(await modules()).toEqual([true,true,true]);
   await page.goto('/#/home');await expect(page.locator('.mp-home')).toBeVisible();await expect(page.locator('.mp-reel-video')).toHaveCount(0);
  }finally{networkFixture('reels-disable')}
 });
