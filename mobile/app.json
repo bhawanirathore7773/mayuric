@@ -26,8 +26,9 @@
     "updates": {
       "enabled": false
     },
-    "autolinking": {
-      "nativeModulesDir": "./modules"
-    }
+    "platforms": [
+      "ios",
+      "android"
+    ]
   }
 }

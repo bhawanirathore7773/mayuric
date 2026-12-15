@@ -6,7 +6,8 @@ const reads = ['me', 'p_config', 'p_feed', 'p_reels', 'p_reel_get', 'p_get', 'p_
 type ReadAction = typeof reads[number];
 const queryKeys: Partial<Record<ReadAction, readonly string[]>> = { p_feed: ['cursor'], p_reels: ['cursor'], p_get: ['pk'], p_reel_get: ['pk'], p_reel_data_export: ['section','cursor'] };
 export class ApiError extends Error {
-  constructor(public readonly status: number, message: string) { super(message); this.name = 'ApiError'; }
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status=status; this.name = 'ApiError'; }
 }
 // Transport must enforce HTTPS, no cross-origin redirect and server-authenticated
 // session. Phase 1 does NOT supply a credential-bearing transport.
