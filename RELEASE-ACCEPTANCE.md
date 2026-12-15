@@ -774,3 +774,35 @@ Serialize native WebCodecs capability probes, short-circuit unsupported video, c
 Verified run 49412824125 at 747de01: all six jobs green; 256 browser tests passed, 28 capability/project skips, zero failures. WebKit 61/10, Firefox 61/10, Android Chromium 63/8, desktop Chromium 71/0. Visibility and persisted-page recovery passed on four projects; WebKit supported codec export, others explicit fallback. Chromium 200 selections: warm p95 128.3ms (<200ms), cold p95 322.6ms diagnostic, 4 videos, 7 cards, 339 elements, 28 video listeners, +560696 bytes post-GC heap, zero long tasks. Assets 893923 raw/258146 gzip bytes. Existing V1–V25 synthetic upgrade, repeated migration, schema drift, SQL restore, private media byte restore, TLS/HTTP denial, feature disable, earlier rollback/forward recovery all passed. Synthetic prefixes are not exact copies of historical databases.
 
 Release CLI now validates all 25 historical markers, rejects newer schema marker and malformed raw Reels flag, refuses migrate with either raw Posts/Reels flag enabled, discards config output and reports effective Reels gate. Browser CI installs only immutable allowlisted files and checks SHA256 before start, including uploads/posts/.htaccess (not uploads themselves). Added disposable CLI negative checks, actual Tier A CLI and HTTP configuration rehearsal with no renderer, Tier B restoration, V25 backup corpus for Reel media reference, metadata, watch/events/stats, reuse denial and counted views; private synthetic media byte restore. Rollback uses prior known green V25 commit b90eb1f with feature flags disabled and tests actual public Reel creation, receipt/metadata/bytes/Range forward recovery alongside existing private photo. No schema downgrade, no live writes. New tests still require fresh CI. Physical hardware and actual hosting remain unverified.
+
+## Final master audit — Phases 0–9 (including 9.6/9.7)
+
+Original Reels Master Prompt v2 (repo-aware), 12 Dec 2026. User explicitly overrides PR workflow to direct main; no deploy. Latest inspected run 49431847705 (1eeac76): 4/6 passed. PHP/static, Chromium (71 tests) and Android passed; Firefox/WebKit stopped at Tier A HTTP assertion after passing CLI gates. HTTP returned 200 but original test logged no field values; config hot-swap/cache timing suspected, not proven. Separate immutable Tier A loopback process and capability diagnostics added; main test app config unchanged. Fresh CI required. Prior full green matrix 49412824125 (747de01), 256 passed/28 capability or project skips/0 failed. V25 backup and rollback passed in 49431847705: metadata/watch/events/stats/audio denial/counters and private bytes; forward receipt, metadata, media and Range.
+
+| Phase | Evidence and open gaps |
+|---|---|
+| 0 Baseline | PHP lint, JS syntax, capability CLI, DB/browser CI; actual host tier unknown |
+| 1 Foundation | Stale cursor, widening, watch queue/429, gestures, links and playing sheets tested. Requested physical reels.js/reels.css split NOT done; shared IIFE retained to avoid late risky refactor |
+| 2 Player | Four-video pool, adaptive preload, retry/skip, faststart, authorized Range/cache, QoE tested; real weak-network/device performance pending; 200 selections across eight fixtures not 200 distinct clips |
+| 3 Ranking | Tabs, bounded sources, events/stats, heuristic ranker, session adaptation, exploration/diversity and controls/evaluator tested; real cohort effectiveness unverified |
+| 4 Social | Comments/share/save/collections/follow/remix/report/preview/notifications and rollback covered; real crawlers and assistive tech pending |
+| 5 Studio | Route/camera fixtures/drafts/resume/timeline/export/caption/render covered; capability fallback; actual iOS MOV/HEVC import/camera and low-memory QA pending. Prepublish collaborators unsupported, postpublish flow retained |
+| 6 Audio | Original/catalogue pages, reuse denial, save/mix/affinity covered; empty catalogue, no licensed music added |
+| 7 Discovery/insights | Public grids/search/profile/creator editing/pin/privacy/retention/CSV covered; physical UX pending |
+| 8 Safety/privacy | Report threshold, hash, publish/view cap, wellbeing, milestone, maintenance, explicit cleanup/export covered; legacy account deletion integration and independent security review pending |
+| 9 Hardening | Historical benchmarks, matrix, release tests; final audit and expanded targeted axe/live announcements awaiting CI. No full WCAG or Instagram parity claim |
+
+### Verified by automated tests (historical CI, not fresh candidate)
+- 49431847705: lint/static, V1–V25 synthetic prefix upgrades, drift/repeat, SQL/private backup, Apache TLS/denial, marker/flag gates, Chromium Tier A/B and V25 disabled rollback/forward recovery. Chromium warm p95 51.5ms, cold 120.2ms, four videos/seven mounted cards in 200 selections. Backend after p95: feed start 478.606ms, page 34.962ms, profile 16.670ms, Explore start 489.684ms, grid 17.849ms, event batch 15.041ms, watch 6.480ms, Range 4.947ms. 38 fewer event-batch queries previously verified. Prior green matrix verified visibility/BFCache and WebKit codec export; keyboard and targeted axe pager/comments.
+- Endpoint tests cover public/private, block/delete/sensitive, account-scoped media/Range, stale generation, replay, rate boundaries, XSS, CSRF and cleanup. See 8.7 endpoint matrix and tests/posts-db-smoke.php. Expanded targeted axe for More, Share, studio steps, audio and insights and action announcements pending fresh CI.
+
+### Verified by source review only
+- Immutable inventory excludes config.php, tests/tools/docs from public runtime. This audit changes no credentials/config.php, schema or media assets; music/tracks.json empty. Older GIFs/other assets not independently licensed by this review. Search posts.js, posts.php, api.php, index.html, sw.js for TODO, console.log, debugger: no matches except intentional opt-in local aggregate reeldebug overlay (2.9 requirement). No new runtime dependencies. Existing 8.7 endpoint table and dispatcher/private Range/flags reviewed; not exhaustive dead-endpoint/secret-history scan. Some legacy account-consistency header paths optional if absent, not strict on all mutating calls as requested; coordinated migration remains open. Cache opt-in risk documented.
+- Deployment docs updated with flag dependencies, additive V25, exact inventory and rollback order. Actual host configuration unknown.
+
+### Still requires real-device or production QA / deviations
+- Fresh full matrix, physical iOS Safari silent switch/autoplay, low-end Android, PWA, flaky networks, VoiceOver/TalkBack, native memory, camera/picker/audio; DEVICE-ACCEPTANCE.md. No hardware testing.
+- Actual Hostinger web-SAPI/DB/TLS/LiteSpeed/disk/private permissions, sanitized production-shaped restore, cron/isolated FFmpeg/ASR and rights review, independent security and secret-history scan.
+- Physical module split, full WCAG, strict account header contract and further prompt gaps not exhaustively resolved. No parity or release certification.
+
+Release decision: HOLD pending fresh CI and manual gates. No production deployment.
