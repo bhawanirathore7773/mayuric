@@ -17,7 +17,14 @@ if($mode==='--verify-restore'){
  check((int)q('SELECT COUNT(*) FROM mv_post_review')->fetchColumn()===1,'backup restores moderation backfill');
  check((int)q('SELECT COUNT(*) FROM mv_post_reacts')->fetchColumn()===1,'backup restores interaction');
  check(q('SELECT file FROM mv_post_media WHERE post_id=1')->fetchColumn()===str_repeat('c',32).'.jpg','backup restores media reference');
- check(!p_enabled(),'restored backup remains feature-disabled');
+ check(!p_enabled()&&!p_reels_enabled(),'restored backup remains feature-disabled');
+ check(q("SELECT file FROM mv_post_media WHERE post_id=2")->fetchColumn()===str_repeat('d',32).'.mp4','backup restores Reel media reference');
+ check((int)q('SELECT duration_ms FROM mv_post_reel_meta WHERE post_id=2')->fetchColumn()===2000,'backup restores Reel metadata');
+ check((int)q('SELECT watch_ms FROM mv_post_reel_watches WHERE post_id=2')->fetchColumn()===1200,'backup restores Reel watch');
+ check((int)q('SELECT impressions FROM mv_post_reel_stats WHERE post_id=2')->fetchColumn()===1,'backup restores Reel stats');
+ check(q('SELECT event_type FROM mv_post_reel_events WHERE post_id=2')->fetchColumn()==='impression','backup restores Reel event');
+ check((int)q('SELECT reuse_enabled FROM mv_post_audio WHERE post_id=2')->fetchColumn()===0,'backup restores audio reuse denial');
+ check((int)q('SELECT extra_count FROM mv_post_reel_view_counts WHERE post_id=2')->fetchColumn()===1,'backup restores view counter');
  exit;
 }
 if($mode!=='--upgrade')throw new RuntimeException('Expected --upgrade or --verify-restore');
@@ -61,3 +68,15 @@ q('ALTER TABLE mv_posts DROP INDEX active_timeline');
 check(in_array('Missing or incompatible index: mv_posts.active_timeline',p_migration_issues(),true),'read-only preflight detects drift even with readiness marker');
 q('ALTER TABLE mv_posts DROP INDEX release_probe');p_performance_indexes();
 check(!p_migration_issues(),'rehearsal schema restored to expected contract');
+ // Add representative V25 Reel records to the final disposable backup corpus.
+ q("INSERT INTO mv_posts(pk,user_id,client_key,caption,created,publish_at) VALUES('Rehearsal02',1,?,'Preserve this Reel',2,2)",[str_repeat('d',32)]);
+ $video=str_repeat('d',32).'.mp4';$poster=str_repeat('c',32).'.jpg';
+ q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(2,0,1,?,?,?,64,64,?)',[$video,$poster,$video,'Reel fixture']);
+ q('INSERT INTO mv_post_reel_meta(post_id,duration_ms,width,height,bytes,moov_first,created) VALUES(2,2000,64,64,100,1,2)');
+ q('INSERT INTO mv_post_reel_watches(session_key,user_id,post_id,generation,duration_ms,watch_ms,seq,created,updated) VALUES(?,2,2,0,2000,1200,1,2,2)',[str_repeat('e',32)]);
+ q('INSERT INTO mv_post_reel_stats(post_id,impressions,plays,watch_ms,updated) VALUES(2,1,1,1200,2)');
+ q('INSERT INTO mv_post_reel_events(user_id,event_key,post_id,session_key,generation,event_type,value,ts) VALUES(2,?,2,?,0,?,1,2)',[str_repeat('f',32),str_repeat('e',32),'impression']);
+ q('INSERT INTO mv_post_audio(post_id,reuse_enabled,duration_ms,created) VALUES(2,0,2000,2)');
+ q('INSERT INTO mv_post_reel_view_counts(post_id,user_id,last_day,extra_count) VALUES(2,2,1,1)');
+ q("INSERT INTO settings(k,v) VALUES('mv_reels_enabled','0') ON DUPLICATE KEY UPDATE v='0'");
+ check(!p_enabled()&&!p_reels_enabled(),'V25 backup corpus includes disabled Reel and privacy/analytics state');

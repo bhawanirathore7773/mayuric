@@ -98,10 +98,12 @@ jobs:
           php tests/posts-migration.php --verify-restore
           mkdir -m 700 "$RUNNER_TEMP/mv-backup-media" "$RUNNER_TEMP/mv-restored-media"
           printf 'synthetic media fixture' > "$RUNNER_TEMP/mv-backup-media/cccccccccccccccccccccccccccccccc.jpg"
+          printf 'synthetic Reel media backup fixture' > "$RUNNER_TEMP/mv-backup-media/dddddddddddddddddddddddddddddddd.mp4"
           tar -C "$RUNNER_TEMP/mv-backup-media" -czf "$RUNNER_TEMP/mv-media.tar.gz" .
           tar -C "$RUNNER_TEMP/mv-restored-media" -xzf "$RUNNER_TEMP/mv-media.tar.gz"
           cmp "$RUNNER_TEMP/mv-backup-media/cccccccccccccccccccccccccccccccc.jpg" "$RUNNER_TEMP/mv-restored-media/cccccccccccccccccccccccccccccccc.jpg"
-          echo 'PASS private media backup bytes restored'
+          cmp "$RUNNER_TEMP/mv-backup-media/dddddddddddddddddddddddddddddddd.mp4" "$RUNNER_TEMP/mv-restored-media/dddddddddddddddddddddddddddddddd.mp4"
+          echo 'PASS private post and Reel media backup bytes restored'
           rm -f "$dump" "$RUNNER_TEMP/mv-media.tar.gz"
       - name: Actual Apache release rule rehearsal
         env:
@@ -172,7 +174,15 @@ jobs:
         run: |
           set -eu
           mkdir -p "$RUNNER_TEMP/mayuric-web/uploads/stories" "$RUNNER_TEMP/mayuric-web/uploads/chat" "$RUNNER_TEMP/mayuric-private/posts" "$RUNNER_TEMP/mayuric-private/voice" "$RUNNER_TEMP/mayuric-sessions"
-          rsync -a --exclude=.git --exclude=tests --exclude=tools --exclude=config.php --exclude=node_modules --exclude=uploads ./ "$RUNNER_TEMP/mayuric-web/"
+          bash tools/release-inventory.sh "$(git rev-parse HEAD)" > "$RUNNER_TEMP/mv-runtime.sha256"
+          while read -r hash path; do
+            if [[ "$hash" == \#* ]]; then continue; fi
+            [[ "$hash" =~ ^[a-f0-9]{64}$ && -n "$path" ]]
+            install -D -m 644 "$path" "$RUNNER_TEMP/mayuric-web/$path"
+          done < "$RUNNER_TEMP/mv-runtime.sha256"
+          (cd "$RUNNER_TEMP/mayuric-web" && sha256sum --check "$RUNNER_TEMP/mv-runtime.sha256")
+          test ! -e "$RUNNER_TEMP/mayuric-web/tools" && test ! -e "$RUNNER_TEMP/mayuric-web/tests"
+          echo 'PASS exact allowlisted runtime installed and checksums verified'
           cat > "$RUNNER_TEMP/reel-asr-fixture" <<'SH'
           #!/bin/sh
           test -s "$1" || exit 1
@@ -233,6 +243,8 @@ jobs:
           php tests/e2e/fixture.php reels-disable
           if MV_APP_DIR="$RUNNER_TEMP/mayuric-web" php tools/posts-release.php --migrate mayuric_e2e "$RUNNER_TEMP/mayuric-web" --confirm-maintenance; then echo 'Unexpected enabled migration acceptance'; exit 1; fi
           curl -fsS -b "$RUNNER_TEMP/mayuric-bootstrap.cookies" -H 'X-Req: 1' -H 'Content-Type: application/json' -d '{}' 'http://127.0.0.1:8765/api.php?a=logout'
+      - name: Release marker, flag and real Tier A rehearsal
+        run: bash tests/e2e/release-gates.sh
       - name: Real browser tests
         working-directory: tests/e2e
         run: npx --no-install playwright test --project=${{ matrix.project }}
