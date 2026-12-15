@@ -2,9 +2,9 @@ name: Mayuric Native checks
 on:
   push:
     branches: [main]
-    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'tests/native-auth-db.php']
+    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'tests/native-auth-db.php', 'tests/native-auth-http*', 'tests/native-auth-router.php']
   pull_request:
-    paths: ['mobile/**', '.github/workflows/mobile-checks.yml']
+    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'tests/native-auth-db.php', 'tests/native-auth-http*', 'tests/native-auth-router.php']
   workflow_dispatch:
     inputs:
       native_builds:
@@ -42,6 +42,28 @@ jobs:
         env:
           MV_NATIVE_TEST: DISPOSABLE
         run: php -l api.php && php -l native_auth.php && php tests/native-auth-db.php
+  auth-http:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_disposable_only
+          MYSQL_DATABASE: mayuric_e2e
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci_disposable_only"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native HTTP routing and legacy cookie regression
+        working-directory: .
+        env:
+          MV_NATIVE_HTTP: DISPOSABLE_CI
+        run: bash tests/native-auth-http.sh
   foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -69,7 +91,7 @@ jobs:
         run: npx expo prebuild --platform android --no-install && test -f android/app/build.gradle && npx expo-modules-autolinking resolve --platform android > /tmp/mayuric-autolink.json && grep -q MayuricMediaModule /tmp/mayuric-autolink.json
   android-debug:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.native_builds)
-    needs: foundation
+    needs: [foundation, auth-db, auth-http]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -95,7 +117,7 @@ jobs:
           if-no-files-found: error
   ios-simulator:
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.native_builds)
-    needs: foundation
+    needs: [foundation, auth-db, auth-http]
     runs-on: macos-26
     timeout-minutes: 60
     steps:

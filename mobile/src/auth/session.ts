@@ -11,7 +11,7 @@ function pair(x:Record<string,unknown>):TokenPair{
 }
 export function createSession(rawOrigin:string, vault:Vault, request:NativeRequest){
  const origin=normalizeOrigin(rawOrigin);if(!origin)throw new Error('Configure staging API first');
- let current:TokenPair|null=null, generation=0, expiresAt=0, serial:Promise<unknown>=Promise.resolve();
+ let current:TokenPair|null=null, generation=0, expiresAt=0, logoutPending=false, serial:Promise<unknown>=Promise.resolve();
  const enqueue=<T>(fn:()=>Promise<T>):Promise<T>=>{const work=serial.then(fn,fn);serial=work.catch(()=>{});return work};
  const headers=(account:string)=>({'X-Mayuric-Account':account});
  const clear=async()=>{current=null;expiresAt=0;generation++;await vault.clear()};
@@ -25,22 +25,28 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
   try{return await adopt(pair(await request('m_refresh','POST',{}, {refresh_token:saved.refreshToken},headers(saved.accountId))),saved.accountId)}
   catch(e){if(e instanceof ApiError&&e.status===401)await clear();throw e}
  }
- const snapshot=()=>current?{id:current.account_id,generation}:null;
+ const snapshot=()=>current&&!logoutPending?{id:current.account_id,generation}:null;
  const reads=new Set(['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export']);
  const keys:Record<string,string[]>={p_feed:['cursor'],p_reels:['cursor'],p_get:['pk'],p_reel_get:['pk'],p_reel_data_export:['section','cursor']};
  return {
   snapshot,
   restore:()=>enqueue(async()=>{if(current)return current.account_id;const saved=await vault.read(origin);return saved?rotate(saved):null}),
   authenticate:(signup:boolean,username:string,password:string,name='')=>enqueue(async()=>{if(current||await vault.read(origin))throw new Error('Sign out of the previous account first');return adopt(pair(await request(signup?'m_signup':'m_login','POST',{}, {username,password,...(signup?{name}:{})},{})))}),
-  logout:()=>enqueue(async()=>{const saved=await vault.read(origin);if(saved)await request('m_logout','POST',{}, {refresh_token:saved.refreshToken},headers(saved.accountId));await clear()}),
+  logout:()=>{
+   if(logoutPending)return Promise.reject(new Error('Sign out already in progress'));
+   // Invalidate all reads initiated before logout, including in-flight responses.
+   logoutPending=true;generation++;
+   return enqueue(async()=>{try{const saved=await vault.read(origin);if(saved)await request('m_logout','POST',{}, {refresh_token:saved.refreshToken},headers(saved.accountId));await clear()}finally{logoutPending=false}});
+  },
   read:(action:string,params:Record<string,string>={},signal?:AbortSignal)=>{const requested=snapshot();return enqueue(async()=>{
    if(!reads.has(action)||Object.entries(params).some(([k,v])=>!keys[action]?.includes(k)||typeof v!=='string'||v.length>2048))throw new Error('Unsupported read');
-   const account=snapshot();if(!requested||!account||!current)throw new ApiError(401,'Sign in required');if(account.id!==requested.id||account.generation!==requested.generation)throw new ApiError(409,'Request no longer current');
+   const account=snapshot();if(!requested||!account||!current)throw new ApiError(requested?409:401,requested?'Request no longer current':'Sign in required');if(account.id!==requested.id||account.generation!==requested.generation)throw new ApiError(409,'Request no longer current');
    if(signal?.aborted)throw new ApiError(0,'Request cancelled');
    async function renew(){const saved=await vault.read(origin!);if(!saved||saved.accountId!==account!.id)throw new ApiError(401,'Sign in required');await rotate(saved)}
    if(Date.now()>=expiresAt-30000)await renew();
+   if(snapshot()?.generation!==account.generation||signal?.aborted)throw new ApiError(409,'Request no longer current');
    const call=()=>request(action,'GET',params,null,{...headers(account.id),...(action.startsWith('p_')?{'X-Posts-Account':account.id}:{}),Authorization:'Bearer '+current!.access_token});
-   let data:Record<string,unknown>;try{data=await call()}catch(e){if(!(e instanceof ApiError)||e.status!==401||signal?.aborted)throw e;await renew();data=await call()}
+   let data:Record<string,unknown>;try{data=await call()}catch(e){if(!(e instanceof ApiError)||e.status!==401||signal?.aborted)throw e;await renew();if(snapshot()?.generation!==account.generation||signal?.aborted)throw new ApiError(409,'Request no longer current');data=await call()}
    if(signal?.aborted||snapshot()?.generation!==account.generation)throw new ApiError(409,'Request no longer current');
    if(action==='me'&&String((data.me as {id?:unknown}|null)?.id)!==account.id){await clear();throw new ApiError(409,'Account changed')}
    return data;
