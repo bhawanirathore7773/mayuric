@@ -59,4 +59,7 @@ fails(fn()=>mv_native_post_input('p_react',['pk'=>'AbCd1234567','emoji'=>'1']),4
 fails(fn()=>mv_native_post_input('p_react',['pk'=>'AbCd1234567','emoji'=>1,'uid'=>1]),400,'unexpected mutation fields refused');
 mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>str_repeat('a',32),'parent'=>0]);
 fails(fn()=>mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>'bad','parent'=>0]),400,'comment attempt key required');
-fails(fn()=>mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>str_repeat('a',32),'parent'=>1]),400,'nested comment mutation not enabled');
+mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>str_repeat('a',32),'parent'=>'1']);
+fails(fn()=>mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>str_repeat('a',32),'parent'=>'-1']),400,'invalid nested comment parent');
+
+$z=mv_native_login(['username'=>'cleanup_test','name'=>'Cleanup','password'=>'password123'],true);$zu=(int)$z['account_id'];$live=mv_native_login(['username'=>'cleanup_test','password'=>'password123'],false);q('UPDATE mv_native_sessions SET exp=UNIX_TIMESTAMP()-1 WHERE access_h=?',[mv_native_hash($z['access_token'],'a')]);$dry=mv_native_cleanup(25,false);ok($dry['dry_run']&&$dry['candidates']>=1&&$dry['removed']===0,'native cleanup dry run');$applied=mv_native_cleanup(25,true);ok($applied['removed']>=1,'expired native session cleanup');ok(mv_native_access('Bearer '.$live['access_token'],(string)$zu)===$zu,'cleanup preserves live session');

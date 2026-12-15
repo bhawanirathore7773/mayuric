@@ -13,7 +13,7 @@ function mv_native_post_input($a,$in){
  if($a==='follow'){if(!is_int($in['id'])||$in['id']<1||$in['id']>4294967295||!is_bool($in['on']))err('Invalid follow request');return;}
  if(!is_string($in['pk'])||!preg_match('/^[A-Za-z0-9]{11}$/D',$in['pk']))err('Invalid post');
  if($a==='p_react'&&(!is_int($in['emoji'])||!in_array($in['emoji'],[0,1],true)))err('Invalid reaction');
- if($a==='p_cmt_add'&&(!is_string($in['body'])||!mb_check_encoding($in['body'],'UTF-8')||trim($in['body'])===''||mb_strlen($in['body'])>1000||!is_string($in['client_key'])||!preg_match('/^[a-f0-9]{32}$/D',$in['client_key'])||$in['parent']!==0))err('Invalid comment');
+ if($a==='p_cmt_add'&&(!is_string($in['body'])||!mb_check_encoding($in['body'],'UTF-8')||trim($in['body'])===''||mb_strlen($in['body'])>1000||!is_string($in['client_key'])||!preg_match('/^[a-f0-9]{32}$/D',$in['client_key'])||(!is_int($in['parent'])&&!is_string($in['parent'])||!preg_match('/^(?:0|[1-9][0-9]{0,18})$/D',(string)$in['parent'])||filter_var($in['parent'],FILTER_VALIDATE_INT)===false)))err('Invalid comment');
 }
 function mv_native_post_query($a,$query){
  $keys=match($a){'profile'=>['u'],'p_user'=>['u','kind','cursor'],'p_cmt_list'=>['pk','parent','before'],'p_media'=>['pk','pos','v','account'],default=>[]};
@@ -21,7 +21,7 @@ function mv_native_post_query($a,$query){
  if(in_array($a,['profile','p_user'],true)&&(!is_string($query['u']??null)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$query['u'])))err('Invalid profile');
  if($a==='p_user'&&isset($query['kind'])&&$query['kind']!=='all')err('Invalid profile tab');
  if(in_array($a,['p_media','p_cmt_list'],true)&&(!is_string($query['pk']??null)||!preg_match('/^[A-Za-z0-9]{11}$/D',$query['pk'])))err('Invalid post');
- if($a==='p_cmt_list'&&($query['parent']??'0')!=='0')err('Invalid comment parent');
+ if($a==='p_cmt_list'&&(!is_string($query['parent']??'0')||!preg_match('/^(?:0|[1-9][0-9]{0,18})$/D',$query['parent']??'0')||filter_var($query['parent']??'0',FILTER_VALIDATE_INT)===false))err('Invalid comment parent');
  if($a==='p_media'&&(($query['v']??'')!=='thumb'||!is_string($query['pos']??null)||!preg_match('/^[0-9]$/D',$query['pos'])||!is_string($query['account']??null)))err('Invalid media request');
  foreach(['cursor','before'] as $k)if(isset($query[$k])&&(!is_string($query[$k])||strlen($query[$k])>260))err('Invalid cursor');
 }
@@ -53,6 +53,23 @@ function mv_native_token($prefix){return $prefix.'.'.bin2hex(random_bytes(32));}
 function mv_native_account($expected,$uid){if(!is_string($expected)||$expected!==(string)$uid)err('Account changed. Refresh and try again.',409);}
 function mv_native_drop($sid,$anchor){q('DELETE FROM tokens WHERE h=?',[$anchor]);q('DELETE FROM mv_native_sessions WHERE sid=?',[$sid]);}
 function mv_native_prune_user($uid){foreach(q('SELECT s.sid,s.anchor FROM mv_native_sessions s LEFT JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id AND t.exp>UNIX_TIMESTAMP() WHERE s.user_id=? AND (s.exp<=UNIX_TIMESTAMP() OR t.h IS NULL) LIMIT 25',[$uid])->fetchAll() as $row)mv_native_drop($row['sid'],$row['anchor']);}
+// Bounded global cleanup. Candidates are rechecked under the same user lock
+// as rotation/issuance; do not delete live legacy tokens or create schema here.
+function mv_native_cleanup($limit=25,$apply=false){
+ global $db;$limit=max(1,min(100,(int)$limit));
+ $rows=q('SELECT s.sid,s.user_id FROM mv_native_sessions s LEFT JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id AND t.exp>UNIX_TIMESTAMP() WHERE s.exp<=UNIX_TIMESTAMP() OR t.h IS NULL ORDER BY s.exp,s.sid LIMIT '.$limit)->fetchAll();
+ $removed=0;
+ if($apply)foreach($rows as $candidate){
+  $db->beginTransaction();
+  try{
+   q('SELECT id FROM users WHERE id=? FOR UPDATE',[$candidate['user_id']]);
+   $s=q('SELECT sid,anchor,exp FROM mv_native_sessions WHERE sid=? AND user_id=? FOR UPDATE',[$candidate['sid'],$candidate['user_id']])->fetch();
+   if($s&&((int)$s['exp']<=time()||mv_auth_token_user($s['anchor'])!==(int)$candidate['user_id'])){mv_native_drop($s['sid'],$s['anchor']);$removed++;}
+   $db->commit();
+  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+ }
+ return ['dry_run'=>!$apply,'candidates'=>count($rows),'removed'=>$removed,'limit'=>$limit];
+}
 function mv_native_issue($uid){
  // Caller holds the user row lock; password changes use that same lock.
  mv_native_prune_user($uid);

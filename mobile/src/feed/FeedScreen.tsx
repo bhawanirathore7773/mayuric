@@ -1,9 +1,9 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
-import {ActivityIndicator,FlatList,Image,Pressable,StyleSheet,Text,TextInput,View,type ViewToken} from 'react-native';
+import {ActivityIndicator,AppState,FlatList,Image,PanResponder,Pressable,StyleSheet,Text,TextInput,View,type ViewToken} from 'react-native';
 import {createSession} from '../auth/session';
 import {nativeAttemptKey} from '../api/nativeTransport';
 import type {Theme} from '../theme';
-import {page,mergePage,profile,comments,mediaParams,commentPayload,post,type Post,type Profile,type Comment} from './model';
+import {page,mergePage,profile,comments,mediaParams,commentPayload,post,swipeIndex,type Post,type Profile,type Comment} from './model';
 
 type Session=ReturnType<typeof createSession>;
 type Props={session:Session;account:string;username:string;theme:Theme;initialProfile?:boolean;onSessionLost:()=>void};
@@ -16,6 +16,7 @@ function Card({item,session,account,theme,visible,openProfile,openComments,chang
  const mutation=useRef(false), mounted=useRef(true);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
  const asset=item.media[index];
+ const gesture=React.useMemo(()=>PanResponder.create({onMoveShouldSetPanResponder:(_,g)=>Math.abs(g.dx)>15&&Math.abs(g.dx)>Math.abs(g.dy)*1.5&&item.media.length>1,onPanResponderRelease:(_,g)=>setIndex(v=>swipeIndex(v,item.media.length,g.dx,g.dy)),onPanResponderTerminationRequest:()=>true}),[item.media.length]);
  useEffect(()=>{
   setUri(null);setMediaError(false);
   if(!visible||!asset||item.sensitive)return;
@@ -38,7 +39,7 @@ function Card({item,session,account,theme,visible,openProfile,openComments,chang
  return <View style={[styles.card,{backgroundColor:theme.surface,borderColor:theme.line}]}>
   <Pressable accessibilityRole="button" accessibilityLabel={'Open profile '+item.username} onPress={()=>openProfile(item.username)} style={styles.author}><Text style={[styles.heading,{color:theme.text}]}>{item.name||item.username}</Text><Text style={{color:theme.muted}}>@{item.username}</Text></Pressable>
   {item.sensitive?<Text style={[styles.body,{color:theme.muted}]}>Sensitive post hidden in this development build.</Text>:<>
-   {!!asset&&<><View style={[styles.media,{backgroundColor:theme.bg}]}>
+   {!!asset&&<><View {...gesture.panHandlers} style={[styles.media,{backgroundColor:theme.bg}]}>
     {visible&&uri?<Image accessibilityLabel={asset.alt||'Post media preview'} source={{uri}} resizeMode="contain" style={styles.image}/>:<Text style={{color:theme.muted}}>{mediaError?'Preview unavailable':visible?'Loading preview…':'Media preview'}</Text>}
     {asset.kind===1&&<Text style={[styles.videoLabel,{backgroundColor:theme.surface,color:theme.text}]}>Video preview</Text>}
    </View>{mediaError&&<Button theme={theme} label="Retry preview" onPress={()=>setRetry(v=>v+1)}/>}
@@ -51,28 +52,29 @@ function Card({item,session,account,theme,visible,openProfile,openComments,chang
  </View>
 }
 function CommentsPane({item,session,theme,close,changed,onSessionLost}:{item:Post;session:Session;theme:Theme;close:()=>void;changed:(p:Post)=>void;onSessionLost:()=>void}){
- const [rows,setRows]=useState<Comment[]>([]),[before,setBefore]=useState<string|null>(null),[body,setBody]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- const pending=useRef<{body:string;key:string}|null>(null),lock=useRef(false),alive=useRef(true);
+ const [thread,setThread]=useState<Comment[]>([]),[rows,setRows]=useState<Comment[]>([]),[before,setBefore]=useState<string|null>(null),[body,setBody]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ const parent=thread[thread.length-1]?.id??'0';
+ const pending=useRef<{body:string;key:string;parent:string}|null>(null),lock=useRef(false),alive=useRef(true);
  const fail=(e:unknown)=>{if(alive.current)setError(message(e));if(!session.snapshot())onSessionLost()};
  async function load(next:string|null=null){
   if(lock.current)return;lock.current=true;setBusy(true);setError('');
-  try{const p=comments(await session.read('p_cmt_list',{pk:item.pk,parent:'0',...(next?{before:next}:{})}));if(!alive.current)return;setRows(old=>next?[...new Map([...old,...p.items].map(c=>[c.id,c])).values()].slice(0,200):p.items);setBefore(p.before===next?null:p.before)}catch(e){fail(e)}finally{lock.current=false;if(alive.current)setBusy(false)}
+  try{const p=comments(await session.read('p_cmt_list',{pk:item.pk,parent,...(next?{before:next}:{})}));if(!alive.current)return;setRows(old=>next?[...new Map([...old,...p.items].map(c=>[c.id,c])).values()].slice(0,200):p.items);setBefore(p.before===next?null:p.before)}catch(e){fail(e)}finally{lock.current=false;if(alive.current)setBusy(false)}
  }
- useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false}},[item.pk]);
+ useEffect(()=>{alive.current=true;setRows([]);setBefore(null);void load();return()=>{alive.current=false}},[item.pk,parent]);
  async function send(){
   if(lock.current||!body.trim())return;lock.current=true;setBusy(true);setError('');
   try{
    const text=body.trim();
-   if(pending.current&&pending.current.body!==text)throw Error('Retry the previous comment or discard its pending attempt before changing text.');
-   if(!pending.current)pending.current={body:text,key:await nativeAttemptKey()};
-   await session.write('p_cmt_add',commentPayload(item.pk,pending.current.body,pending.current.key));
+   if(pending.current&&(pending.current.body!==text||pending.current.parent!==parent))throw Error('Retry the previous comment or discard its pending attempt before changing text.');
+   if(!pending.current)pending.current={body:text,key:await nativeAttemptKey(),parent};
+   await session.write('p_cmt_add',commentPayload(item.pk,pending.current.body,pending.current.key,pending.current.parent));
    pending.current=null;if(!alive.current)return;setBody('');
    const latest=await session.read('p_get',{pk:item.pk});if(alive.current)changed(post(latest));
-   const p=comments(await session.read('p_cmt_list',{pk:item.pk,parent:'0'}));if(alive.current){setRows(p.items);setBefore(p.before)}
+   const p=comments(await session.read('p_cmt_list',{pk:item.pk,parent}));if(alive.current){setRows(p.items);setBefore(p.before)}
   }catch(e){fail(e)}finally{lock.current=false;if(alive.current)setBusy(false)}
  }
- return <View style={styles.fill}><View style={styles.row}><Button theme={theme} label="Back" onPress={close}/><Text style={[styles.heading,{color:theme.text}]}>Comments</Text></View>
-  <FlatList data={rows} keyExtractor={c=>c.id} renderItem={({item:c})=><View style={[styles.comment,{borderColor:theme.line}]}><Text style={{color:theme.text,fontWeight:'700'}}>@{c.username}</Text><Text style={{color:theme.text}}>{c.body}</Text></View>} ListEmptyComponent={!busy?<Text style={[styles.body,{color:theme.muted}]}>No visible comments.</Text>:null} ListFooterComponent={before?<Button theme={theme} label="More comments" disabled={busy} onPress={()=>{void load(before)}}/>:null}/>
+ return <View style={styles.fill}><View style={styles.row}><Button theme={theme} label={thread.length?"Back to parent":"Back"} disabled={busy||!!pending.current} onPress={()=>thread.length?setThread(old=>old.slice(0,-1)):close()}/><Text style={[styles.heading,{color:theme.text}]}>{thread.length?'Replies to @'+thread[thread.length-1]?.username:'Comments'}</Text></View>
+  <FlatList data={rows} keyExtractor={c=>c.id} renderItem={({item:c})=><View style={[styles.comment,{borderColor:theme.line}]}><Text style={{color:theme.text,fontWeight:'700'}}>@{c.username}</Text><Text style={{color:theme.text}}>{c.body}</Text>{c.depth<3&&<Button theme={theme} label={c.replyCount?'Replies ('+c.replyCount+')':'Reply'} disabled={busy||!!pending.current||!!body.trim()} onPress={()=>setThread(old=>[...old,c])}/>}</View>} ListEmptyComponent={!busy?<Text style={[styles.body,{color:theme.muted}]}>No visible comments.</Text>:null} ListFooterComponent={before?<Button theme={theme} label="More comments" disabled={busy} onPress={()=>{void load(before)}}/>:null}/>
   {!!error&&<Text accessibilityRole="alert" style={[styles.body,{color:theme.text}]}>{error}</Text>}
   <TextInput accessibilityLabel="Write a comment" value={body} maxLength={1000} editable={!busy} onChangeText={setBody} placeholder="Write a comment…" placeholderTextColor={theme.muted} style={[styles.input,{color:theme.text,borderColor:theme.line}]}/>
   <View style={styles.row}><Button theme={theme} label={busy?'Working…':'Send'} disabled={busy||!body.trim()} onPress={()=>{void send()}}/>{!!pending.current&&<Button theme={theme} label="Discard pending attempt" disabled={busy} onPress={()=>{pending.current=null;setBody('');setError('')}}/>}<Button theme={theme} label="Refresh" disabled={busy} onPress={()=>{void load()}}/></View>
@@ -81,6 +83,8 @@ function CommentsPane({item,session,theme,close,changed,onSessionLost}:{item:Pos
 export function FeedScreen({session,account,username,theme,initialProfile=false,onSessionLost}:Props){
  const [target,setTarget]=useState<string|null>(initialProfile?username:null),[person,setPerson]=useState<Profile|null>(null),[items,setItems]=useState<Post[]>([]),[cursor,setCursor]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[enabled,setEnabled]=useState<boolean|null>(null),[selected,setSelected]=useState<Post|null>(null),[visible,setVisible]=useState<Set<string>>(new Set());
  const serial=useRef(0),active=useRef(false),controller=useRef<AbortController|null>(null);
+ const [foreground,setForeground]=useState(AppState.currentState==='active');
+ useEffect(()=>{const sub=AppState.addEventListener('change',state=>{if(state!=='active'){serial.current++;controller.current?.abort();active.current=false;setVisible(new Set());setItems([]);setPerson(null);setSelected(null);setBusy(false)}setForeground(state==='active')});return()=>sub.remove()},[]);
  const change=useCallback((p:Post)=>setItems(old=>old.map(x=>x.pk===p.pk?p:x)),[]);
  const onVisible=useRef(({viewableItems}:{viewableItems:ViewToken[]})=>setVisible(new Set(viewableItems.filter(v=>v.isViewable).map(v=>(v.item as Post).pk)))).current;
  const config=useRef({itemVisiblePercentThreshold:15}).current;
@@ -100,7 +104,7 @@ export function FeedScreen({session,account,username,theme,initialProfile=false,
    if(id!==serial.current)return;setItems(old=>reset?result.items:mergePage(old,result.items));setCursor(result.cursor===next?null:result.cursor)
   }catch(e){if(!abort.signal.aborted)fail(e,id)}finally{if(id===serial.current){active.current=false;setBusy(false)}}
  }
- useEffect(()=>{void load(null,true);return()=>{serial.current++;controller.current?.abort();active.current=false}},[target,account]);
+ useEffect(()=>{if(foreground)void load(null,true);return()=>{serial.current++;controller.current?.abort();active.current=false}},[target,account,foreground]);
  function openProfile(u:string){setSelected(null);setTarget(u)}
  async function follow(){
   if(!person||active.current||person.blocked||person.id===Number(account))return;
@@ -108,6 +112,7 @@ export function FeedScreen({session,account,username,theme,initialProfile=false,
   try{await session.write('follow',{id:person.id,on:person.rel===0});if(id!==serial.current)return;active.current=false;await load(null,true)}
   catch(e){fail(e,id)}finally{if(id===serial.current){active.current=false;setBusy(false)}}
  }
+ if(!foreground)return <View style={styles.fill}/>;
  if(selected)return <CommentsPane key={selected.pk} item={selected} session={session} theme={theme} close={()=>setSelected(null)} changed={change} onSessionLost={onSessionLost}/>;
  return <View style={styles.fill}>
   {target&&<View style={[styles.profile,{borderColor:theme.line}]}>{!initialProfile||target!==username?<Button theme={theme} label="Back to feed" onPress={()=>setTarget(initialProfile?username:null)}/>:null}
@@ -117,7 +122,7 @@ export function FeedScreen({session,account,username,theme,initialProfile=false,
   {!!error&&<View style={styles.body}><Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text><Button theme={theme} label="Retry" disabled={busy} onPress={()=>{void load(null,true)}}/></View>}
   <FlatList key={(target||'home')+':'+account} data={items} keyExtractor={p=>p.pk} initialNumToRender={3} maxToRenderPerBatch={3} windowSize={5} viewabilityConfig={config} onViewableItemsChanged={onVisible}
    onRefresh={()=>{void load(null,true)}} refreshing={busy&&!items.length}
-   renderItem={({item})=><Card item={item} session={session} account={account} theme={theme} visible={visible.has(item.pk)} openProfile={openProfile} openComments={setSelected} change={change} onSessionLost={onSessionLost}/>}
+   renderItem={({item})=><Card item={item} session={session} account={account} theme={theme} visible={foreground&&visible.has(item.pk)} openProfile={openProfile} openComments={setSelected} change={change} onSessionLost={onSessionLost}/>}
    ListEmptyComponent={!busy&&!error&&enabled===true&&(!target||person?.canView)?<Text style={[styles.body,{color:theme.muted}]}>No posts to show.</Text>:null}
    ListFooterComponent={busy?<ActivityIndicator color={theme.accent}/>:cursor&&items.length<240?<Button theme={theme} label="Load more posts" onPress={()=>{void load(cursor)}}/>:null}
    onEndReachedThreshold={0.3} onEndReached={()=>{if(cursor&&items.length<240&&!busy&&!error)void load(cursor)}}/>

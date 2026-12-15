@@ -2,9 +2,9 @@ name: Mayuric Native checks
 on:
   push:
     branches: [main]
-    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'posts.php', 'tests/native-auth-db.php', 'tests/native-auth-http*', 'tests/native-auth-router.php']
+    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'posts.php', 'tests/native-auth-db.php', 'tests/native-auth-http*', 'tests/native-auth-router.php', 'tests/native-posts-*', 'tools/native-session-maintenance.php']
   pull_request:
-    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'posts.php', 'tests/native-auth-db.php', 'tests/native-auth-http*', 'tests/native-auth-router.php']
+    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'posts.php', 'tests/native-auth-db.php', 'tests/native-auth-http*', 'tests/native-auth-router.php', 'tests/native-posts-*', 'tools/native-session-maintenance.php']
   workflow_dispatch:
     inputs:
       native_builds:
