@@ -15,7 +15,7 @@ permissions:
   contents: read
 concurrency:
   group: mobile-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 defaults:
   run:
     working-directory: mobile
@@ -29,20 +29,15 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
-      - name: Install SDK dependencies
-        run: |
-          if test -f package-lock.json; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
-      - name: Preserve resolved lockfile before validation
+      - name: Install locked SDK dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Preserve committed lockfile for verification
         uses: actions/upload-artifact@v4
         with:
           name: mobile-bootstrap-lock
           path: mobile/package-lock.json
           if-no-files-found: error
-      - name: Verify bootstrap lock provenance
+      - name: Verify committed lock provenance
         run: |
           node -e 'const l=require("./package-lock.json"), p=require("./package.json"); if(l.lockfileVersion!==3 || Object.entries({...p.dependencies,...p.devDependencies}).some(([k,v])=>(l.packages[""].dependencies?.[k]??l.packages[""].devDependencies?.[k])!==v)) throw Error("Unexpected lock root dependencies"); for(const [k,v] of Object.entries(l.packages)) if(k && (!v.integrity || !v.resolved?.startsWith("https://registry.npmjs.org/"))) throw Error("Unverified registry entry: "+k); console.log("LOCK_PACKAGES="+Object.keys(l.packages).length)'
       - run: npm run doctor
