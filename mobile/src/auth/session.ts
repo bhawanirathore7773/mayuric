@@ -33,9 +33,9 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
   restore:()=>enqueue(async()=>{if(current)return current.account_id;const saved=await vault.read(origin);return saved?rotate(saved):null}),
   authenticate:(signup:boolean,username:string,password:string,name='')=>enqueue(async()=>{if(current||await vault.read(origin))throw new Error('Sign out of the previous account first');return adopt(pair(await request(signup?'m_signup':'m_login','POST',{}, {username,password,...(signup?{name}:{})},{})))}),
   logout:()=>enqueue(async()=>{const saved=await vault.read(origin);if(saved)await request('m_logout','POST',{}, {refresh_token:saved.refreshToken},headers(saved.accountId));await clear()}),
-  read:(action:string,params:Record<string,string>={},signal?:AbortSignal)=>enqueue(async()=>{
+  read:(action:string,params:Record<string,string>={},signal?:AbortSignal)=>{const requested=snapshot();return enqueue(async()=>{
    if(!reads.has(action)||Object.entries(params).some(([k,v])=>!keys[action]?.includes(k)||typeof v!=='string'||v.length>2048))throw new Error('Unsupported read');
-   const account=snapshot();if(!account||!current)throw new ApiError(401,'Sign in required');
+   const account=snapshot();if(!requested||!account||!current)throw new ApiError(401,'Sign in required');if(account.id!==requested.id||account.generation!==requested.generation)throw new ApiError(409,'Request no longer current');
    if(signal?.aborted)throw new ApiError(0,'Request cancelled');
    async function renew(){const saved=await vault.read(origin!);if(!saved||saved.accountId!==account!.id)throw new ApiError(401,'Sign in required');await rotate(saved)}
    if(Date.now()>=expiresAt-30000)await renew();
@@ -44,6 +44,6 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
    if(signal?.aborted||snapshot()?.generation!==account.generation)throw new ApiError(409,'Request no longer current');
    if(action==='me'&&String((data.me as {id?:unknown}|null)?.id)!==account.id){await clear();throw new ApiError(409,'Account changed')}
    return data;
-  })
+  })}
  };
 }
