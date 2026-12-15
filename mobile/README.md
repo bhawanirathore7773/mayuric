@@ -22,3 +22,7 @@ Copy .env.example to .env only for a dedicated staging host, never paste secrets
 
 ## CI
 Native workflow runs dependency-free tests, SDK alignment, TypeScript, Metro export, Android prebuild/autolink. Pushes to main that change mobile/ or its workflow run actual debug Android and unsigned iOS simulator compilation after foundation passes; alternatively dispatch native_builds=true. All jobs use the committed lockfile; the foundation artifact supplies the same bytes to the platform build jobs. Native concurrency queues newer runs rather than cancelling an active build. Builds and device acceptance are pending until observed; no release signing/deployment.
+
+## Phase 2 staging authentication
+
+Native auth is OFF unless the operator explicitly sets `define('MAYURIC_NATIVE_AUTH', true);` in the existing private staging config. HTTPS and the updated native development client are mandatory. Never enable on production before CI, staging and physical-device review. Login is separate from explicit signup; old website cookie login retains its behavior. Configure `EXPO_PUBLIC_API_ORIGIN` only for staging. No default live URL. Native login, refresh, logout and read-only me/Posts/Reels actions are wired; mutations, private media downloads, chat and uploads are not yet enabled for native clients. The next phase must add endpoint-specific contracts and explicit authorization. See PHASE2-AUTH.md.

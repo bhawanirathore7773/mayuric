@@ -1,6 +1,6 @@
 RewriteEngine On
 # Never publish source control, operator tooling, backups or private media.
-RewriteRule ^(?:tests|tools|mayuric-private|backups)(?:/|$) - [F,L,NC]
+RewriteRule ^(?:tests|tools|mobile|mayuric-private|backups)(?:/|$) - [F,L,NC]
 RewriteRule (^|/)\.(?!well-known(?:/|$)) - [F,L]
 RewriteRule ^uploads/(?:chat|posts)(?:/|$) - [F,L,NC]
 RewriteCond %{HTTPS} off

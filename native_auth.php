@@ -1,0 +1,100 @@
+<?php
+// Opt-in native authentication. Never accepts or issues browser cookies.
+if(!defined('MAYURIC_NATIVE_INTERNAL')){http_response_code(404);exit;}
+const MV_NATIVE_TTL=900;
+const MV_NATIVE_LIFETIME=2592000;
+const MV_NATIVE_READS=['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export'];
+function mv_native_guard($a,$server,$post){
+ if(!defined('MAYURIC_NATIVE_AUTH')||MAYURIC_NATIVE_AUTH!==true)err('Native authentication unavailable',503);
+ if(!mv_auth_secure()||($server['HTTP_X_MAYURIC_NATIVE']??'')!=='1'||($server['HTTP_X_REQ']??'')!=='1'||isset($server['HTTP_COOKIE'])||isset($server['HTTP_ORIGIN'])||isset($server['HTTP_SEC_FETCH_SITE']))err('Native request denied',403);
+ if(in_array($a,['m_login','m_signup','m_refresh','m_logout'],true)){if(!$post)err('POST required',405);if(isset($server['HTTP_AUTHORIZATION']))err('Unexpected authorization',400);if(!preg_match('~^application/json(?:\s*;|$)~i',(string)($server['CONTENT_TYPE']??'')))err('JSON required',415);return;}
+ if($post||!in_array($a,MV_NATIVE_READS,true))err('Native action unavailable',403);
+}
+function mv_native_body(){
+ $raw=file_get_contents('php://input',false,null,0,8193);
+ if($raw===false||strlen($raw)>8192)err('Request too large',413);
+ $in=json_decode($raw,true);if(!is_array($in)||json_last_error()!==JSON_ERROR_NONE||array_is_list($in))err('Invalid JSON',400);return $in;
+}
+function mv_native_schema(){
+ static $ready=false;if($ready)return;mv_auth_tokens_init();
+ try{q('SELECT sid FROM mv_native_sessions LIMIT 0');q('SELECT h FROM mv_native_refresh LIMIT 0');}
+ catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;
+  q("CREATE TABLE IF NOT EXISTS mv_native_sessions(sid CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,user_id INT UNSIGNED NOT NULL,anchor CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,access_h CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,access_exp BIGINT UNSIGNED NOT NULL,exp BIGINT UNSIGNED NOT NULL,KEY owner_exp(user_id,exp),KEY expiry(exp),CONSTRAINT mv_native_user_fk FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB");
+  q("CREATE TABLE IF NOT EXISTS mv_native_refresh(h CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,sid CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,spent TINYINT NOT NULL DEFAULT 0,KEY session_lookup(sid),CONSTRAINT mv_native_refresh_fk FOREIGN KEY(sid) REFERENCES mv_native_sessions(sid) ON DELETE CASCADE) ENGINE=InnoDB");
+ }$ready=true;
+}
+function mv_native_hash($token,$prefix){return is_string($token)&&preg_match('/^'.$prefix.'\.[a-f0-9]{64}$/D',$token)?hash('sha256',$token):null;}
+function mv_native_token($prefix){return $prefix.'.'.bin2hex(random_bytes(32));}
+function mv_native_account($expected,$uid){if(!is_string($expected)||$expected!==(string)$uid)err('Account changed. Refresh and try again.',409);}
+function mv_native_drop($sid,$anchor){q('DELETE FROM tokens WHERE h=?',[$anchor]);q('DELETE FROM mv_native_sessions WHERE sid=?',[$sid]);}
+function mv_native_prune_user($uid){foreach(q('SELECT s.sid,s.anchor FROM mv_native_sessions s LEFT JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id AND t.exp>UNIX_TIMESTAMP() WHERE s.user_id=? AND (s.exp<=UNIX_TIMESTAMP() OR t.h IS NULL) LIMIT 25',[$uid])->fetchAll() as $row)mv_native_drop($row['sid'],$row['anchor']);}
+function mv_native_issue($uid){
+ // Caller holds the user row lock; password changes use that same lock.
+ mv_native_prune_user($uid);
+ if((int)q('SELECT COUNT(*) FROM mv_native_sessions WHERE user_id=?',[$uid])->fetchColumn()>=20)err('Device session limit reached',409);
+ $sid=bin2hex(random_bytes(16));$anchor=bin2hex(random_bytes(32));$at=mv_native_token('a');$rt=mv_native_token('r');
+ // Anchor is a random hash with no disclosed preimage; cannot be used as a legacy cookie.
+ q('INSERT INTO tokens(h,user_id,exp) VALUES(?,?,UNIX_TIMESTAMP()+'.MV_NATIVE_LIFETIME.')',[$anchor,$uid]);
+ q('INSERT INTO mv_native_sessions(sid,user_id,anchor,access_h,access_exp,exp) VALUES(?,?,?,?,UNIX_TIMESTAMP()+'.MV_NATIVE_TTL.',UNIX_TIMESTAMP()+'.MV_NATIVE_LIFETIME.')',[$sid,$uid,$anchor,mv_native_hash($at,'a')]);
+ q('INSERT INTO mv_native_refresh(h,sid) VALUES(?,?)',[mv_native_hash($rt,'r'),$sid]);
+ return ['account_id'=>(string)$uid,'access_token'=>$at,'refresh_token'=>$rt,'expires_in'=>MV_NATIVE_TTL];
+}
+function mv_native_login($in,$signup){
+ global $db;
+ $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null,$signup);
+ if(!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');
+ $ip=$_SERVER['REMOTE_ADDR']??'';
+ if($signup){rl('su:'.$ip,10,3600);$name=is_string($in['name']??null)?trim($in['name']):'';if($name===''||mb_strlen($name)>40)err('Enter your name (max 40 characters)');}
+ else{rl('lg:'.$ip,40,600);rl('lu:'.$un,12,600);}
+ mv_native_schema();
+ // Verify expensive hash outside the row lock, then compare the exact verified hash under lock.
+ $row=$signup?null:q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch();
+ if(!$signup&&(!$row||!password_verify($pw,$row['pass']))){if(!$row)password_verify($pw,'$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.');usleep(150000);err('Invalid username or password',401);}
+ $newHash=$signup?password_hash($pw,PASSWORD_DEFAULT):null;
+ $db->beginTransaction();
+ try{
+  if($signup){
+   try{q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$name,$newHash]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}
+   $uid=(int)$db->lastInsertId();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+  }else{$uid=(int)$row['id'];$hash=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();if(!is_string($hash)||!hash_equals($row['pass'],$hash))err('Please log in again',401);}
+  $result=mv_native_issue($uid);$db->commit();
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+ if($signup){try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$uid]);}catch(Throwable $e){}}
+ return $result;
+}
+function mv_native_refresh($raw,$expected,$logout=false){
+ global $db;$hash=mv_native_hash($raw,'r');if(!$hash)err('Invalid refresh credential',401);
+ mv_native_schema();rl('native-refresh-ip:'.($_SERVER['REMOTE_ADDR']??''),120,60);
+ $hint=q('SELECT s.user_id,s.sid FROM mv_native_refresh r JOIN mv_native_sessions s ON s.sid=r.sid WHERE r.h=?',[$hash])->fetch();
+ if(!$hint){if($logout)return ['ok'=>true];err('Sign in required',401);}
+ $uid=(int)$hint['user_id'];mv_native_account($expected,$uid);rl('native-refresh-user:'.$uid,60,60);
+ $db->beginTransaction();
+ try{
+  if(!q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn())err('Sign in required',401);
+  $row=q('SELECT s.*,r.spent,UNIX_TIMESTAMP() now_ts FROM mv_native_sessions s JOIN mv_native_refresh r ON r.sid=s.sid WHERE s.sid=? AND s.user_id=? AND r.h=? FOR UPDATE',[$hint['sid'],$uid,$hash])->fetch();
+  if(!$row){$db->commit();if($logout)return ['ok'=>true];err('Sign in required',401);}
+  $valid=(int)$row['exp']>(int)$row['now_ts']&&mv_auth_token_user($row['anchor'])===$uid;
+  if($logout||!$valid||(int)$row['spent']!==0){
+   mv_native_drop($row['sid'],$row['anchor']);$db->commit();if($logout)return ['ok'=>true];err('Sign in required',401);
+  }
+  if((int)q('SELECT COUNT(*) FROM mv_native_refresh WHERE sid=?',[$row['sid']])->fetchColumn()>=4096){mv_native_drop($row['sid'],$row['anchor']);$db->commit();err('Sign in required',401);}
+  $at=mv_native_token('a');$rt=mv_native_token('r');$ttl=min(MV_NATIVE_TTL,(int)$row['exp']-(int)$row['now_ts']);
+  q('UPDATE mv_native_refresh SET spent=1 WHERE h=?',[$hash]);
+  q('INSERT INTO mv_native_refresh(h,sid) VALUES(?,?)',[mv_native_hash($rt,'r'),$row['sid']]);
+  q('UPDATE mv_native_sessions SET access_h=?,access_exp=UNIX_TIMESTAMP()+? WHERE sid=?',[mv_native_hash($at,'a'),$ttl,$row['sid']]);
+  $db->commit();return ['account_id'=>(string)$uid,'access_token'=>$at,'refresh_token'=>$rt,'expires_in'=>$ttl];
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+}
+function mv_native_access($header,$expected){
+ if(!is_string($header)||!preg_match('/^Bearer (a\.[a-f0-9]{64})$/D',$header,$m))err('Sign in required',401);
+ mv_native_schema();
+ $uid=(int)q('SELECT s.user_id FROM mv_native_sessions s JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id JOIN users u ON u.id=s.user_id WHERE s.access_h=? AND s.access_exp>UNIX_TIMESTAMP() AND s.exp>UNIX_TIMESTAMP() AND t.exp>UNIX_TIMESTAMP()',[mv_native_hash($m[1],'a')])->fetchColumn();
+ if(!$uid)err('Sign in required',401);mv_native_account($expected,$uid);return $uid;
+}
+function mv_native_dispatch($a,$in,$server){
+ if($a==='m_login'||$a==='m_signup')out(mv_native_login($in,$a==='m_signup'));
+ if($a==='m_refresh'||$a==='m_logout')out(mv_native_refresh($in['refresh_token']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null,$a==='m_logout'));
+ $uid=mv_native_access($server['HTTP_AUTHORIZATION']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null);
+ if(str_starts_with($a,'p_'))mv_native_account($server['HTTP_X_POSTS_ACCOUNT']??null,$uid);
+ return $uid;
+}

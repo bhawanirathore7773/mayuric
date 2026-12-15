@@ -6,3 +6,7 @@
 - Read-only artifact recovery workflow 49477845074 on isolated branch native/lock-recovery-49477573452 reproduced exact bytes; not merged into main. No write permission or credential changes.
 - Main now requires npm ci and queues later native CI runs rather than cancelling ongoing native compilation. Verify both platform build jobs at the committed-lock revision before starting Phase 2. Physical-device testing and signed app builds remain pending.
 - Existing PHP, PWA and deployment inventory untouched. No deployment.
+
+## Final automated acceptance
+
+Both runs 49477573452 and 49477995084 completed successfully (foundation, Android debug APK, unsigned iOS simulator; 6/6). The latter used committed lock 29d6660. Physical device/signed release testing is pending. Web CI 49477995089 separately failed because release inventory did not classify mobile/.env.example; Phase 2 corrects mobile source exclusion and denies mobile/ in Apache.

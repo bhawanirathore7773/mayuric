@@ -2,7 +2,7 @@ name: Mayuric Native checks
 on:
   push:
     branches: [main]
-    paths: ['mobile/**', '.github/workflows/mobile-checks.yml']
+    paths: ['mobile/**', '.github/workflows/mobile-checks.yml', 'native_auth.php', 'api.php', 'auth_security.php', 'tests/native-auth-db.php']
   pull_request:
     paths: ['mobile/**', '.github/workflows/mobile-checks.yml']
   workflow_dispatch:
@@ -20,6 +20,28 @@ defaults:
   run:
     working-directory: mobile
 jobs:
+  auth-db:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci_disposable_only
+          MYSQL_DATABASE: mayuric_native_ci
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci_disposable_only"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native PHP auth regression (disposable DB)
+        working-directory: .
+        env:
+          MV_NATIVE_TEST: DISPOSABLE
+        run: php -l api.php && php -l native_auth.php && php tests/native-auth-db.php
   foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 20

@@ -10,7 +10,7 @@ export class ApiError extends Error {
   constructor(status: number, message: string) { super(message); this.status=status; this.name = 'ApiError'; }
 }
 // Transport must enforce HTTPS, no cross-origin redirect and server-authenticated
-// session. Phase 1 does NOT supply a credential-bearing transport.
+// session. Native authenticated reads use createSession and the platform HTTPS bridge.
 export function createApiClient(rawOrigin: string, transport: Transport, snapshot: Snapshot) {
   const origin = normalizeOrigin(rawOrigin);
   if (!origin) throw new Error('API origin not configured');

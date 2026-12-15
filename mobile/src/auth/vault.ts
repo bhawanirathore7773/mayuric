@@ -17,4 +17,4 @@ export const sessionVault = {
   },
   async clear() { await SecureStore.deleteItemAsync(key,options); }
 };
-// Not wired to login in Phase 1; implement serialized session lifecycle in Phase 2.
+// All session lifecycle operations are serialized by createSession.

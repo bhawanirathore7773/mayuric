@@ -4,8 +4,12 @@ ini_set('display_errors',0);
 ini_set('session.gc_maxlifetime',2592000);
 ini_set('session.use_strict_mode','1');ini_set('session.use_only_cookies','1');ini_set('session.use_trans_sid','0');
 define('MAYURIC_AUTH',true);require __DIR__.'/auth_security.php';
-session_set_cookie_params(['lifetime'=>2592000,'path'=>'/','httponly'=>true,'samesite'=>'Lax','secure'=>mv_auth_secure()]);
-session_start();
+// A native request is isolated from the browser cookie/session path.
+$mvNativeRequest=isset($_SERVER['HTTP_X_MAYURIC_NATIVE'])||preg_match('/^Bearer(?:\s|$)/i',(string)($_SERVER['HTTP_AUTHORIZATION']??''))===1||(is_string($_GET['a']??null)&&str_starts_with($_GET['a'],'m_'));
+if(!$mvNativeRequest){
+ session_set_cookie_params(['lifetime'=>2592000,'path'=>'/','httponly'=>true,'samesite'=>'Lax','secure'=>mv_auth_secure()]);
+ session_start();
+}
 header('Content-Type: application/json');header('Cache-Control: private, no-store');header('Cross-Origin-Resource-Policy: same-origin');
 function out($d,$c=200){http_response_code($c);echo json_encode($d);exit;}
 function err($m,$c=400){global $db;if(isset($db)&&$db->inTransaction())$db->rollBack();out(['error'=>$m],$c);}
@@ -187,6 +191,12 @@ function push_to($to){ // wake-up push (no payload): service worker fetches the 
 }
 $a=$_GET['a']??'';if(!is_string($a))err('Invalid action');$post=$_SERVER['REQUEST_METHOD']==='POST';
 mv_auth_guard($a,$_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');
+if($mvNativeRequest){
+ define('MAYURIC_NATIVE_INTERNAL',true);require __DIR__.'/native_auth.php';
+ mv_native_guard($a,$_SERVER,$post);
+ $in=$post?mv_native_body():[];
+ $uid=mv_native_dispatch($a,$in,$_SERVER);
+}else{
 // The chunk transport has one fixed upper bound; do not buffer an arbitrary JSON body.
 if($post&&$a==='s_upload_chunk'){
  $cap=720896;$raw=file_get_contents('php://input',false,null,0,$cap+1);
@@ -202,6 +212,7 @@ if($auth){
 }else{
  // Keep an active anonymous PHP session for login; never promote an unbound UID.
  $_SESSION=[];if(isset($_COOKIE['gs_rt']))mv_auth_cookie('gs_rt','',1);
+}
 }
 // Optional consistency assertion for updated browser clients; auth still comes from the session.
 // Posts clients also call legacy chat/share actions; reject stale assertions before dispatch.
@@ -251,7 +262,7 @@ if($a==='logout'){
  mv_auth_clear_session();out(['ok'=>1]);
 }
 if(!$uid){if($a==='me')out(['me'=>null]);err('Please log in',401);}
-if($a!=='password')session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
+if($a!=='password'&&session_status()===PHP_SESSION_ACTIVE)session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
 define('MAYURIC_MEDIA',true);require __DIR__.'/legacy_media.php';
