@@ -457,3 +457,5 @@ const reelShortcut=new Function(section('function reelShortcut(','function reels
 
 const exportOptions=new Function(section('function reelExportOptions(','function reelDataExport(')+';return reelExportOptions')()();
 assert.equal(exportOptions.length,16);assert.equal(new Set(exportOptions.map(x=>x[0])).size,16);assert.deepEqual(exportOptions[2],['creator_stats','Creator statistics']);assert.deepEqual(exportOptions[3],['watches','Watch history']);assert.deepEqual(exportOptions[15],['reports','Reports I submitted']);console.log('PASS Reel export labels match all 16 account-data sections');
+
+{const {reelEditValidLayers}=new Function(section('function reelEditPresets(','function reelLocalSupported(')+';return {reelEditValidLayers}')();const layer={kind:'text',text:'Test',font:'sans-serif',color:'#ffffff',background:false,x:.5,y:.5,start:0,end:1};assert(reelEditValidLayers([{...layer,size:2}]));assert(!reelEditValidLayers([{...layer,size:3}]));assert(!reelEditValidLayers([{...layer,size:NaN}]));console.log('PASS Reel text size validation and legacy default');}

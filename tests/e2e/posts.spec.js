@@ -1215,3 +1215,10 @@ test('Phase 8.3 optional wellbeing preferences are isolated and accessible',asyn
   try{await req(page.context(),'p_wellbeing_set',{data:{memories:false,prompts:false,hide_counts:false,reminder:0}})}finally{if(other)await other.close();networkFixture('reels-disable')}
  }
 });
+
+
+test('Gallery-first Reel opens native picker from Create and previews standard MP4 without server conversion',async({page})=>{
+ const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-gallery-'));
+ try{networkFixture('reels-enable');await uiLogin(page);const file=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=blue:s=320x480:r=24:d=2','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);let remote=0;page.on('request',r=>{if(/[?&]a=p_reel_(?:import|render)(?:&|$)/.test(r.url()))remote++});await page.getByRole('button',{name:'Create',exact:true}).click();const chooserPromise=page.waitForEvent('filechooser');await page.getByRole('dialog',{name:'Create',exact:true}).getByRole('button',{name:'Reel',exact:true}).click();const chooser=await chooserPromise;expect(await chooser.element().getAttribute('accept')).toContain('image/*');await chooser.setFiles(file);const studio=page.locator('section.mp-reel-studio');await expect(studio.getByRole('heading',{name:'Edit reel'})).toBeVisible();await expect(studio.getByLabel('Local Reel preview')).toBeVisible();expect(remote).toBe(0);await studio.getByRole('button',{name:'Next →',exact:true}).click();await studio.getByRole('button',{name:'Discard draft',exact:true}).click();await studio.getByRole('button',{name:'Discard',exact:true}).click();await expect(studio).toHaveCount(0);
+ }finally{networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+});
