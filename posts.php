@@ -2578,6 +2578,31 @@ function p_reel_purge_references($ids){
 }
 // Operator-only orphan discovery. A missing user is a candidate, not authorization
 // to delete an active account. Requires non-recycled IDs and a frozen write window to apply.
+// Only structured creator exclusions carry a recoverable user identity. Opaque
+// Reel/audio keys without surviving ownership evidence must not be guessed.
+function p_deleted_creator_ref($item){
+ if(!is_array($item)||($item['scope']??null)!=='creator')return null;
+ $value=$item['value']??null;if(!is_string($value)&&!is_int($value))return null;
+ $value=(string)$value;if(!preg_match('/^[1-9][0-9]{0,18}$/D',$value)||filter_var($value,FILTER_VALIDATE_INT)===false)return null;
+ return (int)$value;
+}
+function p_deleted_creator_ref_pages(){
+ $after='';do{
+  $rows=q("SELECT k,v FROM settings WHERE k LIKE 'mra:%' AND k>? ORDER BY k LIMIT 200",[$after])->fetchAll();
+  foreach($rows as $row){$after=$row['k'];$prefs=json_decode($row['v'],true);if(!is_array($prefs['excluded']??null))continue;yield $prefs['excluded'];}
+ }while(count($rows)===200);
+}
+function p_deleted_json_creator_candidates($after,$limit){
+ $out=[];foreach(p_deleted_creator_ref_pages() as $items){
+  $ids=[];foreach($items as $item){$id=p_deleted_creator_ref($item);if($id!==null&&$id>$after)$ids[$id]=true;}
+  foreach(array_chunk(array_keys($ids),200) as $chunk){
+   $ph=implode(',',array_fill(0,count($chunk),'?'));$live=q("SELECT id FROM users WHERE id IN ($ph)",$chunk)->fetchAll(PDO::FETCH_COLUMN);
+   foreach(array_diff($chunk,$live) as $id)$out[(int)$id]=true;
+  }
+  if(count($out)>$limit){$keys=array_keys($out);sort($keys,SORT_NUMERIC);$out=array_fill_keys(array_slice($keys,0,$limit),true);}
+ }
+ return array_keys($out);
+}
 function p_deleted_account_candidates($after=0,$limit=25){
  if(PHP_SAPI!=='cli'||!p_migration_ready()||!is_int($after)||$after<0||!is_int($limit)||$limit<1||$limit>25)throw new RuntimeException('Invalid deleted-account scan');
  $sources=[];
@@ -2591,6 +2616,7 @@ function p_deleted_account_candidates($after=0,$limit=25){
  $sources[]=['notifs','user_id',$notificationFilter];$sources[]=['notifs','actor',$notificationFilter];
  $ids=[];foreach($sources as $source){[$table,$column]=$source;$filter=$source[2]??'1=1';foreach(q("SELECT DISTINCT t.$column AS orphan_id FROM $table t LEFT JOIN users u ON u.id=t.$column WHERE t.$column>? AND u.id IS NULL AND ($filter) ORDER BY t.$column LIMIT $limit",[$after])->fetchAll(PDO::FETCH_COLUMN) as $id){if(filter_var($id,FILTER_VALIDATE_INT)!==false)$ids[(int)$id]=true;}}
  foreach(q("SELECT DISTINCT CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED) AS orphan_id FROM settings s LEFT JOIN users u ON u.id=CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED) WHERE s.k REGEXP '^(mpn|mprn|mra):[1-9][0-9]{0,18}$' AND CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED)>? AND u.id IS NULL ORDER BY orphan_id LIMIT $limit",[$after])->fetchAll(PDO::FETCH_COLUMN) as $id){if(filter_var($id,FILTER_VALIDATE_INT)!==false)$ids[(int)$id]=true;}
+ foreach(p_deleted_json_creator_candidates($after,$limit) as $id)$ids[$id]=true;
  $out=array_keys($ids);sort($out,SORT_NUMERIC);return array_slice($out,0,$limit);
 }
 function p_deleted_account_guard($target){
@@ -2608,6 +2634,7 @@ function p_deleted_account_preview($target){
  foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_audio_saves','mv_post_wellbeing','mv_post_discovery','mv_post_tag_policy','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags','mv_post_hidden','mv_post_prefs','mv_post_voice_policy','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' WHERE user_id=?',[$target])->fetchColumn();
  foreach(['mv_post_reel_meta','mv_post_reel_stats','mv_post_audio','mv_post_audio_uses','mv_post_reel_milestones'] as $table)$counts[$table]=(int)q('SELECT COUNT(*) FROM '.$table.' x JOIN mv_posts p ON p.id=x.post_id WHERE p.user_id=?',[$target])->fetchColumn();
  $counts['owned_and_historical_post_keys']=count(p_deleted_account_post_keys($target));
+ $counts['creator_json_refs']=0;foreach(p_deleted_creator_ref_pages() as $items)foreach($items as $item)if(p_deleted_creator_ref($item)===$target)$counts['creator_json_refs']++;
  $counts['audio_source_references']=(int)q('SELECT COUNT(*) FROM mv_post_audio_uses x JOIN mv_posts p ON p.id=x.source_id WHERE p.user_id=?',[$target])->fetchColumn();
  $counts['watch_checkpoints']=(int)q('SELECT COUNT(*) FROM mv_post_reel_stat_watches x JOIN mv_post_reel_watches w ON w.session_key=x.session_key WHERE w.user_id=?',[$target])->fetchColumn();
  $counts['own_preferences']=(int)q('SELECT COUNT(*) FROM settings WHERE k IN (?,?,?)',[p_notif_pref_key($target),p_reel_control_key($target),p_reel_milestone_pref_key($target)])->fetchColumn();
@@ -2640,8 +2667,8 @@ function p_deleted_account_cleanup($target){
   foreach(q("SELECT k,v FROM settings WHERE k LIKE 'mra:%' AND k<>? FOR UPDATE",[p_reel_control_key($target)])->fetchAll() as $row){
    $prefs=json_decode($row['v'],true);if(!is_array($prefs)||!is_array($prefs['excluded']??null))continue;
    $before=count($prefs['excluded']);$prefs['excluded']=array_values(array_filter($prefs['excluded'],function($item)use($target,$ownedSet){
-    $scope=$item['scope']??null;$value=(string)($item['value']??'');
-    return !(($scope==='creator'&&$value===(string)$target)||($scope==='reel'&&isset($ownedSet[$value]))||($scope==='audio'&&str_starts_with($value,'original:')&&isset($ownedSet[substr($value,9)])));
+    $scope=$item['scope']??null;$raw=$item['value']??null;$value=is_string($raw)||is_int($raw)?(string)$raw:'';
+    return !(p_deleted_creator_ref($item)===$target||($scope==='reel'&&isset($ownedSet[$value]))||($scope==='audio'&&str_starts_with($value,'original:')&&isset($ownedSet[substr($value,9)])));
    }));
    if(count($prefs['excluded'])!==$before)q('UPDATE settings SET v=? WHERE k=?',[json_encode($prefs,JSON_THROW_ON_ERROR),$row['k']]);
   }

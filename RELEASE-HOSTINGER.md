@@ -315,3 +315,5 @@ Baseline 4ec6b58: all six jobs passed, 256 browser passes/28 skips; actual Tier 
 Public bundle now includes reels.js and reels.css alongside posts.js/css and index.html. Use immutable inventory; preserve existing private config and files. Update all matched assets together. Run orphan scan only on approved private CLI with MV_APP_DIR/MV_EXPECT_DB; apply only under maintenance write freeze and verified non-recycled IDs. No deployment performed.
 
 Stateful component follow-up: matched public assets posts.js V176, reels.js V2, reels-studio.js V1 and index.html, plus posts.php. reels.css unchanged. New studio module is included in immutable inventory and preflight. Keep private tools private. No schema change; no deployment. Verify all CI and staging gates before uploading.
+
+Viewer/timeline follow-up: matched public bundle posts.js V177, reels.js V2, reels-studio.js V2, reels-viewer.js V1, index.html and posts.php. Inventory and preflight include viewer module. No schema migration. Keep private CLI scripts private; no deployment until CI and staging gates pass.

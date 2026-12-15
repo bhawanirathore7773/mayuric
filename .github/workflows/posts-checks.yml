@@ -39,6 +39,7 @@ jobs:
           node --check posts.js
           node --check reels.js
           node --check reels-studio.js
+          node --check reels-viewer.js
           node --check sw.js
           node tests/client-security.js
           node tests/publish-client.js

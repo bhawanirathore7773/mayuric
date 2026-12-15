@@ -1105,6 +1105,19 @@ check((int)q('SELECT moderator FROM mv_post_review_log WHERE case_key=?',[$audit
 check(q('SELECT 1 FROM mv_post_reports WHERE reporter=970 AND target_type=0 AND target_id=?',[$postTarget])->fetchColumn(),'Unrelated post report preserved');
 q('DELETE FROM mv_post_reports WHERE reporter=970 AND target_type=0 AND target_id=?',[$postTarget]);
 q('DELETE FROM mv_post_review_log WHERE case_key=?',[$auditKey]);
+// JSON-only creator references are discoverable without a direct user-linked row.
+$jsonOnly=9876510;$savedPrefs=p_reel_control_read(971);$jsonPrefs=$savedPrefs;
+$jsonPrefs['excluded'][]=['scope'=>'creator','value'=>(string)$jsonOnly,'label'=>'@deleted'];
+$jsonPrefs['excluded'][]=['scope'=>'topic','value'=>(string)$jsonOnly,'label'=>'same digits, different type'];
+$jsonPrefs['excluded'][]=['scope'=>'creator','value'=>'970','label'=>'live'];
+q('INSERT INTO settings(k,v) VALUES(?,?) ON DUPLICATE KEY UPDATE v=VALUES(v)',[p_reel_control_key(971),json_encode($jsonPrefs,JSON_THROW_ON_ERROR)]);
+check(p_deleted_account_candidates($jsonOnly-1,1)===[$jsonOnly],'JSON-only creator reference found; typed candidate and cursor respected');
+check(p_deleted_account_preview($jsonOnly)['direct_rows']['creator_json_refs']===1,'JSON-only preview count');
+p_deleted_account_cleanup($jsonOnly);p_deleted_account_cleanup($jsonOnly);
+$expected=$jsonPrefs;array_splice($expected['excluded'],count($savedPrefs['excluded']),1);
+check(p_reel_control_read(971)===$expected,'JSON cleanup preserves topic and live creator exclusions');
+check(!in_array($jsonOnly,p_deleted_account_candidates($jsonOnly-1),true),'JSON-only reconciliation is idempotent');
+q('UPDATE settings SET v=? WHERE k=?',[json_encode($savedPrefs,JSON_THROW_ON_ERROR),p_reel_control_key(971)]);
 
 check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$refToken])->fetchColumn(),'Deleted source invalidates other account discovery reference');
 check($preview['direct_rows']['owned_and_historical_post_keys']===2,'Preview includes purged receipt but excludes cancelled and reused keys');
