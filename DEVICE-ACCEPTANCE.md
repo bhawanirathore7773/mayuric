@@ -34,3 +34,14 @@ For every device/run: commit SHA, test date, device model, OS build, browser ver
 ## Automated evidence and release gate
 
 Run all four CI browser projects and PHP/static tests at the same SHA. CI uses synthetic files, fake camera where supported, simulated lifecycle events and desktop Chromium memory instrumentation. Record exact skip/fallback reasons; do not convert failures to skips. Physical checklist, real weak-network measurements, OS background and real camera/codec validation remain release gates. Do not mark a device passed until its evidence is recorded.
+
+## Remaining manual release gates — CI 49442692330 follow-up
+
+All items below are UNVERIFIED; record candidate full SHA, device/browser/OS, Tier A/B, network, date, result and evidence for each. Do not enable production flags or deploy on the basis of this list.
+
+- [ ] Physical iOS Safari and installed PWA: silent switch, muted autoplay/unmute, swipe, comments/share close and exact playback/seek restoration, background/foreground, camera permission denial and late return, picker, local export or explicit supported fallback.
+- [ ] Physical Android Chrome/PWA and low-memory phone: repeat 200 swipes, inspect native memory and heat, no stuck playback, correct video release, interrupted uploads, camera and permission recovery, network offline/reconnect and slow data.
+- [ ] VoiceOver/TalkBack and external keyboard: focus after sheet closure and clip reorder, seek slider stays on current Reel, up/down/J/K, play/mute/like/comments, announcements, captions, reduced motion, contrast and readable controls.
+- [ ] Hostinger isolated staging: verify exact approved manifest, actual PHP web-SAPI, DB/version/permissions, HTTPS/rewrite and private media paths; rehearse backups and byte restoration, V25 preflight/migrate/check, feature flags default off, rollback and forward recovery; do not reuse production credentials or data without approval.
+- [ ] Tier A no-renderer behavior and Tier B isolated FFmpeg/ASR real media/codec capability, disk limits and rights; validate no unlicensed catalogue assets; independent security/secret-history review, legacy deletion lifecycle ownership and privacy acceptance.
+- [ ] Final operator sign-off with all six CI jobs green for the exact candidate, explicit disposition of capability skips, manual evidence and approved deployment window. Production remains unchanged.

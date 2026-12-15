@@ -864,3 +864,9 @@ Runtime baseline: `aa405eb1880cc186282217509e79c2fac42dd254`. Run 49440956220: s
 ### Still requires real-device / production QA
 - Fresh all-green matrix, physical devices/assistive technology, actual Hostinger staging and backup restore, real media codec/device/network performance, independent security and rights verification. Opaque orphan keys without ownership evidence and full external legacy account deletion remain documented limitations.
 - Release HOLD. Do not deploy.
+
+## CI 49442692330 — immutable candidate verification
+
+Commit `2e89e86688f17f56bd4430f307e3dc92ae362851` matched main and all 32 runtime SHA256 hashes matched the previous manifest. Static and disposable database/Apache checks passed. Firefox 62 passed/10 skipped, Android 64 passed/8 skipped, WebKit 62 passed/10 skipped, Chromium 71 passed/1 failed. Total 259 passed, 28 skipped, 1 failed; five of six jobs green. Corrected missing-viewer regression passed WebKit, Firefox and Android. Chromium 200 selections completed (97,014 ms; max 4 videos/7 cards; preloaded P95 56.9 ms, cold P95 120.8 ms); later seek-slider keyboard assertion failed after comments sheet close (selected key differed from original). No evidence that the exact root cause is known. The test now explicitly waits for the original selection and enabled slider, focuses without programmatic scrolling, checks actual focus and asserts selection after the key and animation frames. This preserves the keyboard no-navigation invariant without weakening its expected value. New CI required. No runtime changes, no deployment. Release HOLD.
+
+Database P95 ms before/after: feed page 36.562/35.209, event batch 22.704/16.015, watch ingest 6.320/5.780, Range 4.013/4.375; feed start 620.122/619.747. Disposable CI only. Frontend 902790 raw / 264549 gzip bytes. The 32-file runtime manifest remains identical; approve a new exact commit only after fresh CI and manual acceptance. See DEVICE-ACCEPTANCE.md for remaining gates.

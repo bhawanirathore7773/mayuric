@@ -671,7 +671,18 @@ test('Reel playback stress: measured preloaded frame, 200 selections, retry and 
   await page.keyboard.press('c');const sheet=page.getByRole('dialog',{name:'Comments'});await expect(sheet).toBeVisible();
   expect(await audit('dialog[open]')).toEqual([]);
   await page.keyboard.press('Escape');await expect(sheet).toHaveCount(0);await expect(scroll).toBeFocused();
-  const slider=keyCard.getByRole('slider',{name:'Seek reel'});await slider.focus();await page.keyboard.press('ArrowDown');expect(await selected()).toBe(oldPk);
+  // Sheet closure and media reauthorization are asynchronous. Do not send a
+  // page-level key until the enabled slider actually owns focus.
+  const slider=keyCard.getByRole('slider',{name:'Seek reel'});
+  await expect.poll(selected).toBe(oldPk);
+  await expect(slider).toBeEnabled();
+  await slider.evaluate(el=>el.focus({preventScroll:true}));
+  await expect(slider).toBeFocused();
+  expect(await selected()).toBe(oldPk);
+  await slider.press('ArrowDown');
+  // Observe through scroll/IntersectionObserver delivery, not just the key event.
+  await scroll.evaluate(async el=>{for(let i=0;i<4;i++)await new Promise(requestAnimationFrame)});
+  expect(await selected()).toBe(oldPk);
   await scroll.focus();await page.emulateMedia({reducedMotion:'no-preference'});
   // Kill only one real Reel media URL; all auth/source requests stay real.
   const failed=await scroll.evaluate(el=>{const children=[...el.children].filter(x=>x.dataset.pk),at=children.findIndex(x=>Math.abs(x.getBoundingClientRect().top-el.getBoundingClientRect().top)<5);return children[at+1]?.dataset.pk});
