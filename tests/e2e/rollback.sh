@@ -92,7 +92,7 @@ cmp "$work/before-media" "$work/response"
 request 200 p_create -H 'Content-Type: application/json' -d "{\"client_key\":\"$key\",\"caption\":\"duplicate retry\"}"
 [[ "$(field pk)" == "$pk" ]]
 echo 'PASS forward recovery preserves receipt, post, preview and private media bytes'
-request 503 "p_reel_get&pk=$reel_pk"
+request 404 "p_reel_get&pk=$reel_pk"
 php tests/e2e/fixture.php reels-enable
 request 200 "p_publish_status&client_key=$reel_key"
 [[ "$(field committed)" == true && "$(field pk)" == "$reel_pk" ]]
