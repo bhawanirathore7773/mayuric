@@ -29,19 +29,29 @@ jobs:
         with:
           node-version: '22'
       - run: npm test
-      - name: Install SDK dependencies (bootstrap until lock reviewed)
-        run: npm install --no-audit --no-fund
+      - name: Install SDK dependencies
+        run: |
+          if test -f package-lock.json; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Preserve resolved lockfile before validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-bootstrap-lock
+          path: mobile/package-lock.json
+          if-no-files-found: error
+      - name: Verify bootstrap lock provenance
+        run: |
+          node -e 'const l=require("./package-lock.json"), p=require("./package.json"); if(l.lockfileVersion!==3 || Object.entries({...p.dependencies,...p.devDependencies}).some(([k,v])=>(l.packages[""].dependencies?.[k]??l.packages[""].devDependencies?.[k])!==v)) throw Error("Unexpected lock root dependencies"); for(const [k,v] of Object.entries(l.packages)) if(k && (!v.integrity || !v.resolved?.startsWith("https://registry.npmjs.org/"))) throw Error("Unverified registry entry: "+k); console.log("LOCK_PACKAGES="+Object.keys(l.packages).length)'
       - run: npm run doctor
       - run: npm run typecheck
       - run: npm run bundle
       - name: Android generated project and module registration
         run: npx expo prebuild --platform android --no-install && test -f android/app/build.gradle && npx expo-modules-autolinking resolve --platform android > /tmp/mayuric-autolink.json && grep -q MayuricMediaModule /tmp/mayuric-autolink.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mobile-bootstrap-lock
-          path: mobile/package-lock.json
   android-debug:
-    if: github.event_name == 'workflow_dispatch' && inputs.native_builds
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.native_builds)
     needs: foundation
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -61,8 +71,13 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx expo prebuild --platform android --no-install
       - run: cd android && ./gradlew :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mayuric-android-debug
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
   ios-simulator:
-    if: github.event_name == 'workflow_dispatch' && inputs.native_builds
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.native_builds)
     needs: foundation
     runs-on: macos-26
     timeout-minutes: 60
