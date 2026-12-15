@@ -2,8 +2,16 @@ const {test,expect}=require('@playwright/test');
 const crypto=require('node:crypto');
 const base='http://127.0.0.1:8765',password='Disposable!123';
 const key=()=>crypto.randomBytes(16).toString('hex');
-async function call(ctx,a,{data,params={},status=200,multipart,headers={}}={}){
+const testAccountIds=new WeakMap();
+async function call(ctx,a,{data,params={},status=200,multipart,headers={},accountHeader=true}={}){
  const url='/api.php?'+new URLSearchParams({a,...params}),opts={headers:{'X-Req':'1',...headers}};
+ // Test the actual authenticated account assertion. Cache only per test context;
+ // explicitly bypass for negative missing-header tests.
+ if(['login','signup','logout'].includes(a))testAccountIds.delete(ctx);
+ if(accountHeader&&a.startsWith('p_')&&(data!==undefined||multipart)&&!Object.hasOwn(headers,'X-Posts-Account')){
+  if(!testAccountIds.has(ctx)){const identity=await ctx.request.get('/api.php?a=me');const info=await identity.json();if(info.me?.id)testAccountIds.set(ctx,String(info.me.id));}
+  if(testAccountIds.has(ctx))opts.headers['X-Posts-Account']=testAccountIds.get(ctx);
+ }
  const r=data!==undefined||multipart?await ctx.request.post(url,{...opts,...(multipart?{multipart}:{data})}):await ctx.request.get(url,opts);
  expect(r.status(),a+(r.status()!==status?': '+await r.text():'' )).toBe(status);return r;
 }

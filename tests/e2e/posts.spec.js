@@ -7,8 +7,16 @@ const networkFixture=(...args)=>require('node:child_process').execFileSync('php'
 const networkStatus=()=>JSON.parse(networkFixture('reel-network-status'));
 test.beforeEach(()=>{networkFixture('test-rate-boundary');networkFixture('reel-network-clear')});
 const apiUrl=(a,params={})=>'/api.php?'+new URLSearchParams({a,...params});
-async function req(ctx,a,{data,params={},status=200,headers={},multipart}={}){
+const testAccountIds=new WeakMap();
+async function req(ctx,a,{data,params={},status=200,headers={},accountHeader=true,multipart}={}){
  const options={headers:{'X-Req':'1',...headers}};
+ // Test the actual authenticated account assertion. Cache only per test context;
+ // explicitly bypass for negative missing-header tests.
+ if(['login','signup','logout'].includes(a))testAccountIds.delete(ctx);
+ if(accountHeader&&a.startsWith('p_')&&(data!==undefined||multipart)&&!Object.hasOwn(headers,'X-Posts-Account')){
+  if(!testAccountIds.has(ctx)){const identity=await ctx.request.get('/api.php?a=me');const info=await identity.json();if(info.me?.id)testAccountIds.set(ctx,String(info.me.id));}
+  if(testAccountIds.has(ctx))options.headers['X-Posts-Account']=testAccountIds.get(ctx);
+ }
  const r=(data!==undefined||multipart)?await ctx.request.post(apiUrl(a,params),{...options,...(multipart?{multipart}:{data})}):await ctx.request.get(apiUrl(a,params),options);
  expect(r.status(),a+': '+(r.status()!==status?await r.text():'' )).toBe(status);
  return r;
@@ -52,6 +60,8 @@ test('real login, CSRF, session revocation and cross-account access',async({brow
  const cookies=await ctx.cookies();expect(cookies.find(c=>c.name==='gs_rt').httpOnly).toBe(true);
  expect(cookies.find(c=>c.name==='gs_rt').sameSite).toBe('Lax');
  await req(ctx,'p_config',{headers:{'X-Posts-Account':'9999'},status:409});
+ await req(ctx,'p_create',{data:post('Missing header must not publish'),accountHeader:false,status:409});
+ await req(ctx,'p_create',{data:post('Stale header must not publish'),headers:{'X-Posts-Account':'9999'},status:409});
  await req(ctx,'p_config',{headers:{'Sec-Fetch-Site':'cross-site'},status:403});
  await req(ctx,'p_config',{data:{},status:405});
  await req(ctx,'p_create',{data:post('CSRF denied'),headers:{'X-Req':'0'},status:403});
@@ -505,11 +515,12 @@ test('Phase 4 acceptance: inline follow, reaction rollback and copied public Ree
   priorRel=Number((await read()).reel_follow_rel)||0;if(priorRel)await req(ctx,'follow',{data:{id:creator,on:false}});
   await page.reload();await page.goto('/#/reels/'+pk);const card=page.locator('.mp-reel[data-pk="'+pk+'"]');
   const follow=card.getByRole('button',{name:'Follow e2e_follower',exact:true});await expect(follow).toBeVisible();await follow.click();
-  await expect(card.getByRole('button',{name:'Following e2e_follower',exact:true})).toHaveAttribute('aria-pressed','true');await expect.poll(async()=>Number((await read()).reel_follow_rel)).toBe(2);expect(new URL(page.url()).hash).toBe('#/reels/'+pk);
+  await expect(card.getByRole('button',{name:'Following e2e_follower',exact:true})).toHaveAttribute('aria-pressed','true');await expect.poll(async()=>Number((await read()).reel_follow_rel)).toBe(2);await expect(page.locator('.mp-reel-sr[role=status]')).toHaveText('Following @e2e_follower');expect(new URL(page.url()).hash).toBe('#/reels/'+pk);
   const like=card.getByRole('button',{name:'Like reel',exact:true});const baseline=Number((await read()).like_c);await expect(like).toHaveAttribute('aria-pressed','false');
   networkFixture('reel-network-arm','reject-reaction',pk);try{await like.click();await expect.poll(()=>networkStatus().rejected===true).toBe(true);await expect(like).toBeEnabled();await expect(like).toHaveAttribute('aria-pressed','false');expect(Number((await read()).like_c)).toBe(baseline)}finally{networkFixture('reel-network-clear')}
   await like.click();await expect(like).toHaveAttribute('aria-pressed','true');await expect.poll(async()=>Number((await read()).like_c)).toBe(baseline+1);await expect(like).toBeEnabled();
   await like.click();await expect(like).toHaveAttribute('aria-pressed','false');await expect.poll(async()=>Number((await read()).like_c)).toBe(baseline);await expect(like).toBeEnabled();
+  const save=card.getByRole('button',{name:'Save',exact:true});await save.click();await expect(page.locator('.mp-reel-sr[role=status]')).toHaveText('Reel saved');await card.getByRole('button',{name:'Unsave',exact:true}).click();await expect(page.locator('.mp-reel-sr[role=status]')).toHaveText('Reel not saved');
   // Clipboard adapter is deterministic across browser permission models; public navigation is real.
   await page.evaluate(()=>{window.__mvCopied=null;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('Clipboard denied')}}})});
   await card.getByRole('button',{name:'Share reel',exact:true}).click();const share=page.getByRole('dialog',{name:'Share post',exact:true});await share.getByRole('button',{name:'Copy link',exact:true}).click();const fallback=share.getByRole('textbox',{name:'Reel link'});await expect(fallback).toBeVisible();await expect(fallback).toHaveValue(base+'/r.php?pk='+pk);

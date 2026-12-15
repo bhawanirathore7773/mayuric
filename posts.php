@@ -96,8 +96,8 @@ function p_request_guard($method,$header,$site) {
 }
 // A stale tab may keep old UI state while another tab replaces the shared cookie.
 // This header is a consistency check, never an authentication credential.
-function p_account_guard($expected,$uid) {
-    if($expected!==null&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
+function p_account_guard($expected,$uid,$required=false) {
+    if(($required||$expected!==null)&&(!is_string($expected)||$expected!==(string)$uid))err('Account changed. Refresh and try again.',409);
 }
 // Reject ambiguous JSON IDs before selecting rows.
 function p_comment_id($raw,$allowZero=false){
@@ -2575,6 +2575,17 @@ function p_reel_purge_references($ids){
  $ph=implode(',',array_fill(0,count($ids),'?'));
  q("DELETE s FROM mv_post_audio_saves s JOIN mv_posts p ON s.audio_key=CONCAT('original:',p.pk) WHERE p.id IN ($ph)",$ids);
  q("DELETE n FROM notifs n JOIN mv_posts p ON n.data=p.pk WHERE n.type IN ('prview100','prview1000') AND p.id IN ($ph)",$ids);
+}
+// Operator-only orphan discovery. A missing user is a candidate, not authorization
+// to delete an active account. Requires non-recycled IDs and a frozen write window to apply.
+function p_deleted_account_candidates($after=0,$limit=25){
+ if(PHP_SAPI!=='cli'||!p_migration_ready()||!is_int($after)||$after<0||!is_int($limit)||$limit<1||$limit>25)throw new RuntimeException('Invalid deleted-account scan');
+ $sources=[];
+ foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_audio_saves','mv_post_wellbeing','mv_post_discovery','mv_post_tag_policy','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags','mv_post_hidden','mv_post_prefs','mv_post_voice_policy','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_mutes','mv_post_cf'] as $table)$sources[]=[$table,'user_id'];
+ $sources[]=['mv_post_mutes','peer_id'];$sources[]=['mv_post_cf','peer_id'];$sources[]=['mv_post_reports','reporter'];
+ $ids=[];foreach($sources as [$table,$column])foreach(q("SELECT DISTINCT t.$column AS orphan_id FROM $table t LEFT JOIN users u ON u.id=t.$column WHERE t.$column>? AND u.id IS NULL ORDER BY t.$column LIMIT $limit",[$after])->fetchAll(PDO::FETCH_COLUMN) as $id)$ids[(int)$id]=true;
+ foreach(q("SELECT DISTINCT CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED) AS orphan_id FROM settings s LEFT JOIN users u ON u.id=CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED) WHERE s.k REGEXP '^(mpn|mprn|mra):[1-9][0-9]{0,18}$' AND CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED)>? AND u.id IS NULL ORDER BY orphan_id LIMIT $limit",[$after])->fetchAll(PDO::FETCH_COLUMN) as $id){if(filter_var($id,FILTER_VALIDATE_INT)!==false)$ids[(int)$id]=true;}
+ $out=array_keys($ids);sort($out,SORT_NUMERIC);return array_slice($out,0,$limit);
 }
 function p_deleted_account_guard($target){
  if(PHP_SAPI!=='cli'||!is_int($target)||$target<1||!p_migration_ready())throw new RuntimeException('Invalid deleted-account cleanup context');

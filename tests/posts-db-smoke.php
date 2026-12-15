@@ -352,14 +352,14 @@ check(password_verify($newPass,q('SELECT pass FROM users WHERE id=2')->fetchColu
 check(mv_auth_token_user(mv_auth_token_hash($foreign))===3,'password change preserves another account device');
 q('UPDATE tokens SET exp=UNIX_TIMESTAMP()-1 WHERE h=?',[mv_auth_token_hash($replacement)]);
 check(mv_auth_resolve(['uid'=>2,'device_hash'=>mv_auth_token_hash($replacement)],$replacement)===null,'expired token invalidates bound session');
-p_request_guard('GET','','same-origin');p_request_guard('POST','1','');p_account_guard('2',2);p_account_guard(null,2);
+p_request_guard('GET','','same-origin');p_request_guard('POST','1','');p_account_guard('2',2);p_account_guard(null,2);p_account_guard('2',2,true);
 check(true,'valid HTTP guard inputs and legacy account header compatibility');
 denies(fn()=>p_request_guard('POST','','same-origin'),403,'missing CSRF header denied');
 denies(fn()=>p_request_guard('POST','0','same-origin'),403,'incorrect CSRF header denied');
 denies(fn()=>p_request_guard('POST','1','cross-site'),403,'cross-site mutation denied');
 denies(fn()=>p_request_guard('GET','','same-site'),403,'cross-origin same-site read denied');
 denies(fn()=>p_request_guard('PUT','1','same-origin'),405,'unsupported method denied');
-denies(fn()=>p_account_guard('1',2),409,'stale account header denied');
+denies(fn()=>p_account_guard('1',2),409,'stale account header denied');denies(fn()=>p_account_guard(null,2,true),409,'missing mutation account header denied');denies(fn()=>p_account_guard('',2,true),409,'empty mutation account header denied');
 foreach([true,false,[],[1],1.5,'1junk','01','-1','9223372036854775808',null] as $malformed)denies(fn()=>p_comment_id($malformed,true),400,'noncanonical comment identifier rejected');
 check(p_comment_id('42')===42&&p_comment_id(0,true)===0,'canonical comment identifiers accepted');
 action(999,'p_config',null,[],401);check(true,'deleted or missing session account denied');
@@ -1077,7 +1077,7 @@ foreach(['views','audio_saves','milestones','discovery','reports'] as $section)c
 check(!in_array($ownedExportPk,array_column(action(970,'p_reel_data_export',null,['section'=>'reels'])['items'],'pk'),true),'Another account cannot export creator metadata');
 action(970,'p_reel_data_export',null,['section'=>'reels','user_id'=>$deletedViewer],400);
 action(970,'p_reel_data_export',null,['section'=>'invalid'],400);action(970,'p_reel_data_export',null,['section'=>'watches','offset'=>'-1'],400);
-q('DELETE FROM users WHERE id=?',[$deletedViewer]);$preview=p_deleted_account_preview($deletedViewer);check($preview['direct_rows']['watch_checkpoints']===1&&$preview['direct_rows']['audio_source_references']===1,'Preview inventories watch checkpoints and incoming audio references');p_deleted_account_cleanup($deletedViewer);p_deleted_account_cleanup($deletedViewer);
+check(!in_array($deletedViewer,p_deleted_account_candidates($deletedViewer-1),true),'Active account excluded from reconciliation');q('DELETE FROM users WHERE id=?',[$deletedViewer]);check(in_array($deletedViewer,p_deleted_account_candidates($deletedViewer-1),true),'Legacy deleted account found by dry-run reconciliation');$preview=p_deleted_account_preview($deletedViewer);check($preview['direct_rows']['watch_checkpoints']===1&&$preview['direct_rows']['audio_source_references']===1,'Preview inventories watch checkpoints and incoming audio references');p_deleted_account_cleanup($deletedViewer);p_deleted_account_cleanup($deletedViewer);
 check(!q('SELECT 1 FROM mv_post_audio_uses WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned audio usage cascades');
 check(q('SELECT COUNT(*) FROM mv_post_audio_uses WHERE post_id=? AND source_id IS NULL',[$derivativeId])->fetchColumn()==1,'Surviving derivative source reference cleared without deleting derivative');
 check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$ownDiscovery])->fetchColumn(),'Deleted viewer discovery removed');

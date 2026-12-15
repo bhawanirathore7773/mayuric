@@ -18,7 +18,7 @@ cookie="$work/cookie"
 request(){
  local expected="$1" action="$2"; shift 2
  local status
- status="$(curl -sS -b "$cookie" -c "$cookie" -H 'X-Req: 1' -o "$work/response" -w '%{http_code}' "$base/api.php?a=$action" "$@")"
+ status="$(curl -sS -b "$cookie" -c "$cookie" -H 'X-Req: 1' -H "X-Posts-Account: ${uid:-}" -o "$work/response" -w '%{http_code}' "$base/api.php?a=$action" "$@")"
  [[ "$status" == "$expected" ]] || { echo "Unexpected rollback status $status for $action; expected $expected" >&2; exit 1; }
 }
 field(){ php -r '$r=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);$v=$r[$argv[2]]??null;if(is_bool($v))echo $v?"true":"false";elseif(is_scalar($v))echo $v;else exit(1);' "$work/response" "$1"; }
@@ -29,6 +29,8 @@ printf '# Netscape HTTP Cookie File\n127.0.0.1\tFALSE\t/\tFALSE\t0\tgs_rt\t%s\n'
 chmod 600 "$cookie"
 unset token
 request 200 me
+uid="$(php -r '$r=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);echo $r["me"]["id"];' "$work/response")"
+[[ "$uid" =~ ^[0-9]+$ ]]
 php -r '$im=imagecreatetruecolor(64,64);imagepng($im,$argv[1]);' "$work/photo.png"
 request 200 p_up -F "media=@$work/photo.png;type=image/png"
 token="$(field token)"

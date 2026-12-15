@@ -806,3 +806,13 @@ Original Reels Master Prompt v2 (repo-aware), 12 Dec 2026. User explicitly overr
 - Physical module split, full WCAG, strict account header contract and further prompt gaps not exhaustively resolved. No parity or release certification.
 
 Release decision: HOLD pending fresh CI and manual gates. No production deployment.
+
+## Final gap closure (after CI 49437721865)
+
+Baseline 4ec6b58: all six jobs passed, 256 browser passes/28 skips; actual Tier A/B capability checks and V25 rollback/forward recovery passed. Seven targeted axe surfaces passed on all four projects, plus prior pager/comments/keyboard. Warm P95 45ms, cold P95 115.6ms over 200 selections (8 fixtures), four videos/seven cards. No production deployment.
+
+- All HTTP Posts mutations (p_* POST) require exact X-Posts-Account; missing, empty or stale header returns 409 after session auth. GET media/navigation remains compatible, no header substitutes for session authorization. Existing Posts client sends header; browser HTTP fixtures and rollback adapted. Legacy non-Posts actions retain optional consistency assertion, not a global auth change.
+- No legacy user deletion route or DELETE FROM users exists in runtime api.php. Do not add an unsafe partial account deletion. Private CLI now has --scan-deleted-users AFTER_ID (read-only) and --reconcile-deleted-users AFTER_ID (write-freeze + explicit database target required), at most 25 missing identities per page. Existing individual cleanup hook remains. This reconciles Posts after external deletion; full legacy account lifecycle, cross-service deletion and scheduling remain operator responsibilities. Candidate discovery covers direct user-linked rows/preferences, not a proof of every historical orphan or full anonymization.
+- Extract pure Reel player geometry/input policy into reels.js (frozen API, loaded after posts.js), move late Reel CSS extensions into reels.css preserving cascade. Viewer fails visibly if module missing. Core stateful viewer/studio still share Posts closure: partial safe separation, not full original split. Runtime manifest, preflight, syntax and combined budgets updated. No schema migration, new dependencies or media assets.
+- Explicit regression for follow/save announcements, prior all-screen targeted axe remains; contrast/full WCAG and physical assistive technology not certified.
+- Fresh CI required; actual Hostinger, device, licensing and independent security QA remain release gates.
