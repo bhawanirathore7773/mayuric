@@ -1,0 +1,38 @@
+name: Native lock artifact recovery
+on:
+  push:
+    branches: ['native/lock-recovery-49477573452']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-bootstrap-lock
+          run-id: 49477573452
+          github-token: ${{ github.token }}
+          path: verified-lock
+      - name: Emit exact verified lock bytes
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          cd verified-lock
+          echo '755d4fde1a86d772e12439d846f578662c754b92c2efd9987a635bf0cb7c2efd  package-lock.json' | sha256sum -c -
+          python3 - <<'PY'
+          import base64, os
+          from pathlib import Path
+          data = base64.b64encode(Path('package-lock.json').read_bytes()).decode('ascii')
+          shard=int(os.environ['SHARD'])
+          chunk_size=4000
+          chunks=[data[i:i+chunk_size] for i in range(0,len(data),chunk_size)]
+          for i,chunk in enumerate(chunks):
+              if i%4==shard:
+                  print(f'VERIFIED_LOCK_PART {i} {chunk}')
+          print(f'VERIFIED_LOCK_COUNT {len(chunks)}')
+          PY
