@@ -370,14 +370,18 @@ function creatorDashboard(){sheet('Creator dashboard',m=>{const root=node('div',
  period.onchange=load;load()
 })}
 
+// A single source of truth prevents mismatched export labels and section keys.
+function reelExportOptions(){return [
+ ['preferences','Preferences'],['reels','My Reels and metadata'],['creator_stats','Creator statistics'],['watches','Watch history'],['events','Interaction events'],['views','Counted views'],['reactions','Reactions'],['saved_reels','Saved Reels'],['comments','My comments'],['comment_likes','Comment likes'],['shares','Shares'],['hidden_reels','Hidden Reels'],['audio_saves','Saved audio'],['milestones','Milestones'],['discovery','Discovery session history'],['reports','Reports I submitted']
+]}
 function reelDataExport(){
  sheet('Download Reel data',m=>{
-  const box=node('div','mp-pad'),sections=['preferences','reels','creator_stats','watches','events','views','reactions','saved_reels','comments','comment_likes','shares','hidden_reels','audio_saves','milestones','discovery','reports'];
-  const labels=['Preferences','My Reels and metadata','Watch history','Interaction events','Counted views','Reactions','Saved Reels','My comments','Comment likes','Shares','Hidden Reels','Saved audio','Milestones','Discovery session history','Reports I submitted'];
+  const box=node('div','mp-pad'),options=reelExportOptions();
+  const labels=options.map(x=>x[1]);
   box.append(node('p','mp-muted','Download retained account data as JSON, one section at a time. Media files, other viewers’ identities and anonymous aggregate telemetry are not included. Keep downloads private.'));
   const choice=select(box,'Data section',labels),status=node('p','mp-muted','Choose a section to download.');status.setAttribute('role','status');
   let offset=0;const owner=me?.id,generation=accountGeneration,current=()=>m.isConnected&&owner===me?.id&&generation===accountGeneration;
-  const download=btn('Download JSON',async()=>{if(!current())return;download.disabled=true;choice.disabled=true;const section=sections[Number(choice.value)],start=offset;
+  const download=btn('Download JSON',async()=>{if(!current())return;download.disabled=true;choice.disabled=true;const section=options[Number(choice.value)]?.[0],start=offset;if(!section){status.textContent='Choose a valid data section.';choice.disabled=false;download.disabled=false;return;}
    try{const result=await get('p_reel_data_export',{section,offset:String(start)});if(!current())return;
     if(result.section!==section||!Array.isArray(result.items)||result.next_offset!==null&&result.next_offset!==start+100)throw Error('Invalid export response');
     const blob=new Blob([JSON.stringify({exported_at:new Date().toISOString(),...result},null,2)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),link=node('a');link.href=url;link.download='mayuric-reel-'+section+'-'+start+'.json';d.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);

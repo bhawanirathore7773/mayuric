@@ -830,3 +830,19 @@ Baseline 4ec6b58: all six jobs passed, 256 browser passes/28 skips; actual Tier 
 - Full stateful Reel viewer moved to reels-viewer.js; timeline editor moved to reels-studio.js. Posts owns authenticated API helpers, identity/generation, active media, route teardown, sheet and wellbeing lifecycle; live state accessors are passed only to the module factory, not published as global data. Timeline auth failure remains host-owned and account-guarded. Existing render/record/export behavior and feature flags retained. No new dependencies or schema change.
 - JSON-only creator exclusions now participate in paginated CLI candidate discovery and preview, using exact validated IDs and existing-user exclusion. Cleanup preserves unrelated scope and live creator preferences; regression covers idempotence. Ranked discovery stores post keys, not user IDs; opaque historical Reel/audio keys without ownership receipts cannot safely be attributed to a deleted account. Full external account deletion and free-text anonymization remain out of scope.
 - Timeline preview accessible name added; previous browser/axe coverage retained. Fresh CI, real devices, actual Hostinger staging, licensing and independent security review remain gates. No deployment. Release decision HOLD.
+
+## Final acceptance follow-up (CI 49440956220)
+
+Original Reels Master Prompt V2 phases 8.6–8.8 and 9.1–9.7 reviewed against current code and prior acceptance evidence. Baseline 901edb2 static and disposable database/Apache jobs passed at review; browser jobs still running. Do not treat an in-progress/cancelled job as passed.
+
+### Verified by automated tests
+- Baseline 5f1ee1e: all six CI jobs passed (49439933353). Extracted module baseline 901edb2 static/asset and disposable MySQL/Apache checks passed at initial review; fresh runtime matrix must complete.
+- New JavaScript sources parse. New regressions for export label mapping, missing/stale export account header, no-store, foreign account selector rejection, missing viewer asset recovery, camera/timeline structural axe, keyboard timeline reorder focus are committed; execution of these new regressions pending.
+
+### Verified by code review only
+- Corrected a real 16-section/15-label export menu defect by pairing labels with section keys (including creator statistics and reports). Export GET now requires exact X-Posts-Account in addition to session auth; existing client sends it. Other GET actions unchanged. No new endpoint, setting, schema, credentials or media assets.
+- Viewer/timeline factories receive live account/route state via restricted host interface; missing viewer fails closed. Reordering retains logical keyboard focus. Existing account cleanup covers direct IDs, typed JSON creator exclusions and FK children; historical opaque keys cannot be attributed without ownership evidence. Retained anonymous QoE and moderation records have documented exceptions. Export excludes media, foreign identities and anonymous aggregate telemetry; not a complete application-wide deletion/export service.
+- Runtime search for TODO, console.log and debug usage: intentional opt-in aggregate Reel QoE overlay remains; no new debug feature. Previous structural axe suite covers pager/comments/share/more, three studio steps, audio and insights; dedicated camera/timeline audits added. No claim of full WCAG or Instagram parity.
+
+### Still requires real-device or production QA
+- Fresh full browser CI (including capability skips), physical iOS/Android playback, permissions, flaky network, actual camera/export, VoiceOver/TalkBack, native memory, and independent security/rights review. Actual Hostinger configuration, staging backup/restore and exact immutable inventory verification required. Release decision HOLD. No deployment.
