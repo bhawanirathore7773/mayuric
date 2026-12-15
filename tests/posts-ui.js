@@ -1,9 +1,14 @@
 'use strict';
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
 const player=fs.readFileSync(path.join(__dirname,'..','reels.js'),'utf8');
-const playerBody=player.slice(player.indexOf('// Keep seven rich cards'),player.indexOf('window.MVReelPlayer='));
-const src=fs.readFileSync(path.join(__dirname,'..','posts.js'),'utf8').replace(/\/\/ REEL PLAYER MODULE BRIDGE BEGIN[^]*?\/\/ REEL PLAYER MODULE BRIDGE END\n/,playerBody);
-const vmPlayer={window:{}};require('node:vm').runInNewContext(player,vmPlayer);assert(Object.isFrozen(vmPlayer.window.MVReelPlayer));assert.equal(vmPlayer.window.MVReelPlayer.reelShortcut('J'),'next');
+const studio=fs.readFileSync(path.join(__dirname,'..','reels-studio.js'),'utf8');
+const playerBody=player.slice(player.indexOf('// Keep seven rich cards'),player.indexOf('function createReelGesture('));
+const gestureBody=player.slice(player.indexOf('function createReelGesture('),player.indexOf('function createReelVideoPool('));
+const poolBody=player.slice(player.indexOf('function createReelVideoPool('),player.indexOf('window.MVReelPlayer='));
+const captureBody=studio.slice(studio.indexOf('function studioRecorderMime('),studio.indexOf('function createCapture('))+studio.slice(studio.indexOf('function studioCapture('),studio.indexOf('return studioCapture;'));
+const src=fs.readFileSync(path.join(__dirname,'..','posts.js'),'utf8').replace(/\/\/ REEL PLAYER MODULE BRIDGE BEGIN[^]*?\/\/ REEL PLAYER MODULE BRIDGE END\n/,playerBody).replace(/\/\/ REEL GESTURE MODULE BRIDGE BEGIN[^]*?\/\/ REEL GESTURE MODULE BRIDGE END\n/,gestureBody).replace(/\/\/ REEL POOL MODULE BRIDGE BEGIN[^]*?\/\/ REEL POOL MODULE BRIDGE END\n/,poolBody).replace(/\/\/ REEL CAPTURE MODULE BRIDGE BEGIN[^]*?\/\/ REEL CAPTURE MODULE BRIDGE END\n/,captureBody);
+const vmPlayer={window:{}};require('node:vm').runInNewContext(player,vmPlayer);assert(Object.isFrozen(vmPlayer.window.MVReelPlayer));
+vm.runInNewContext(studio,vmPlayer);const exported=vmPlayer.window.MVReelStudio;assert(Object.isFrozen(exported));assert.equal(typeof exported.createCapture({}), 'function');assert.equal(exported.studioCaptureBudget({video_bytes:100000,video_seconds:60},null).slots,5);const actualPool=vmPlayer.window.MVReelPlayer.createReelVideoPool(()=>({}),1),owner={},other={};const actualVideo=actualPool.acquire(owner);assert.equal(actualPool.acquire(other),null);assert(actualPool.release(owner));assert.equal(actualPool.acquire(other),actualVideo);assert.equal(typeof vmPlayer.window.MVReelPlayer.createReelGesture,'function');assert.equal(vmPlayer.window.MVReelPlayer.reelShortcut('J'),'next');
 const css=fs.readFileSync(path.join(__dirname,'..','posts.css'),'utf8')+fs.readFileSync(path.join(__dirname,'..','reels.css'),'utf8');
 const section=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert(i>=0&&j>i);return src.slice(i,j)};
 const sandbox=vm.createContext({assert,console,Event,setTimeout,clearTimeout});

@@ -33,5 +33,40 @@ function reelShortcut(key,blocked=false){
  if(blocked||typeof key!=='string')return null;
  return ({arrowdown:'next',j:'next',arrowup:'previous',k:'previous',' ':'play',m:'mute',l:'like',c:'comments'})[key.toLowerCase()]||null
 }
-window.MVReelPlayer=Object.freeze({reelVirtualWindow,reelObservedSlot,reelFailureDecision,reelProgressPaintDue,reelSnapSlot,reelVisibleSlot,reelShortcut});
+function createReelGesture({active,single,double,hold,release,gesture=()=>{},now=()=>performance.now(),schedule=(fn,ms)=>setTimeout(fn,ms),unschedule=id=>clearTimeout(id)}){
+ let pointer=null,tap=null,holdTimer=null,tapTimer=null;
+ function clearTap(){if(tapTimer!==null)unschedule(tapTimer);tapTimer=null;tap=null}
+ function clearHold(){if(holdTimer!==null)unschedule(holdTimer);holdTimer=null}
+ function cancel(resume=false){clearTap();clearHold();const old=pointer;pointer=null;if(old?.held)release(old.resume,resume&&active())}
+ function down(e){
+  if(e.isPrimary===false){cancel(true);return}
+  if(e.button!==0||!active())return;
+  if(pointer)cancel(true);
+  const p=pointer={id:e.pointerId,x:e.clientX,y:e.clientY,time:now(),held:false,resume:false};
+  holdTimer=schedule(()=>{holdTimer=null;if(pointer!==p||!active())return;clearTap();p.held=true;p.resume=hold()===true},250);
+ }
+ function move(e){if(pointer?.id===e.pointerId&&Math.hypot(e.clientX-pointer.x,e.clientY-pointer.y)>12)cancel(true)}
+ function up(e){
+  const p=pointer;if(!p||p.id!==e.pointerId)return;clearHold();pointer=null;
+  if(!active()){clearTap();if(p.held)release(p.resume,false);return}
+  if(Math.hypot(e.clientX-p.x,e.clientY-p.y)>12){clearTap();if(p.held)release(p.resume,true);return}
+  gesture();
+  if(p.held){release(p.resume,true);return}
+  if(now()-p.time>=250){clearTap();return}
+  const hit={x:e.clientX,y:e.clientY,time:now()};
+  if(tap&&hit.time-tap.time<=250&&Math.hypot(hit.x-tap.x,hit.y-tap.y)<=72){clearTap();double(hit);return}
+  if(tap){clearTap();if(active())single()}
+  tap=hit;tapTimer=schedule(()=>{tapTimer=null;tap=null;if(active())single()},250)
+ }
+ return {down,move,up,cancel};
+}
+function createReelVideoPool(make,limit=4){
+ const all=[],free=[],owners=new Map();
+ return Object.freeze({
+  acquire(owner){if(owners.has(owner))return owners.get(owner);let v=free.pop();if(!v){if(all.length>=limit)return null;v=make();all.push(v)}owners.set(owner,v);return v},
+  release(owner){const v=owners.get(owner);if(!v)return false;owners.delete(owner);free.push(v);return true},
+  get size(){return all.length},get count(){return owners.size}
+ });
+}
+window.MVReelPlayer=Object.freeze({createReelGesture,createReelVideoPool,reelVirtualWindow,reelObservedSlot,reelFailureDecision,reelProgressPaintDue,reelSnapSlot,reelVisibleSlot,reelShortcut});
 })();

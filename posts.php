@@ -2583,7 +2583,13 @@ function p_deleted_account_candidates($after=0,$limit=25){
  $sources=[];
  foreach(['mv_posts','mv_post_comments','mv_post_reacts','mv_post_saves','mv_post_views','mv_post_reel_view_counts','mv_post_shares','mv_post_votes','mv_post_comment_likes','mv_post_stage','mv_post_uploads','mv_post_drafts','mv_post_reel_watches','mv_post_reel_events','mv_post_reel_epochs','mv_post_audio_saves','mv_post_wellbeing','mv_post_discovery','mv_post_tag_policy','mv_post_publish_attempts','mv_post_collections','mv_post_media_tags','mv_post_hidden','mv_post_prefs','mv_post_voice_policy','mv_post_mentions','mv_post_comment_mentions','mv_post_collabs','mv_post_mutes','mv_post_cf'] as $table)$sources[]=[$table,'user_id'];
  $sources[]=['mv_post_mutes','peer_id'];$sources[]=['mv_post_cf','peer_id'];$sources[]=['mv_post_reports','reporter'];
- $ids=[];foreach($sources as [$table,$column])foreach(q("SELECT DISTINCT t.$column AS orphan_id FROM $table t LEFT JOIN users u ON u.id=t.$column WHERE t.$column>? AND u.id IS NULL ORDER BY t.$column LIMIT $limit",[$after])->fetchAll(PDO::FETCH_COLUMN) as $id)$ids[(int)$id]=true;
+ // Account-target reports/review cases, retained moderator IDs and Posts-only
+ // notifications can be the sole remaining identity reference. Never treat
+ // post/comment target IDs or legacy notification actors as account IDs.
+ $sources[]=['mv_post_reports','target_id','t.target_type=2'];$sources[]=['mv_post_review','target_id','t.target_type=2'];$sources[]=['mv_post_review_log','moderator'];
+ $notificationFilter="t.type IN ('plike','pcomment','preply','pmention','pcmention','pquote','pcollab','prview100','prview1000')";
+ $sources[]=['notifs','user_id',$notificationFilter];$sources[]=['notifs','actor',$notificationFilter];
+ $ids=[];foreach($sources as $source){[$table,$column]=$source;$filter=$source[2]??'1=1';foreach(q("SELECT DISTINCT t.$column AS orphan_id FROM $table t LEFT JOIN users u ON u.id=t.$column WHERE t.$column>? AND u.id IS NULL AND ($filter) ORDER BY t.$column LIMIT $limit",[$after])->fetchAll(PDO::FETCH_COLUMN) as $id){if(filter_var($id,FILTER_VALIDATE_INT)!==false)$ids[(int)$id]=true;}}
  foreach(q("SELECT DISTINCT CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED) AS orphan_id FROM settings s LEFT JOIN users u ON u.id=CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED) WHERE s.k REGEXP '^(mpn|mprn|mra):[1-9][0-9]{0,18}$' AND CAST(SUBSTRING_INDEX(s.k,':',-1) AS UNSIGNED)>? AND u.id IS NULL ORDER BY orphan_id LIMIT $limit",[$after])->fetchAll(PDO::FETCH_COLUMN) as $id){if(filter_var($id,FILTER_VALIDATE_INT)!==false)$ids[(int)$id]=true;}
  $out=array_keys($ids);sort($out,SORT_NUMERIC);return array_slice($out,0,$limit);
 }
@@ -2607,6 +2613,9 @@ function p_deleted_account_preview($target){
  $counts['own_preferences']=(int)q('SELECT COUNT(*) FROM settings WHERE k IN (?,?,?)',[p_notif_pref_key($target),p_reel_control_key($target),p_reel_milestone_pref_key($target)])->fetchColumn();
  $counts['owned_media']=(int)q('SELECT COUNT(*) FROM mv_post_media m JOIN mv_posts p ON p.id=m.post_id WHERE p.user_id=?',[$target])->fetchColumn();
  $counts['account_reports']=(int)q('SELECT COUNT(*) FROM mv_post_reports WHERE reporter=? OR (target_type=2 AND target_id=?)',[$target,$target])->fetchColumn();
+ $counts['account_review_cases']=(int)q('SELECT COUNT(*) FROM mv_post_review WHERE target_type=2 AND target_id=?',[$target])->fetchColumn();
+ $counts['moderator_ids_to_anonymize']=(int)q('SELECT COUNT(*) FROM mv_post_review_log WHERE moderator=?',[$target])->fetchColumn();
+ $counts['posts_notification_refs']=(int)q("SELECT COUNT(*) FROM notifs WHERE type IN ('plike','pcomment','preply','pmention','pcmention','pquote','pcollab','prview100','prview1000') AND (user_id=? OR actor=?)",[$target,$target])->fetchColumn();
  $counts['descendant_comments']=0;for($depth=1;$depth<=3;$depth++)$counts['descendant_comments']+=(int)q('SELECT COUNT(*) FROM mv_post_comments c0'.p_comment_ancestor_joins($depth)." WHERE c$depth.user_id=?",[$target])->fetchColumn();
  return ['user_id'=>$target,'direct_rows'=>$counts,'estimate'=>true,'descendant_counts_may_overlap'=>true,'moderation_logs_retained'=>true,'legacy_data_not_in_scope'=>true];
 }

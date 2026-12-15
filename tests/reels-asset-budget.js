@@ -1,7 +1,7 @@
 'use strict';
 // Full unminified shared bundle and deterministic gzip (level 9); no deployment.
 const fs=require('node:fs'),path=require('node:path'),zlib=require('node:zlib'),assert=require('node:assert/strict');
-const budgets={'posts.js':[480000,155000],'posts.css':[100000,30000],'reels.js':[12000,5000],'reels.css':[40000,15000],'index.html':[370000,125000],'sw.js':[5000,2500]};
+const budgets={'posts.js':[480000,155000],'posts.css':[100000,30000],'reels.js':[12000,5000],'reels-studio.js':[16000,6500],'reels.css':[40000,15000],'index.html':[370000,125000],'sw.js':[5000,2500]};
 let rawTotal=0,gzipTotal=0;
 for(const [name,[rawLimit,gzipLimit]] of Object.entries(budgets)){
  const source=fs.readFileSync(path.join(__dirname,'..',name)),raw=source.length,gzip=zlib.gzipSync(source,{level:9}).length;

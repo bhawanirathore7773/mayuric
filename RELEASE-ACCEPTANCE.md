@@ -816,3 +816,10 @@ Baseline 4ec6b58: all six jobs passed, 256 browser passes/28 skips; actual Tier 
 - Extract pure Reel player geometry/input policy into reels.js (frozen API, loaded after posts.js), move late Reel CSS extensions into reels.css preserving cascade. Viewer fails visibly if module missing. Core stateful viewer/studio still share Posts closure: partial safe separation, not full original split. Runtime manifest, preflight, syntax and combined budgets updated. No schema migration, new dependencies or media assets.
 - Explicit regression for follow/save announcements, prior all-screen targeted axe remains; contrast/full WCAG and physical assistive technology not certified.
 - Fresh CI required; actual Hostinger, device, licensing and independent security QA remain release gates.
+
+## Stateful component and reconciliation follow-up (CI 49439190063)
+
+- Initial CI: database/Apache and static jobs passed; four browser jobs still running. No confirmed failure at initial review. Fresh CI required for this change.
+- Reel player module now owns the reusable video pool and gesture state machine. Camera recording, countdown, stream cleanup and segment budget moved into reels-studio.js with explicit DOM helpers; account/route liveness callback still comes from the Posts composer. Missing camera module fails visibly. Existing viewer route orchestration, shared timeline/editor and publish lifecycle remain in posts.js; full stateful split is not certified.
+- Reconciliation also discovers account-target moderation reports/review rows, retained moderator IDs and Posts notification identities; excludes post/comment target IDs and unrelated legacy notification types. Preview includes corresponding counts. Regression covers cursor, target-only IDs, idempotence and retained anonymized audit history. Cross-account JSON-only historical references and full external account deletion remain open.
+- Static module exports and existing source-section regressions updated; real browser, security and accessibility regression outcomes pending. No schema change, no deployment. Release decision: HOLD pending green CI and real-device, Hostinger and independent security gates.

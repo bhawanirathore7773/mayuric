@@ -12,7 +12,7 @@ $root=realpath(getenv('MV_APP_DIR')?:dirname(__DIR__));$web=realpath($argv[3]);
 if(!$root||!$web||$argv[3][0]!=='/'||!inside($root,$web))fail('Application directory must be inside the verified absolute webroot');
 if(PHP_VERSION_ID<80100)fail('PHP 8.1+ required by release validation');
 foreach(['pdo_mysql','mbstring','fileinfo','gd','openssl','curl'] as $ext)if(!extension_loaded($ext))fail('Missing PHP extension: '.$ext);
-foreach(['api.php','r.php','index.html','posts.php','posts-schema.sql','posts.js','posts.css','reels.js','reels.css','legacy_media.php','auth_security.php','db_retry.php','rate_limit.php','chat_privacy.php','chat_schedule.php','sw.js','manifest.json','.htaccess','config.php'] as $file)if(!is_readable($root.'/'.$file))fail('Missing release file: '.$file);
+foreach(['api.php','r.php','index.html','posts.php','posts-schema.sql','posts.js','posts.css','reels.js','reels-studio.js','reels.css','legacy_media.php','auth_security.php','db_retry.php','rate_limit.php','chat_privacy.php','chat_schedule.php','sw.js','manifest.json','.htaccess','config.php'] as $file)if(!is_readable($root.'/'.$file))fail('Missing release file: '.$file);
 try{
  $level=ob_get_level();ob_start();try{require $root.'/config.php';}finally{while(ob_get_level()>$level)ob_end_clean();ini_set('display_errors','0');ini_set('log_errors','0');}
  foreach(['DB_HOST','DB_NAME','DB_USER','DB_PASS'] as $k)if(!defined($k)||!is_string(constant($k))||constant($k)==='')fail('Missing database configuration: '.$k);

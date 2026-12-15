@@ -1090,6 +1090,21 @@ check(!q('SELECT 1 FROM mv_post_audio WHERE post_id=?',[$ownedExportId])->fetchC
 foreach(['mv_post_reel_meta','mv_post_reel_stats'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE post_id=?',[$ownedExportId])->fetchColumn(),'Owned Reel cascade '.$table);
 foreach(['mv_post_reacts','mv_post_saves','mv_post_hidden','mv_post_shares','mv_post_comments','mv_post_comment_likes','mv_post_views','mv_post_reel_view_counts'] as $table)check(!q('SELECT 1 FROM '.$table.' WHERE user_id=?',[$deletedViewer])->fetchColumn(),'Deleted account removes retained interaction '.$table);
 action($deletedViewer,'p_reel_data_export',null,['section'=>'preferences'],401);
+// Reconciliation must find identities represented solely by target-side moderation data.
+$targetOnly=9876501;$moderatorOnly=9876502;$postTarget=9876503;$reviewKey=str_repeat('e',32);$auditKey=str_repeat('f',32);
+q('INSERT INTO mv_post_reports(reporter,target_type,target_id,reason,created) VALUES(970,2,?,\'spam\',?)',[$targetOnly,time()]);
+q('INSERT INTO mv_post_review(target_type,target_id,case_key,state,updated) VALUES(2,?,?,0,?)',[$targetOnly,$reviewKey,time()]);
+q('INSERT INTO mv_post_review_log(case_key,moderator,state,reason,created) VALUES(?,?,0,\'test\',?)',[$auditKey,$moderatorOnly,time()]);
+q('INSERT INTO mv_post_reports(reporter,target_type,target_id,reason,created) VALUES(970,0,?,\'spam\',?)',[$postTarget,time()]);
+check(p_deleted_account_candidates($targetOnly-1)===[ $targetOnly,$moderatorOnly ],'Reconciliation finds target-only account and moderator identities, not post IDs');
+check(p_deleted_account_candidates($targetOnly,1)===[$moderatorOnly],'Reconciliation honors cursor and limit');
+$targetPreview=p_deleted_account_preview($targetOnly);check($targetPreview['direct_rows']['account_reports']===1&&$targetPreview['direct_rows']['account_review_cases']===1,'Preview includes account-target moderation references');
+p_deleted_account_cleanup($targetOnly);p_deleted_account_cleanup($moderatorOnly);p_deleted_account_cleanup($moderatorOnly);
+check(p_deleted_account_candidates($targetOnly-1)===[],'Reconciliation removes target-only account and anonymizes moderator identity');
+check((int)q('SELECT moderator FROM mv_post_review_log WHERE case_key=?',[$auditKey])->fetchColumn()===0,'Moderation audit retained without deleted moderator ID');
+check(q('SELECT 1 FROM mv_post_reports WHERE reporter=970 AND target_type=0 AND target_id=?',[$postTarget])->fetchColumn(),'Unrelated post report preserved');
+q('DELETE FROM mv_post_reports WHERE reporter=970 AND target_type=0 AND target_id=?',[$postTarget]);
+q('DELETE FROM mv_post_review_log WHERE case_key=?',[$auditKey]);
 
 check(!q('SELECT 1 FROM mv_post_discovery WHERE token=?',[$refToken])->fetchColumn(),'Deleted source invalidates other account discovery reference');
 check($preview['direct_rows']['owned_and_historical_post_keys']===2,'Preview includes purged receipt but excludes cancelled and reused keys');
