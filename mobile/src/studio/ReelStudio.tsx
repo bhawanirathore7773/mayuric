@@ -11,6 +11,10 @@ import {inspectSource,retainStudioSource,releaseStudioSource,reconcileStudioSour
 import {Timeline,TrimHandles} from './Timeline';
 import {OverlayCanvas,OverlayEditor} from './OverlayEditor';
 import {createLayer,updateLayer,moveLayer,deleteLayer,type Layer} from './overlays';
+import {AudioEditor} from './AudioEditor';
+import {addAudio,editAudio,originalAudio,removeAudio,retainedAudio,type AudioSource,type MusicId} from './audio';
+import {createMusic,inspectAudio,microphonePermission,startVoice,stopVoice,cancelVoice,releaseAudio,reconcileAudioFiles} from './native';
+import {nativeAttemptKey} from '../api/nativeTransport';
 import {previewDescriptor,locateTimeline,timelineSegments} from './timeline';
 import {addSources,canRetain,duration,edit,emptyProject,history,moveClip,redo,removeClip,retainedSources,splitClip,trimClip,undo,type History,type Project,type Source} from './model';
 
@@ -32,20 +36,23 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  const [position,setPosition]=useState(0),[command,setCommand]=useState({positionMs:0,ticket:0}),[interacting,setInteracting]=useState(false),[ended,setEnded]=useState(false);
  const [layerId,setLayerId]=useState<number|null>(null),[overlayEditing,setOverlayEditing]=useState(false);
  const overlayEditingRef=useRef(false);
+ const [recording,setRecording]=useState(false),voice=useRef<{handle:string;position:number}|null>(null),voiceStarting=useRef(false),audioSaved=useRef(new Set<string>()),audioOwned=useRef(new Set<string>());
  const positionRef=useRef(0),ticket=useRef(0),foregroundRef=useRef(AppState.currentState==='active');
  const state=useRef(h),mounted=useRef(true),locked=useRef(true),saving=useRef(false),saved=useRef(new Set<string>()),owned=useRef(new Map<string,Source>()),initialGeneration=useRef(session.snapshot()?.generation);
  const validSession=()=>{const current=session.snapshot();return !!current&&current.id===account&&current.generation===initialGeneration.current};
  function cleanup(keep:Set<string>){for(const handle of owned.current.keys())if(!keep.has(handle)){void releaseStudioSource(account,handle).catch(()=>{});owned.current.delete(handle)}}
+ function cleanupAudio(keep:Set<string>){for(const handle of audioOwned.current)if(!keep.has(handle)){void releaseAudio(account,handle).catch(()=>{});audioOwned.current.delete(handle)}}
+ function keepAudio(next:History){const keep=retainedAudio(next);for(const handle of audioSaved.current)keep.add(handle);cleanupAudio(keep)}
  function seek(ms:number){const target=Math.max(0,Math.min(duration(state.current.present),Math.round(ms)));positionRef.current=target;setPosition(target);setEnded(false);setInteracting(false);setCommand({positionMs:target,ticket:++ticket.current})}
  function pauseInteraction(){setInteracting(true)}
  function overlayStart(){overlayEditingRef.current=true;setOverlayEditing(true)}
  function overlayEnd(){overlayEditingRef.current=false;setOverlayEditing(false)}
- function overlayChange(fn:(p:Project)=>Project){if(locked.current||!validSession())return;try{const next=fn(state.current.present),updated=edit(state.current,next);state.current=updated;setH(updated);setError('')}catch(e){failure(e)}}
+ function overlayChange(fn:(p:Project)=>Project){if(locked.current||!validSession())return;try{const next=fn(state.current.present),updated=edit(state.current,next);state.current=updated;setH(updated);keepAudio(updated);setError('')}catch(e){failure(e)}}
  function selectLayer(id:number,seekToLayer=true){const layer=state.current.present.layers?.find(l=>l.id===id);if(!layer)return;setLayerId(id);if(seekToLayer&&(positionRef.current<layer.startMs||positionRef.current>=layer.endMs))seek(layer.startMs)}
  function addLayer(kind:Layer['kind'],text:string){overlayChange(p=>{const next=createLayer(p,kind,text,positionRef.current);const layer=next.layers?.at(-1);if(layer){setLayerId(layer.id);seek(layer.startMs)}return next})}
  function progress(event:NativeSyntheticEvent<Progress>){const value=event.nativeEvent;if(value.ticket!==ticket.current||!foregroundRef.current||interacting||overlayEditingRef.current||!validSession()||!Number.isFinite(value.positionMs))return;const ms=Math.max(0,Math.min(duration(state.current.present),Math.round(value.positionMs)));positionRef.current=ms;setPosition(ms);setEnded(value.ended===true);if(value.playing){const at=locateTimeline(state.current.present,ms);if(at)setSelected(at.id)}}
  function commit(next:History){
-  state.current=next;setH(next);seek(positionRef.current);const keep=retainedSources(next);for(const handle of saved.current)keep.add(handle);cleanup(keep);
+  state.current=next;setH(next);seek(positionRef.current);const keep=retainedSources(next);for(const handle of saved.current)keep.add(handle);cleanup(keep);keepAudio(next);
  }
  function failure(e:unknown){if(mounted.current)setError(message(e));if(!validSession())onSessionLost()}
  useEffect(()=>{
@@ -53,16 +60,19 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
   readStudioDraft(session,origin,account).then(async project=>{
    if(!mounted.current||!validSession())return;
    await reconcileStudioSources(account,project?.sources.map(s=>s.handle)??[]);
+   await reconcileAudioFiles(account,project?.audio?.tracks.map(t=>t.handle)??[]);
    if(!project||!mounted.current||!validSession())return;
    for(const source of project.sources){owned.current.set(source.handle,source);saved.current.add(source.handle)}
+   for(const track of project.audio?.tracks??[]){audioOwned.current.add(track.handle);audioSaved.current.add(track.handle)}
+   const audioChecks=await Promise.all((project.audio?.tracks??[]).map(async track=>{try{await inspectAudio(account,track);return true}catch{return false}}));
    const checks=await Promise.all(project.sources.map(async source=>{try{const current=await inspectSource(account,source.handle);if(current.bytes!==source.bytes||current.durationMs!==source.durationMs)return false;await retainStudioSource(account,source.handle);return true}catch{return false}}));
    if(!mounted.current||!validSession())return;
-   if(checks.some(v=>!v)){setError('Some saved media is no longer available. Discard the draft before starting a new one.');commit(history(project));return}
+   if(checks.some(v=>!v)||audioChecks.some(v=>!v)){setError('Some saved media is no longer available. Discard the draft before starting a new one.');commit(history(project));return}
    commit(history(project));setSelected(project.clips[0]?.id??null);
   }).catch(failure).finally(()=>{locked.current=false;if(mounted.current)setBusy(false)});
-  const sub=AppState.addEventListener('change',s=>{foregroundRef.current=s==='active';setForeground(s==='active');if(s!=='active')overlayEnd();if(s==='active'&&mounted.current)seek(positionRef.current)});
+  const sub=AppState.addEventListener('change',s=>{foregroundRef.current=s==='active';setForeground(s==='active');if(s!=='active'){overlayEnd();if(voice.current)void cancelRecording()}if(s==='active'&&mounted.current)seek(positionRef.current)});
   const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(!locked.current)onClose();return true});
-  return()=>{mounted.current=false;sub.remove();back.remove();if(!saving.current)cleanup(saved.current)};
+  return()=>{mounted.current=false;sub.remove();back.remove();if(voice.current)void cancelRecording();if(!saving.current){cleanup(saved.current);cleanupAudio(audioSaved.current)}};
  },[account,origin,session,onClose]);
  const p=h.present,clip=p.clips.find(c=>c.id===selected)??p.clips[0];
  useEffect(()=>{if(clip){setStart(seconds(clip.startMs));setEnd(seconds(clip.endMs));setSplit(seconds(Math.floor((clip.startMs+clip.endMs)/2)))}},[clip?.id,clip?.startMs,clip?.endMs]);
@@ -96,12 +106,51 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
   try{
    const project=discard?emptyProject():state.current.present;
    if(!discard)for(const source of project.sources){const actual=await inspectSource(account,source.handle);if(actual.bytes!==source.bytes||actual.durationMs!==source.durationMs)throw Error('Source changed or unavailable')}
+   if(!discard)for(const track of project.audio?.tracks??[])await inspectAudio(account,track);
    await writeStudioDraft(session,origin,account,project);
+   audioSaved.current=new Set(project.audio?.tracks.map(t=>t.handle)??[]);await reconcileAudioFiles(account,[...audioSaved.current]);cleanupAudio(audioSaved.current);
    saved.current=new Set(project.sources.map(s=>s.handle));await reconcileStudioSources(account,[...saved.current]);cleanup(saved.current);
    if(mounted.current)onClose();
   }catch(e){failure(e)}
-  finally{saving.current=false;locked.current=false;if(!mounted.current)cleanup(saved.current);else setBusy(false)}
+  finally{saving.current=false;locked.current=false;if(!mounted.current){cleanup(saved.current);cleanupAudio(audioSaved.current)}else setBusy(false)}
  }
+
+ function acceptAudio(source:AudioSource,at:number){
+  if(!mounted.current||!validSession())throw Error('Account changed');
+  if(audioOwned.current.size>=6)throw Error('Audio storage limit reached. Save or discard first.');
+  const next=addAudio(state.current.present,source,at,account);audioOwned.current.add(source.handle);commit(edit(state.current,next));
+ }
+ async function music(id:MusicId){
+  if(locked.current||!validSession())return;locked.current=true;setBusy(true);setError('');let source:AudioSource|undefined;const at=positionRef.current;
+  try{source=await createMusic(account,id);acceptAudio(source,at)}
+  catch(e){if(source&&!audioOwned.current.has(source.handle))void releaseAudio(account,source.handle).catch(()=>{});failure(e)}
+  finally{locked.current=false;if(mounted.current)setBusy(false)}
+ }
+ async function beginRecording(){
+  if(locked.current||voice.current||!validSession())return;
+  locked.current=true;voiceStarting.current=true;setBusy(true);setError('');
+  try{
+   const at=positionRef.current,maxMs=duration(state.current.present)-at;if(maxMs<250)throw Error('Choose an earlier playhead');
+   await microphonePermission();
+   if(!mounted.current||!validSession()||!foregroundRef.current)throw Error('Recording cancelled');
+   const handle=await nativeAttemptKey();if(!mounted.current||!validSession()||!foregroundRef.current)throw Error('Recording cancelled');
+   voice.current={handle,position:at};await startVoice(account,handle,maxMs);
+   if(voice.current?.handle!==handle||!mounted.current||!validSession()||!foregroundRef.current){await cancelVoice(account,handle);throw Error('Recording cancelled')}
+   setRecording(true);
+  }catch(e){const old=voice.current;voice.current=null;if(old)await cancelVoice(account,old.handle).catch(()=>{});locked.current=false;if(mounted.current){setRecording(false);setBusy(false)}failure(e)}
+  finally{voiceStarting.current=false}
+ }
+ async function finishRecording(){
+  const pending=voice.current;if(!pending||voiceStarting.current)return;voice.current=null;setRecording(false);let source:AudioSource|undefined;
+  try{source=await stopVoice(account,pending.handle);if(!foregroundRef.current)throw Error('Recording cancelled');acceptAudio(source,pending.position)}
+  catch(e){void releaseAudio(account,pending.handle).catch(()=>{});failure(e)}
+  finally{locked.current=false;if(mounted.current)setBusy(false)}
+ }
+ async function cancelRecording(){
+  const pending=voice.current;if(!pending)return;voice.current=null;
+  try{await cancelVoice(account,pending.handle)}catch{}finally{if(!voiceStarting.current){locked.current=false;if(mounted.current){setRecording(false);setBusy(false)}}}
+ }
+
  function ms(value:string){if(!/^\d{1,3}(\.\d{1,3})?$/.test(value.trim()))throw Error('Enter seconds, e.g. 1.25');return Math.round(Number(value)*1000)}
  if(browse)return <LibraryBrowser account={account} theme={theme} onCancel={()=>setBrowse(false)} onSelected={assets=>{void acceptLibrary(assets)}}/>;
  return <View style={[styles.root,{backgroundColor:theme.bg}]}>
@@ -116,6 +165,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    <TrimHandles project={p} clip={clip} theme={theme} disabled={busy} onInteractionStart={pauseInteraction} onInteractionCancel={()=>seek(positionRef.current)} onTrim={(from,to)=>{change(()=>edit(state.current,trimClip(state.current.present,clip.id,from,to,account)));setInteracting(false)}}/>
    <View style={styles.row}>{([['Start',start,setStart],['End',end,setEnd],['Split at',split,setSplit]] as const).map(([label,value,set])=><View key={label} style={{flex:1,minWidth:80}}><Text style={{color:theme.muted}}>{label}</Text><TextInput accessibilityLabel={label+' seconds'} keyboardType="decimal-pad" editable={!busy} value={value} maxLength={8} onChangeText={set} style={[styles.input,{color:theme.text,borderColor:theme.line}]}/></View>)}</View>
    <View style={styles.row}><Button theme={theme} label="Apply trim" disabled={busy} onPress={()=>change(()=>edit(state.current,trimClip(state.current.present,clip.id,ms(start),ms(end),account)))}/><Button theme={theme} label="Split" disabled={busy} onPress={()=>change(()=>edit(state.current,splitClip(state.current.present,clip.id,ms(split),account)))}/><Button theme={theme} label="Move left" disabled={busy} onPress={()=>change(()=>edit(state.current,moveClip(state.current.present,clip.id,-1)))}/><Button theme={theme} label="Move right" disabled={busy} onPress={()=>change(()=>edit(state.current,moveClip(state.current.present,clip.id,1)))}/><Button theme={theme} label="Remove clip" disabled={busy} onPress={()=>change(()=>edit(state.current,removeClip(state.current.present,clip.id)))}/></View></>}
+   <AudioEditor project={p} position={position} theme={theme} disabled={busy} recording={recording} onMusic={id=>{void music(id)}} onStart={()=>{void beginRecording()}} onStop={()=>{void finishRecording()}} onCancel={()=>{void cancelRecording()}} onOriginal={(v,m)=>change(()=>edit(state.current,originalAudio(state.current.present,account,v,m)))} onEdit={(handle,patch)=>change(()=>edit(state.current,editAudio(state.current.present,account,handle,patch)))} onRemove={handle=>change(()=>edit(state.current,removeAudio(state.current.present,handle)))} onSeek={seek}/>
    <OverlayEditor project={p} theme={theme} selected={layerId} disabled={busy} onSelect={selectLayer} onAdd={addLayer} onUpdate={(id,patch)=>overlayChange(project=>updateLayer(project,id,patch))} onMove={(id,delta)=>overlayChange(project=>moveLayer(project,id,delta))} onDelete={id=>{overlayChange(project=>deleteLayer(project,id));setLayerId(null)}}/>
    <Button theme={theme} label="Discard entire draft" disabled={busy} onPress={()=>{void persist(true)}}/>
    {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}

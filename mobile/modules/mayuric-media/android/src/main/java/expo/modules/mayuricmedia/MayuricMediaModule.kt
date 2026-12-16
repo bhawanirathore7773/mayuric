@@ -503,6 +503,112 @@ private fun studioFrames(context:Context,account:String,handle:String,times:List
     }
   }finally{retriever.release()}
 }
+
+private val studioAudioLock=Any()
+private fun studioAudioDirectory(context:Context):File=File(context.noBackupFilesDir,"mayuric-studio-audio-v1").also{require(it.isDirectory||it.mkdirs())}
+private fun studioAudioFile(context:Context,account:String,handle:String,kind:String):File{
+  studioHandle(account,handle);require(kind=="music"||kind=="voice")
+  return File(studioAudioDirectory(context),handle+if(kind=="music")".wav" else ".m4a")
+}
+private fun studioAudioQuota(context:Context,additional:Long){
+  val files=studioAudioDirectory(context).listFiles()?:throw IllegalStateException("Audio storage unavailable")
+  require(files.size<6&&files.sumOf{it.length()}+additional<=20_000_000L)
+}
+private fun studioAudioMetadata(context:Context,account:String,handle:String,kind:String,catalogue:String):Map<String,Any>{
+  val file=studioAudioFile(context,account,handle,kind);require(file.isFile&&file.length() in 1L..8_000_000L)
+  val retriever=MediaMetadataRetriever()
+  try{
+    retriever.setDataSource(file.absolutePath)
+    val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0
+    require(duration in 250L..120000L&&retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes")
+    val result=mutableMapOf<String,Any>("handle" to handle,"kind" to kind,"bytes" to file.length().toInt(),"durationMs" to duration)
+    if(kind=="music"){require(catalogue in setOf("dawn","pulse","drift"));result["catalogue"]=catalogue}else require(catalogue.isEmpty())
+    return result
+  }finally{retriever.release()}
+}
+private fun createStudioMusic(context:Context,account:String,id:String):Map<String,Any> = synchronized(studioAudioLock){
+  val notes=when(id){"dawn"->doubleArrayOf(261.63,329.63,392.0,523.25,392.0,329.63,293.66,392.0);"pulse"->doubleArrayOf(220.0,220.0,329.63,293.66,220.0,392.0,329.63,293.66);"drift"->doubleArrayOf(196.0,246.94,293.66,349.23,293.66,246.94,220.0,196.0);else->throw IllegalArgumentException("Unknown music")}
+  val rate=16000;val frames=192000;studioAudioQuota(context,frames*2L+44)
+  val handle=account+"_"+randomKey();val file=studioAudioFile(context,account,handle,"music")
+  try{
+    java.io.BufferedOutputStream(file.outputStream()).use{out->
+      fun ascii(s:String){out.write(s.toByteArray(Charsets.US_ASCII))}
+      fun u16(n:Int){out.write(n and 255);out.write((n shr 8) and 255)}
+      fun u32(n:Int){u16(n and 65535);u16(n shr 16)}
+      ascii("RIFF");u32(frames*2+36);ascii("WAVEfmt ");u32(16);u16(1);u16(1);u32(rate);u32(rate*2);u16(2);u16(16);ascii("data");u32(frames*2)
+      for(i in 0 until frames){
+        val time=i.toDouble()/rate;val step=(time/.5).toInt();val local=time-step*.5
+        val envelope=minOf(1.0,local/.025)*maxOf(0.0,1-local/.5);val freq=notes[step%notes.size]
+        val sample=(kotlin.math.sin(2*Math.PI*freq*local)+.18*kotlin.math.sin(4*Math.PI*freq*local))*envelope*.24
+        u16((sample*32767).toInt())
+      }
+    }
+    studioAudioMetadata(context,account,handle,"music",id)
+  }catch(e:Exception){file.delete();throw e}
+}
+private fun releaseStudioAudio(context:Context,account:String,handle:String)=synchronized(studioAudioLock){
+  for(kind in listOf("voice","music")){val file=studioAudioFile(context,account,handle,kind);require(!file.exists()||file.delete())};Unit
+}
+private fun reconcileStudioAudio(context:Context,account:String,handles:List<String>)=synchronized(studioAudioLock){
+  require(handles.size<=6&&handles.distinct().size==handles.size);handles.forEach{studioHandle(account,it)}
+  val keep=handles.toSet()
+  (studioAudioDirectory(context).listFiles()?:throw IllegalStateException("Audio storage unavailable")).forEach{if(it.nameWithoutExtension !in keep)require(it.delete())}
+}
+private class StudioVoice{
+  private val main=Handler(Looper.getMainLooper())
+  private var recorder:android.media.MediaRecorder?=null
+  private var file:File?=null
+  private var account="",handle=""
+  private var timeout:Runnable?=null
+  private var owner:androidx.lifecycle.LifecycleOwner?=null
+  private val observer=object:androidx.lifecycle.DefaultLifecycleObserver{
+    override fun onStop(owner:androidx.lifecycle.LifecycleOwner){cancel()}
+    override fun onDestroy(owner:androidx.lifecycle.LifecycleOwner){cancel()}
+  }
+  fun matches(a:String,h:String)=account==a&&handle==h
+  @Suppress("DEPRECATION")
+  fun start(context:Context,activity:Activity?,a:String,h:String,maxMs:Int){
+    require(recorder==null&&maxMs in 250..120000&&ContextCompat.checkSelfPermission(context,android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
+    val lifecycle=activity as? androidx.lifecycle.LifecycleOwner ?:throw IllegalStateException("Activity unavailable")
+    require(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    synchronized(studioAudioLock){
+      studioAudioQuota(context,8_000_000);val destination=studioAudioFile(context,a,h,"voice");require(!destination.exists());file=destination;account=a;handle=h
+      try{
+        val rec=if(Build.VERSION.SDK_INT>=31)android.media.MediaRecorder(context) else android.media.MediaRecorder()
+        recorder=rec;rec.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);rec.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+        rec.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);rec.setAudioSamplingRate(22050);rec.setAudioChannels(1);rec.setAudioEncodingBitRate(64000)
+        rec.setOutputFile(destination.absolutePath);rec.setMaxDuration(maxMs);rec.setMaxFileSize(8_000_000L)
+        rec.setOnErrorListener{_,_,_->cancel()};rec.prepare();rec.start()
+        owner=lifecycle;lifecycle.lifecycle.addObserver(observer)
+        val work=Runnable{try{recorder?.stop()}catch(_:Exception){}};timeout=work;main.postDelayed(work,maxMs.toLong())
+      }catch(e:Exception){cancel();throw e}
+    }
+  }
+  private fun reset(){
+    timeout?.let{main.removeCallbacks(it)};timeout=null;owner?.lifecycle?.removeObserver(observer);owner=null
+    try{recorder?.release()}catch(_:Exception){};recorder=null;file=null;account="";handle=""
+  }
+  fun finish(context:Context,a:String,h:String):Map<String,Any>{
+    require(matches(a,h));val destination=requireNotNull(file);val rec=requireNotNull(recorder)
+    try{try{rec.stop()}catch(_:RuntimeException){};reset();return studioAudioMetadata(context,a,h,"voice","")}catch(e:Exception){reset();destination.delete();throw e}
+  }
+  fun cancel(){val old=file;try{recorder?.stop()}catch(_:Exception){};reset();old?.delete()}
+}
+private class StudioAudioTrack(val player:android.media.MediaPlayer,val start:Long,val begin:Long,val end:Long,val volume:Int,val muted:Boolean){
+  var prepared=false;var seeking=false
+  fun sync(position:Long,playing:Boolean){
+    if(!prepared)return
+    try{
+      val active=!muted&&volume>0&&position>=start&&position<start+end-begin
+      if(!active||!playing){if(player.isPlaying)player.pause();return}
+      val target=(begin+position-start).toInt()
+      if(kotlin.math.abs(player.currentPosition-target)>180&&!seeking){seeking=true;if(Build.VERSION.SDK_INT>=26)player.seekTo(target.toLong(),android.media.MediaPlayer.SEEK_CLOSEST) else player.seekTo(target)}
+      if(!seeking&&!player.isPlaying)player.start()
+    }catch(_:Exception){}
+  }
+  fun close(){try{player.release()}catch(_:Exception){}}
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(context,appContext){
   private val playerView=androidx.media3.ui.PlayerView(context)
@@ -510,11 +616,13 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
   private var player:androidx.media3.exoplayer.ExoPlayer?=null
   private val handler=Handler(Looper.getMainLooper())
   private var offsets=emptyList<Long>();private var total=0L;private var ticket=0;private var editingPaused=false
+  private val audioTracks=mutableListOf<StudioAudioTrack>()
   private val onProgress by EventDispatcher()
   private val ticker=object:Runnable{override fun run(){
     val p=player?:return
     val ended=p.playbackState==androidx.media3.common.Player.STATE_ENDED
     val position=if(ended)total else ((offsets.getOrNull(p.currentMediaItemIndex)?:0L)+p.currentPosition).coerceIn(0L,total)
+    audioTracks.forEach{it.sync(position,p.isPlaying&&!editingPaused&&!ended)}
     onProgress(mapOf("ticket" to ticket,"positionMs" to position,"playing" to p.isPlaying,"ended" to ended))
     handler.postDelayed(this,100)
   }}
@@ -539,23 +647,46 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
         media.add(MediaItem.Builder().setUri(Uri.fromFile(studioFile(context,account,handle))).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build()).build())
       }
       require(seek in 0L..running);offsets=starts;total=running
+      val mix=json.optJSONObject("audio");val originalVolume=mix?.optInt("originalVolume",100)?:100;require(originalVolume in 0..100)
+      val originalMuted=mix?.optBoolean("originalMuted",false)?:false;val tracks=mix?.optJSONArray("tracks")
+      if(tracks!=null){require(tracks.length()<=3);val handles=mutableSetOf<String>()
+        for(i in 0 until tracks.length()){
+          val t=tracks.getJSONObject(i);val h=t.getString("handle");val kind=t.getString("kind");val start=t.getLong("startMs");val begin=t.getLong("inMs");val end=t.getLong("outMs");val volume=t.getInt("volume");val muted=t.getBoolean("muted")
+          val metadata=studioAudioMetadata(context,account,h,kind,t.optString("catalogue",""))
+          require(handles.add(h)&&start in 0L..running&&begin>=0&&end-begin>=250&&end<=(metadata["durationMs"] as Long)&&start+end-begin<=running&&volume in 0..100)
+          if(muted||volume==0)continue
+          val audio=android.media.MediaPlayer();val entry=StudioAudioTrack(audio,start,begin,end,volume,muted);audioTracks.add(entry)
+          audio.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+          audio.setDataSource(studioAudioFile(context,account,h,kind).absolutePath);audio.setVolume(volume/100f,volume/100f)
+          audio.setOnPreparedListener{entry.prepared=true};audio.setOnSeekCompleteListener{entry.seeking=false};audio.setOnErrorListener{_,_,_->entry.prepared=false;true};audio.prepareAsync()
+        }
+      }
       val target=seek.coerceAtMost(total-1);val index=starts.indexOfLast{it<=target}
       val instance=androidx.media3.exoplayer.ExoPlayer.Builder(context).build();player=instance;playerView.player=instance
       instance.addListener(object:androidx.media3.common.Player.Listener{
         override fun onPlayerError(error:androidx.media3.common.PlaybackException){if(player===instance){stop();label.text="Timeline unavailable"}}
       })
+      instance.volume=if(originalMuted)0f else originalVolume/100f
       instance.setMediaItems(media,index,target-starts[index]);instance.playWhenReady=false;instance.prepare();playerView.useController=!editingPaused;handler.post(ticker)
     }catch(_:Exception){stop();label.text="Timeline unavailable"}
   }
-  fun setEditingPaused(value:Boolean){editingPaused=value;if(value){player?.pause();playerView.hideController()};playerView.useController=!value}
-  fun stop(){handler.removeCallbacks(ticker);playerView.player=null;player?.release();player=null;offsets=emptyList();label.text=""}
-  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE)player?.pause()}
+  fun setEditingPaused(value:Boolean){editingPaused=value;if(value){player?.pause();audioTracks.forEach{it.sync(0,false)};playerView.hideController()};playerView.useController=!value}
+  fun stop(){handler.removeCallbacks(ticker);audioTracks.forEach{it.close()};audioTracks.clear();playerView.player=null;player?.release();player=null;offsets=emptyList();label.text=""}
+  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE){player?.pause();audioTracks.forEach{it.sync(0,false)}}}
   override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
 }
 class MayuricStudioModule:Module(){
+  private val voice=StudioVoice()
   private val ctx:Context get()=requireNotNull(appContext.reactContext)
   override fun definition()=ModuleDefinition{
     Name("MayuricStudio")
+    AsyncFunction("createMusic"){account:String,id:String->createStudioMusic(ctx,account,id)}
+    AsyncFunction("inspectAudio"){account:String,handle:String,kind:String,catalogue:String->studioAudioMetadata(ctx,account,handle,kind,catalogue)}
+    AsyncFunction("releaseAudio"){account:String,handle:String->releaseStudioAudio(ctx,account,handle)}
+    AsyncFunction("reconcileAudio"){account:String,handles:List<String>->voice.cancel();reconcileStudioAudio(ctx,account,handles)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("startVoice"){account:String,handle:String,maxMs:Int->voice.start(ctx,appContext.currentActivity,account,handle,maxMs)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("stopVoice"){account:String,handle:String->voice.finish(ctx,account,handle)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelVoice"){account:String,handle:String->if(voice.matches(account,handle))voice.cancel();Unit}.runOnQueue(Queues.MAIN)
     AsyncFunction("inspectSource"){account:String,handle:String->inspectStudioSource(ctx,account,handle)}
     AsyncFunction("retainSource"){account:String,handle:String->retainStudioSource(ctx,account,handle)}
     AsyncFunction("releaseSource"){account:String,handle:String->releaseStudioSource(ctx,account,handle)}

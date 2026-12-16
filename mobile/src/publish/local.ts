@@ -2,7 +2,7 @@ import * as SecureStore from 'expo-secure-store';
 import type {createSession} from '../auth/session';
 import {validGalleryDraft,type GalleryDraft} from '../gallery/model';
 import {validProject,type Project} from '../studio/model';
-import {purgeStudioSources} from '../studio/native';
+import {purgeStudioSources,purgeAudioFiles} from '../studio/native';
 import {parseBound,validateInteraction,validateDraft,sameInteraction,type Draft,type Interaction} from './recovery';
 const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
 const draftKey='mayuric.native.publish.v1',outboxKey='mayuric.native.outbox.v1',galleryKey='mayuric.native.gallery.v1',studioKey='mayuric.native.studio.v1';
@@ -48,4 +48,4 @@ export const clearGalleryDraft=(session:Session,origin:string,account:string,exp
 };
 export const readStudioDraft=(session:Session,origin:string,account:string)=>{const gen=ensure(session,account);return serial(async()=>{ensure(session,account,gen);const value=await read(studioKey,origin,account,(x):x is Project=>validProject(x,account));ensure(session,account,gen);return value})};
 export const writeStudioDraft=(session:Session,origin:string,account:string,value:Project)=>{const gen=ensure(session,account);if(!validProject(value,account))return Promise.reject(Error('Invalid studio draft'));return serial(async()=>{ensure(session,account,gen);if(value.clips.length)await save(studioKey,origin,account,value);else await SecureStore.deleteItemAsync(studioKey,options);ensure(session,account,gen)})};
-export const clearLocalRecovery=()=>serial(async()=>{await SecureStore.deleteItemAsync(draftKey,options);await SecureStore.deleteItemAsync(outboxKey,options);await SecureStore.deleteItemAsync(galleryKey,options);await SecureStore.deleteItemAsync(studioKey,options);await purgeStudioSources()});
+export const clearLocalRecovery=()=>serial(async()=>{await SecureStore.deleteItemAsync(draftKey,options);await SecureStore.deleteItemAsync(outboxKey,options);await SecureStore.deleteItemAsync(galleryKey,options);await SecureStore.deleteItemAsync(studioKey,options);await purgeStudioSources();await purgeAudioFiles()});

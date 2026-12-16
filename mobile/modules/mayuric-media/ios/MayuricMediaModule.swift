@@ -654,6 +654,103 @@ private func studioFrames(_ account:String,_ handle:String,_ times:[Int])throws 
     return "data:image/jpeg;base64,"+data.base64EncodedString()
   }
 }
+
+private let studioAudioLock=NSLock()
+private func studioAudioDirectory()throws -> URL{
+  var dir=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("mayuric-studio-audio-v1",isDirectory:true)
+  try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.complete])
+  var values=URLResourceValues();values.isExcludedFromBackup=true;try dir.setResourceValues(values);return dir
+}
+private func studioAudioFile(_ account:String,_ handle:String,_ kind:String)throws -> URL{
+  try studioHandle(account,handle);guard ["music","voice"].contains(kind) else{throw NativeRequestError.invalidRequest}
+  return try studioAudioDirectory().appendingPathComponent(handle+(kind=="music" ? ".wav":".m4a"))
+}
+private func studioAudioQuota(_ additional:Int)throws{
+  let files=try FileManager.default.contentsOfDirectory(at:studioAudioDirectory(),includingPropertiesForKeys:[.fileSizeKey])
+  let bytes=try files.reduce(0){sum,file in sum+(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)}
+  guard files.count<6,bytes+additional<=20_000_000 else{throw NativeRequestError.tooLarge}
+}
+private func studioAudioMetadata(_ account:String,_ handle:String,_ kind:String,_ catalogue:String)throws -> [String:Any]{
+  let file=try studioAudioFile(account,handle,kind),size=(try FileManager.default.attributesOfItem(atPath:file.path)[.size] as? NSNumber)?.intValue ?? 0
+  let asset=AVURLAsset(url:file),seconds=CMTimeGetSeconds(asset.duration)
+  guard size>0,size<=8_000_000,seconds.isFinite,seconds>=0.25,seconds<=120,!asset.tracks(withMediaType:.audio).isEmpty else{throw NativeRequestError.invalidRequest}
+  var result:[String:Any]=["handle":handle,"kind":kind,"bytes":size,"durationMs":Int((seconds*1000).rounded(.down))]
+  if kind=="music"{guard ["dawn","pulse","drift"].contains(catalogue) else{throw NativeRequestError.invalidRequest};result["catalogue"]=catalogue}
+  else{guard catalogue.isEmpty else{throw NativeRequestError.invalidRequest}}
+  return result
+}
+private func studioMusic(_ account:String,_ id:String)throws -> [String:Any]{
+  let notes:[Double]
+  switch id{case "dawn":notes=[261.63,329.63,392,523.25,392,329.63,293.66,392];case "pulse":notes=[220,220,329.63,293.66,220,392,329.63,293.66];case "drift":notes=[196,246.94,293.66,349.23,293.66,246.94,220,196];default:throw NativeRequestError.invalidRequest}
+  studioAudioLock.lock();defer{studioAudioLock.unlock()}
+  let rate=16000,frames=192000;try studioAudioQuota(frames*2+44)
+  let handle=account+"_"+(try randomAssetKey()),file=try studioAudioFile(account,handle,"music")
+  var data=Data()
+  func ascii(_ value:String){data.append(contentsOf:value.utf8)}
+  func u16(_ value:UInt16){var n=value.littleEndian;withUnsafeBytes(of:&n){data.append(contentsOf:$0)}}
+  func u32(_ value:UInt32){var n=value.littleEndian;withUnsafeBytes(of:&n){data.append(contentsOf:$0)}}
+  ascii("RIFF");u32(UInt32(frames*2+36));ascii("WAVEfmt ");u32(16);u16(1);u16(1);u32(UInt32(rate));u32(UInt32(rate*2));u16(2);u16(16);ascii("data");u32(UInt32(frames*2))
+  for i in 0..<frames{
+    let time=Double(i)/Double(rate),step=Int(time/0.5),local=time-Double(step)*0.5
+    let envelope=min(1,local/0.025)*max(0,1-local/0.5),freq=notes[step%notes.count]
+    let sample=(sin(2*Double.pi*freq*local)+0.18*sin(4*Double.pi*freq*local))*envelope*0.24
+    u16(UInt16(bitPattern:Int16(sample*32767)))
+  }
+  do{try data.write(to:file,options:[.atomic,.completeFileProtection]);return try studioAudioMetadata(account,handle,"music",id)}catch{try? FileManager.default.removeItem(at:file);throw error}
+}
+private func studioAudioReconcile(_ account:String,_ handles:[String])throws{
+  guard handles.count<=6,Set(handles).count==handles.count else{throw NativeRequestError.invalidRequest}
+  for h in handles{try studioHandle(account,h)}
+  studioAudioLock.lock();defer{studioAudioLock.unlock()}
+  let keep=Set(handles)
+  for file in try FileManager.default.contentsOfDirectory(at:studioAudioDirectory(),includingPropertiesForKeys:nil) where !keep.contains(file.deletingPathExtension().lastPathComponent){try FileManager.default.removeItem(at:file)}
+}
+private func studioAudioRelease(_ account:String,_ handle:String)throws{
+  studioAudioLock.lock();defer{studioAudioLock.unlock()}
+  for kind in ["music","voice"]{let file=try studioAudioFile(account,handle,kind);if FileManager.default.fileExists(atPath:file.path){try FileManager.default.removeItem(at:file)}}
+}
+private final class StudioVoice:NSObject,AVAudioRecorderDelegate{
+  var recorder:AVAudioRecorder?,account="",handle="",file:URL?,timeout:DispatchWorkItem?,observer:NSObjectProtocol?,interruption:NSObjectProtocol?
+  private var pending:String?
+  func start(_ account:String,_ handle:String,_ limit:Int,_ promise:Promise){
+    guard recorder==nil,pending==nil,(250...120000).contains(limit),UIApplication.shared.applicationState == .active else{promise.reject("VOICE_FAILED","Recorder unavailable");return}
+    do{try studioHandle(account,handle)}catch{promise.reject("VOICE_FAILED","Invalid recording handle");return}
+    pending=handle;self.account=account;self.handle=handle
+    AVAudioSession.sharedInstance().requestRecordPermission{granted in DispatchQueue.main.async{
+      guard self.pending==handle else{promise.reject("VOICE_FAILED","Recording cancelled");return};self.pending=nil
+      guard granted,UIApplication.shared.applicationState == .active else{promise.reject("VOICE_FAILED","Microphone permission denied or app inactive");return}
+      do{
+        studioAudioLock.lock();defer{studioAudioLock.unlock()};try studioAudioQuota(8_000_000)
+        let file=try studioAudioFile(account,handle,"voice");guard !FileManager.default.fileExists(atPath:file.path) else{throw NativeRequestError.invalidRequest}
+        self.file=file;let session=AVAudioSession.sharedInstance();try session.setCategory(.playAndRecord,mode:.default,options:[.defaultToSpeaker]);try session.setActive(true)
+        let recorder=try AVAudioRecorder(url:file,settings:[AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:22050,AVNumberOfChannelsKey:1,AVEncoderBitRateKey:64000])
+        self.recorder=recorder;recorder.delegate=self
+        guard recorder.record(forDuration:Double(limit)/1000) else{throw NativeRequestError.invalidRequest}
+        self.observer=NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,object:nil,queue:.main){[weak self] _ in self?.cancel()}
+        self.interruption=NotificationCenter.default.addObserver(forName:AVAudioSession.interruptionNotification,object:nil,queue:.main){[weak self] _ in self?.cancel()}
+        let work=DispatchWorkItem{[weak self] in self?.recorder?.stop()};self.timeout=work;DispatchQueue.main.asyncAfter(deadline:.now()+Double(limit)/1000,execute:work)
+        promise.resolve(nil)
+      }catch{self.cancel();promise.reject("VOICE_FAILED","Unable to start recording")}
+    }}
+  }
+  func matches(_ account:String,_ handle:String)->Bool{return self.account==account && self.handle==handle}
+  func finish(_ account:String,_ handle:String)throws -> [String:Any]{
+    guard matches(account,handle),let recorder=recorder,let file=file else{throw NativeRequestError.invalidRequest}
+    recorder.stop();reset()
+    do{try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:file.path);return try studioAudioMetadata(account,handle,"voice","")}catch{try? FileManager.default.removeItem(at:file);throw error}
+  }
+  private func reset(){
+    timeout?.cancel();timeout=nil
+    if let observer=observer{NotificationCenter.default.removeObserver(observer)};observer=nil
+    if let interruption=interruption{NotificationCenter.default.removeObserver(interruption)};interruption=nil
+    recorder?.delegate=nil;recorder=nil;file=nil;pending=nil;account="";handle=""
+    try? AVAudioSession.sharedInstance().setActive(false,options:.notifyOthersOnDeactivation)
+  }
+  func cancel(){let old=file;recorder?.stop();reset();if let old=old{try? FileManager.default.removeItem(at:old)}}
+  func audioRecorderEncodeErrorDidOccur(_ recorder:AVAudioRecorder,error:Error?){cancel()}
+  deinit{cancel()}
+}
+
 public final class MayuricStudioPreview: ExpoView {
   private let player=AVQueuePlayer()
   private let preview=AVPlayerLayer()
@@ -680,20 +777,37 @@ public final class MayuricStudioPreview: ExpoView {
     do{
       guard raw.utf8.count<=4096,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let account=json["account"] as? String,let clips=json["clips"] as? [[String:Any]],(1...12).contains(clips.count),let seek=json["positionMs"] as? Int,let command=json["ticket"] as? Int,command>=0 else{throw NativeRequestError.invalidRequest}
       ticket=command
+      let mix=json["audio"] as? [String:Any],originalVolume=mix?["originalVolume"] as? Int ?? 100,originalMuted=mix?["originalMuted"] as? Bool ?? false
+      let tracks=mix?["tracks"] as? [[String:Any]] ?? []
+      guard (0...100).contains(originalVolume),tracks.count<=3 else{throw NativeRequestError.invalidRequest}
       var items=[AVPlayerItem](),starts=[Int](),running=0
       for clip in clips{
         guard let handle=clip["handle"] as? String,let from=clip["startMs"] as? Int,let to=clip["endMs"] as? Int,from>=0,to<=120000,to-from>=250 else{throw NativeRequestError.invalidRequest}
         let meta=try studioInspect(account,handle);guard to<=(meta["durationMs"] as? Int ?? 0) else{throw NativeRequestError.invalidRequest}
-        let length=to-from;starts.append(running);running+=length;guard running<=120000 else{throw NativeRequestError.tooLarge}
+        let offset=running,length=to-from;starts.append(running);running+=length;guard running<=120000 else{throw NativeRequestError.tooLarge}
         let asset=AVURLAsset(url:try studioFile(account,handle)),composition=AVMutableComposition()
         let range=CMTimeRange(start:CMTime(value:Int64(from),timescale:1000),duration:CMTime(value:Int64(length),timescale:1000))
         guard let video=asset.tracks(withMediaType:.video).first,let track=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw NativeRequestError.invalidRequest}
         try track.insertTimeRange(range,of:video,at:.zero);track.preferredTransform=video.preferredTransform
-        if let audio=asset.tracks(withMediaType:.audio).first,let audioTrack=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid){
+        var parameters=[AVMutableAudioMixInputParameters]()
+        if !originalMuted,let audio=asset.tracks(withMediaType:.audio).first,let audioTrack=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid){
           let overlap=CMTimeRangeGetIntersection(range,otherRange:audio.timeRange)
           if CMTimeCompare(overlap.duration,.zero)>0{try audioTrack.insertTimeRange(overlap,of:audio,at:CMTimeSubtract(overlap.start,range.start))}
+          let input=AVMutableAudioMixInputParameters(track:audioTrack);input.setVolume(Float(originalVolume)/100,at:.zero);parameters.append(input)
         }
-        let item=AVPlayerItem(asset:composition);item.forwardPlaybackEndTime=range.duration;items.append(item)
+        for added in tracks{
+          guard let h=added["handle"] as? String,let kind=added["kind"] as? String,let start=added["startMs"] as? Int,let begin=added["inMs"] as? Int,let finish=added["outMs"] as? Int,let volume=added["volume"] as? Int,let muted=added["muted"] as? Bool,(0...100).contains(volume),start>=0,start<=120000,begin>=0,finish<=120000,finish-begin>=250 else{throw NativeRequestError.invalidRequest}
+          let info=try studioAudioMetadata(account,h,kind,added["catalogue"] as? String ?? "");guard finish<=(info["durationMs"] as? Int ?? 0),start+finish-begin<=120000 else{throw NativeRequestError.invalidRequest}
+          if muted || volume==0{continue}
+          let left=max(offset,start),right=min(running,start+finish-begin);if right<=left{continue}
+          let source=AVURLAsset(url:try studioAudioFile(account,h,kind))
+          guard let original=source.tracks(withMediaType:.audio).first,let track=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw NativeRequestError.invalidRequest}
+          let requested=CMTimeRange(start:CMTime(value:Int64(begin+left-start),timescale:1000),duration:CMTime(value:Int64(right-left),timescale:1000))
+          let overlap=CMTimeRangeGetIntersection(requested,otherRange:original.timeRange)
+          if CMTimeCompare(overlap.duration,.zero)>0{try track.insertTimeRange(overlap,of:original,at:CMTimeAdd(CMTime(value:Int64(left-offset),timescale:1000),CMTimeSubtract(overlap.start,requested.start)))}
+          let input=AVMutableAudioMixInputParameters(track:track);input.setVolume(Float(volume)/100,at:.zero);parameters.append(input)
+        }
+        let item=AVPlayerItem(asset:composition);let audioMix=AVMutableAudioMix();audioMix.inputParameters=parameters;item.audioMix=audioMix;item.forwardPlaybackEndTime=range.duration;items.append(item)
       }
       total=running;guard seek>=0,seek<=total else{throw NativeRequestError.invalidRequest}
       let target=min(seek,max(0,total-1)),index=starts.lastIndex(where:{$0<=target}) ?? 0
@@ -727,8 +841,16 @@ public final class MayuricStudioPreview: ExpoView {
   deinit{NotificationCenter.default.removeObserver(self);stop()}
 }
 public class MayuricStudioModule:Module {
+  private let voice=StudioVoice()
   public func definition()->ModuleDefinition{
     Name("MayuricStudio")
+    AsyncFunction("createMusic") { (account:String,id:String) in try studioMusic(account,id) }
+    AsyncFunction("inspectAudio") { (account:String,handle:String,kind:String,catalogue:String) in try studioAudioMetadata(account,handle,kind,catalogue) }
+    AsyncFunction("releaseAudio") { (account:String,handle:String) in try studioAudioRelease(account,handle) }
+    AsyncFunction("reconcileAudio") { (account:String,handles:[String]) in self.voice.cancel();try studioAudioReconcile(account,handles) }.runOnQueue(.main)
+    AsyncFunction("startVoice") { (account:String,handle:String,maxMs:Int,promise:Promise) in self.voice.start(account,handle,maxMs,promise) }.runOnQueue(.main)
+    AsyncFunction("stopVoice") { (account:String,handle:String) in try self.voice.finish(account,handle) }.runOnQueue(.main)
+    AsyncFunction("cancelVoice") { (account:String,handle:String) in if self.voice.matches(account,handle){self.voice.cancel()} }.runOnQueue(.main)
     AsyncFunction("inspectSource") { (account:String,handle:String) throws -> [String:Any] in try studioInspect(account,handle) }
     AsyncFunction("retainSource") { (account:String,handle:String) in try studioRetain(account,handle) }
     AsyncFunction("releaseSource") { (account:String,handle:String) in try studioRelease(account,handle) }
