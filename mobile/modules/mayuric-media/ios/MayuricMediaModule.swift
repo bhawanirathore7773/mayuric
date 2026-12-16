@@ -1,6 +1,7 @@
 import ExpoModulesCore
 import CoreImage
 import CryptoKit
+import Network
 import Foundation
 import Security
 import UIKit
@@ -15,6 +16,49 @@ private final class NativeNoRedirect: NSObject, URLSessionTaskDelegate {
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 private enum NativeRequestError: Error { case invalidRequest, invalidResponse, tooLarge }
+
+private final class ReelRequests {
+  static let shared=ReelRequests()
+  private let lock=NSLock()
+  private var active=[String:URLSession](),cancelled=[String]()
+  func register(_ id:String,_ session:URLSession)throws{
+    lock.lock();defer{lock.unlock()}
+    guard id.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil,!cancelled.contains(id),active[id]==nil,active.count<2 else{throw NativeRequestError.invalidRequest}
+    active[id]=session
+  }
+  func cancel(_ id:String){
+    guard id.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil else{return}
+    lock.lock();let session=active[id]
+    if !cancelled.contains(id){cancelled.append(id);if cancelled.count>64{cancelled.removeFirst()}}
+    lock.unlock();session?.invalidateAndCancel()
+  }
+  func finish(_ id:String){lock.lock();active.removeValue(forKey:id);lock.unlock()}
+  func check(_ id:String)throws{lock.lock();defer{lock.unlock()};if cancelled.contains(id){throw NativeRequestError.invalidRequest}}
+}
+private final class ReelNetworkMonitor {
+  static let shared=ReelNetworkMonitor()
+  private let monitor=NWPathMonitor(),lock=NSLock()
+  private var network="unknown"
+  private init(){
+    monitor.pathUpdateHandler={[weak self] path in
+      guard let self=self else{return}
+      let value=path.status != .satisfied ? "offline":(path.isConstrained ? "constrained":(path.isExpensive || path.usesInterfaceType(.cellular) ? "metered":"unmetered"))
+      self.lock.lock();self.network=value;self.lock.unlock()
+    }
+    monitor.start(queue:DispatchQueue(label:"mayuric.reel.network"))
+  }
+  func resources()->[String:Any]{lock.lock();defer{lock.unlock()};return ["network":network,"lowMemory":ProcessInfo.processInfo.physicalMemory<3_000_000_000]}
+}
+private func reelRevision(_ file:URL,_ account:String,_ pk:String)throws -> String{
+  guard pk.range(of:"^[A-Za-z0-9]{11}$",options:.regularExpression) != nil else{throw NativeRequestError.invalidRequest}
+  let reader=try FileHandle(forReadingFrom:file);defer{try? reader.close()}
+  var hash=SHA256();hash.update(data:Data(("mayuric-reel-v1"+"\u{0000}"+account+"\u{0000}"+pk+"\u{0000}"+"original"+"\u{0000}").utf8))
+  var total=0
+  while let data=try reader.read(upToCount:65536),!data.isEmpty{total+=data.count;guard total<=24_000_000 else{throw NativeRequestError.tooLarge};hash.update(data:data)}
+  guard total>0 else{throw NativeRequestError.invalidResponse}
+  return hash.finalize().map{String(format:"%02x",$0)}.joined()
+}
+
 private func assetURL(_ kind:String,_ handle:String) throws -> URL {
   guard ["image","video","source"].contains(kind),handle.range(of:"^[1-9][0-9]{0,19}_[a-f0-9]{32}$",options:.regularExpression) != nil else { throw NativeRequestError.invalidRequest }
   let dir=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("mayuric-native-"+kind,isDirectory:true)
@@ -530,9 +574,16 @@ public class MayuricMediaModule: Module {
     View(MayuricVideoView.self) {
       Prop("handle") { (view:MayuricVideoView, handle:String) in view.load(handle) }
     }
+    AsyncFunction("cancelReelRequest") { (id:String) in ReelRequests.shared.cancel(id) }.runOnQueue(.main)
+    AsyncFunction("reelResources") { ReelNetworkMonitor.shared.resources() }
+    AsyncFunction("videoExists") { (account:String,handle:String,bytes:Int,pk:String,revision:String) -> Bool in
+      try studioHandle(account,handle);let file=try assetURL("video",handle)
+      guard (1...24_000_000).contains(bytes),(try? FileManager.default.attributesOfItem(atPath:file.path)[.size] as? NSNumber)?.intValue==bytes else{return false}
+      return (try? reelRevision(file,account,pk))==revision
+    }
     AsyncFunction("secureRequest") { (url: String, method: String, headers: [String:String], body: String?) async throws -> [String:Any] in
       guard let target = URL(string: url), target.scheme == "https", target.host != nil, target.user == nil, target.password == nil, target.port == nil, target.path == "/api.php", target.fragment == nil, ["GET","POST"].contains(method), (body?.utf8.count ?? 0) <= 8192 else { throw NativeRequestError.invalidRequest }
-      let allowed = Set(["Accept","Content-Type","Cache-Control","X-Req","X-Mayuric-Native","X-Mayuric-Account","X-Posts-Account","Authorization"])
+      let allowed = Set(["Accept","Content-Type","Cache-Control","X-Req","X-Mayuric-Native","X-Mayuric-Account","X-Posts-Account","Authorization","X-Mayuric-Local-Request"])
       guard headers.keys.allSatisfy({ allowed.contains($0) }) else { throw NativeRequestError.invalidRequest }
       let config = URLSessionConfiguration.ephemeral
       config.httpShouldSetCookies = false; config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
@@ -540,8 +591,11 @@ public class MayuricMediaModule: Module {
       let session = URLSession(configuration: config, delegate: NativeNoRedirect(), delegateQueue: nil)
       defer { session.finishTasksAndInvalidate() }
       var request = URLRequest(url: target); request.httpMethod = method
-      for (key,value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-      let action=URLComponents(url:target,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="a"})?.value
+      for (key,value) in headers where key != "X-Mayuric-Local-Request" { request.setValue(value, forHTTPHeaderField: key) }
+      let query=URLComponents(url:target,resolvingAgainstBaseURL:false)?.queryItems ?? []
+      let action=query.first(where:{$0.name=="a"})?.value,requestId=headers["X-Mayuric-Local-Request"]
+      if let id=requestId{guard method=="GET",action=="p_media",query.contains(where:{$0.name=="reel"&&$0.value=="1"}),headers["Accept"]=="video/mp4" else{throw NativeRequestError.invalidRequest};try ReelRequests.shared.register(id,session)}
+      defer{if let id=requestId{ReelRequests.shared.finish(id)}}
       if method=="POST",let action=action,["p_chunk_put","p_chunk_finish"].contains(action){
         guard let body=body,let input=try JSONSerialization.jsonObject(with:Data(body.utf8)) as? [String:Any],let handle=input["handle"] as? String,let token=input["token"] as? String,let account=headers["X-Mayuric-Account"],handle.hasPrefix(account+"_"),token.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil else{throw NativeRequestError.invalidRequest}
         let isStudio=input["studio"] as? Bool == true
@@ -574,6 +628,19 @@ public class MayuricMediaModule: Module {
       let image = http.statusCode == 200 && headers["Accept"] == "image/jpeg, image/webp" && ["image/jpeg","image/webp"].contains(String(mime.split(separator:";").first ?? "").trimmingCharacters(in:.whitespaces).lowercased())
       let video=http.statusCode==200 && headers["Accept"]=="video/mp4" && mime.split(separator:";").first?.lowercased()=="video/mp4"
       let limit = video ? 24_000_000 : image ? 512_000 : 2_000_000
+      if video,let id=requestId{
+        guard let account=headers["X-Mayuric-Account"],let pk=query.first(where:{$0.name=="pk"})?.value,let revision=http.value(forHTTPHeaderField:"X-Mayuric-Reel-Revision"),revision.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil else{throw NativeRequestError.invalidResponse}
+        let handle=account+"_"+(try randomAssetKey()),file=try assetURL("video",handle)
+        var complete=false;defer{if !complete{try? FileManager.default.removeItem(at:file)}}
+        pruneAssets("video",600);guard FileManager.default.createFile(atPath:file.path,contents:nil,attributes:[.protectionKey:FileProtectionType.complete]) else{throw NativeRequestError.invalidResponse}
+        let writer=try FileHandle(forWritingTo:file);defer{try? writer.close()}
+        var buffer=Data(),total=0
+        for try await byte in bytes{total+=1;guard total<=24_000_000 else{throw NativeRequestError.tooLarge};buffer.append(byte);if buffer.count==65536{try ReelRequests.shared.check(id);try writer.write(contentsOf:buffer);buffer.removeAll(keepingCapacity:true)}}
+        if !buffer.isEmpty{try writer.write(contentsOf:buffer)};try writer.synchronize();try ReelRequests.shared.check(id)
+        guard total>0,try reelRevision(file,account,pk)==revision else{throw NativeRequestError.invalidResponse}
+        try ReelRequests.shared.check(id);complete=true
+        return ["status":http.statusCode,"contentType":mime,"body":handle,"revision":revision,"bytes":total]
+      }
       var data = Data()
       for try await byte in bytes { guard data.count < limit else { throw NativeRequestError.tooLarge }; data.append(byte) }
       if video {

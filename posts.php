@@ -2087,6 +2087,15 @@ function p_media($uid) {
     $f=@fopen($path,'rb');if(!$f)err("This post isn't available",404);
     $stat=fstat($f);$len=$stat['size']??0;if($len<1||($stat['mode']&0170000)!==0100000){fclose($f);err("This post isn't available",404);}
     if(defined('MAYURIC_NATIVE_INTERNAL')&&$v==='feed'&&($len>24000000||pathinfo($name,PATHINFO_EXTENSION)!=='mp4')){fclose($f);err('Native video unavailable',413);}
+    // Native cache reuse is never an authorization shortcut. Hash the opened bytes
+    // after the exact same visibility and file gates as the full download.
+    if(defined('MAYURIC_NATIVE_INTERNAL')&&$reel&&$v==='feed'){
+      $revision=p_reel_cache_etag($f,$len,$uid,$pk,$quality);
+      if($revision===null){fclose($f);err('Native Reel unavailable',503);}
+      $revision=trim($revision,'"');
+      if(isset($_GET['reel_check'])){fclose($f);header('Cache-Control: private, no-store');out(['revision'=>$revision,'bytes'=>$len]);}
+      header('X-Mayuric-Reel-Revision: '.$revision);
+    }
     // Authorization, rendition selection and file validation precede ALL
     // cache validators, including 304 and conditional ranges.
     $ttl=0;$etag=null;
@@ -2107,7 +2116,7 @@ function p_media($uid) {
     header('Content-Type: '.(['jpg'=>'image/jpeg','webp'=>'image/webp','mp4'=>'video/mp4'][$ext]));
     header('Cache-Control: '.$cache);header('Accept-Ranges: bytes');header('Content-Disposition: inline; filename="'.$name.'"');header('X-Content-Type-Options: nosniff');
     // Never delegate ranges, conditional requests or cacheable responses.
-    if($reel&&$v==='feed'&&$ext==='mp4'&&$ttl===0&&!$partial&&
+    if(!defined('MAYURIC_NATIVE_INTERNAL')&&$reel&&$v==='feed'&&$ext==='mp4'&&$ttl===0&&!$partial&&
       !isset($_SERVER['HTTP_RANGE'])&&!isset($_SERVER['HTTP_IF_RANGE'])&&!isset($_SERVER['HTTP_IF_NONE_MATCH'])&&
       !isset($_SERVER['HTTP_IF_MODIFIED_SINCE'])&&!isset($_SERVER['HTTP_IF_MATCH'])&&!isset($_SERVER['HTTP_IF_UNMODIFIED_SINCE'])&&defined('MV_REEL_MEDIA_OFFLOAD')){
       $target=p_media_offload_target(MV_REEL_MEDIA_OFFLOAD,$_SERVER['SERVER_SOFTWARE']??'',p_dir(),$path,$stat,defined('MV_REEL_LITESPEED_INTERNAL_PREFIX')?MV_REEL_LITESPEED_INTERNAL_PREFIX:null);

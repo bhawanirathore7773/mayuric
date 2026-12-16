@@ -55,7 +55,7 @@ function mv_native_post_input($a,$in){
  if($a==='p_cmt_add'&&(!is_string($in['body'])||!mb_check_encoding($in['body'],'UTF-8')||trim($in['body'])===''||mb_strlen($in['body'])>1000||!is_string($in['client_key'])||!preg_match('/^[a-f0-9]{32}$/D',$in['client_key'])||(!is_int($in['parent'])&&!is_string($in['parent'])||!preg_match('/^(?:0|[1-9][0-9]{0,18})$/D',(string)$in['parent'])||filter_var($in['parent'],FILTER_VALIDATE_INT)===false)))err('Invalid comment');
 }
 function mv_native_post_query($a,$query){
- $keys=match($a){'profile'=>['u'],'p_user'=>['u','kind','cursor'],'p_cmt_list'=>['pk','parent','before'],'p_media'=>['pk','pos','v','account','reel'],'p_reels_recent'=>['cursor'],'p_publish_status'=>['client_key'],default=>[]};
+ $keys=match($a){'profile'=>['u'],'p_user'=>['u','kind','cursor'],'p_cmt_list'=>['pk','parent','before'],'p_media'=>['pk','pos','v','account','reel','reel_check'],'p_reels_recent'=>['cursor'],'p_publish_status'=>['client_key'],default=>[]};
  if(array_diff(array_keys($query),array_merge(['a'],$keys)))err('Invalid native query');
  if(in_array($a,['profile','p_user'],true)&&(!is_string($query['u']??null)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$query['u'])))err('Invalid profile');
  if($a==='p_publish_status'&&(!is_string($query['client_key']??null)||!preg_match('/^[a-f0-9]{32}$/D',$query['client_key'])))err('Invalid publish attempt');
@@ -64,6 +64,7 @@ function mv_native_post_query($a,$query){
  if($a==='p_cmt_list'&&(!is_string($query['parent']??'0')||!preg_match('/^(?:0|[1-9][0-9]{0,18})$/D',$query['parent']??'0')||filter_var($query['parent']??'0',FILTER_VALIDATE_INT)===false))err('Invalid comment parent');
  if($a==='p_media'&&(!in_array($query['v']??'',['thumb','feed'],true)||!is_string($query['pos']??null)||!preg_match('/^[0-9]$/D',$query['pos'])||!is_string($query['account']??null)))err('Invalid media request');
  if($a==='p_media'&&array_key_exists('reel',$query)&&($query['reel']!=='1'||($query['pos']??null)!=='0'||($query['v']??null)!=='feed'))err('Invalid native Reel media request');
+ if($a==='p_media'&&array_key_exists('reel_check',$query)&&($query['reel_check']!=='1'||($query['reel']??null)!=='1'||($query['pos']??null)!=='0'||($query['v']??null)!=='feed'))err('Invalid native Reel cache check');
  if($a==='p_reels_recent'&&isset($query['cursor'])&&(!is_string($query['cursor'])||!preg_match('/^[0-9]{1,10}:[A-Za-z0-9]{11}$/D',$query['cursor'])))err('Invalid Reel cursor');
  foreach(['cursor','before'] as $k)if(isset($query[$k])&&(!is_string($query[$k])||strlen($query[$k])>260))err('Invalid cursor');
 }

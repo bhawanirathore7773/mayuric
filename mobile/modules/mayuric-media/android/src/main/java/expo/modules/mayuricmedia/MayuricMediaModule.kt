@@ -75,6 +75,30 @@ internal fun galleryPoster(context:Context,kind:String,handle:String):ByteArray{
   }
   requireNotNull(bitmap);try{return jpegPreview(bitmap)}finally{bitmap.recycle()}
 }
+
+private object ReelRequests{
+  private val active=mutableMapOf<String,okhttp3.Call>();private val cancelled=linkedSetOf<String>()
+  @Synchronized fun register(id:String,call:okhttp3.Call){require(Regex("[a-f0-9]{32}").matches(id)&&id !in cancelled&&id !in active&&active.size<2);active[id]=call}
+  @Synchronized fun cancel(id:String){if(!Regex("[a-f0-9]{32}").matches(id))return;cancelled.add(id);while(cancelled.size>64)cancelled.remove(cancelled.first());active[id]?.cancel()}
+  @Synchronized fun finish(id:String){active.remove(id)}
+  @Synchronized fun check(id:String){require(id !in cancelled)}
+}
+private fun reelResources(context:Context):Map<String,Any>{
+  val connectivity=context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+  val caps=connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+  val network=when{caps==null||!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)->"offline";connectivity.isActiveNetworkMetered->"metered";else->"unmetered"}
+  val manager=context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+  val info=android.app.ActivityManager.MemoryInfo();manager.getMemoryInfo(info)
+  return mapOf("network" to network,"lowMemory" to (info.lowMemory||manager.isLowRamDevice))
+}
+private fun reelRevision(file:File,account:String,pk:String):String{
+  require(Regex("[A-Za-z0-9]{11}").matches(pk)&&file.length() in 1L..24_000_000L)
+  val digest=java.security.MessageDigest.getInstance("SHA-256")
+  digest.update(("mayuric-reel-v1"+0.toChar()+account+0.toChar()+pk+0.toChar()+"original"+0.toChar()).toByteArray(Charsets.UTF_8))
+  file.inputStream().use{input->val buffer=ByteArray(65536);var total=0;while(true){val n=input.read(buffer);if(n<0)break;total+=n;require(total<=24_000_000);digest.update(buffer,0,n)};require(total>0)}
+  return digest.digest().joinToString(""){String.format(java.util.Locale.ROOT,"%02x",it.toInt() and 255)}
+}
+
 private val assetPattern = Regex("[1-9][0-9]{0,19}_[a-f0-9]{32}")
 internal fun assetFile(context: Context, kind: String, handle: String): File {
   require(kind in setOf("image","video","source") && assetPattern.matches(handle))
@@ -376,14 +400,17 @@ class MayuricMediaModule : Module() {
       Prop("handle") { view:MayuricVideoView, handle:String -> view.load(handle) }
       OnViewDestroys { view:MayuricVideoView -> view.stop() }
     }
+    AsyncFunction("cancelReelRequest"){id:String->ReelRequests.cancel(id)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("reelResources"){reelResources(ctx)}
+    AsyncFunction("videoExists"){account:String,handle:String,bytes:Int,pk:String,revision:String->studioHandle(account,handle);val file=assetFile(ctx,"video",handle);file.isFile&&bytes in 1..24_000_000&&file.length()==bytes.toLong()&&reelRevision(file,account,pk)==revision}
     AsyncFunction("secureRequest") { url: String, method: String, headers: Map<String, String>, body: String? ->
       val target = URI(url)
       require(target.scheme == "https" && target.host != null && target.userInfo == null && target.port == -1 && target.path == "/api.php" && target.fragment == null)
       require(method == "GET" || method == "POST")
       require(body == null || body.toByteArray().size <= 8192)
-      val allowed = setOf("Accept", "Content-Type", "Cache-Control", "X-Req", "X-Mayuric-Native", "X-Mayuric-Account", "X-Posts-Account", "Authorization")
+      val allowed = setOf("Accept", "Content-Type", "Cache-Control", "X-Req", "X-Mayuric-Native", "X-Mayuric-Account", "X-Posts-Account", "Authorization","X-Mayuric-Local-Request")
       val builder = Request.Builder().url(url)
-      headers.forEach { (key, value) -> require(key in allowed); builder.header(key, value) }
+      headers.forEach { (key, value) -> require(key in allowed); if(key!="X-Mayuric-Local-Request")builder.header(key, value) }
       val action=target.rawQuery?.split("&")?.firstOrNull{it.startsWith("a=")}?.substringAfter("a=")
       if(method=="POST"&&action in setOf("p_chunk_put","p_chunk_finish")){
         val input=JSONObject(requireNotNull(body));val handle=input.getString("handle");val token=input.getString("token")
@@ -409,7 +436,9 @@ class MayuricMediaModule : Module() {
         builder.post(MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("attempt",attempt).addFormDataPart("media","image",file.asRequestBody("application/octet-stream".toMediaType())).build())
       } else if (method == "POST") builder.post((body ?: "{}").toRequestBody("application/json".toMediaType())) else builder.get()
       val client = OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(20, TimeUnit.SECONDS).build()
-      client.newCall(builder.build()).execute().use { response ->
+      val id=headers["X-Mayuric-Local-Request"];val query=Uri.parse(url);val call=client.newCall(builder.build())
+      if(id!=null){require(method=="GET"&&action=="p_media"&&query.getQueryParameter("reel")=="1"&&headers["Accept"]=="video/mp4");ReelRequests.register(id,call)}
+      try{call.execute().use { response ->
         val mime = response.header("Content-Type") ?: ""
         val image = response.code == 200 && headers["Accept"] == "image/jpeg, image/webp" && mime.substringBefore(';').trim().lowercase() in setOf("image/jpeg", "image/webp")
         val video = response.code == 200 && headers["Accept"] == "video/mp4" && mime.substringBefore(';').trim().lowercase() == "video/mp4"
@@ -420,6 +449,7 @@ class MayuricMediaModule : Module() {
           try {
             val source=requireNotNull(response.body).byteStream()
             source.use { src -> file.outputStream().use { dst -> val buffer=ByteArray(65536);var total=0;while(true){val n=src.read(buffer);if(n<0)break;total+=n;require(total<=24_000_000);dst.write(buffer,0,n)};require(total>0) } }
+            if(id!=null){ReelRequests.check(id);val revision=requireNotNull(response.header("X-Mayuric-Reel-Revision"));require(Regex("[a-f0-9]{64}").matches(revision)&&reelRevision(file,account,requireNotNull(query.getQueryParameter("pk")))==revision);ReelRequests.check(id);return@AsyncFunction mapOf("status" to response.code,"contentType" to mime,"body" to handle,"revision" to revision,"bytes" to file.length().toInt())}
             return@AsyncFunction mapOf("status" to response.code,"contentType" to mime,"body" to handle)
           }catch(e:Exception){file.delete();throw e}
         }
@@ -430,7 +460,7 @@ class MayuricMediaModule : Module() {
           while (true) { val n = stream.read(buffer); if (n < 0) break; require(output.size() + n <= limit); output.write(buffer, 0, n) }
         }
         mapOf("status" to response.code, "contentType" to mime, "body" to if (image) Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP) else output.toString("UTF-8"))
-      }
+      }}finally{if(id!=null)ReelRequests.finish(id)}
     }
     AsyncFunction("capabilities") {
       mapOf(
