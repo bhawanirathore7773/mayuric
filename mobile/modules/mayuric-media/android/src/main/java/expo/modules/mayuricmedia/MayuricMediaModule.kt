@@ -1,6 +1,9 @@
 package expo.modules.mayuricmedia
 
 import android.os.Build
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import android.util.Size
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -81,6 +84,54 @@ class MayuricVideoView(context: Context, appContext: AppContext) : ExpoView(cont
   fun stop(){video.stopPlayback();file?.delete();file=null}
   override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
 }
+
+private fun libraryAccess(context:Context):String {
+  fun allowed(permission:String)=ContextCompat.checkSelfPermission(context,permission)==PackageManager.PERMISSION_GRANTED
+  return when{
+    Build.VERSION.SDK_INT>=33 && allowed("android.permission.READ_MEDIA_IMAGES") && allowed("android.permission.READ_MEDIA_VIDEO")->"full"
+    Build.VERSION.SDK_INT>=34 && allowed("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")->"limited"
+    Build.VERSION.SDK_INT>=33 && (allowed("android.permission.READ_MEDIA_IMAGES") || allowed("android.permission.READ_MEDIA_VIDEO"))->"limited"
+    Build.VERSION.SDK_INT<33 && allowed("android.permission.READ_EXTERNAL_STORAGE")->"full"
+    else->"denied"
+  }
+}
+private val libraryRoot=MediaStore.Files.getContentUri("external")
+private const val librarySelection="(media_type=1 OR media_type=3)"
+private fun libraryUri(context:Context,id:String):Pair<Uri,String>{
+  require(libraryAccess(context)!="denied" && Regex("[1-9][0-9]{0,18}").matches(id))
+  val resolver=context.contentResolver
+  val kind=resolver.query(libraryRoot,arrayOf("media_type"),"_id=? AND "+librarySelection,arrayOf(id),null)?.use{
+    require(it.moveToFirst());if(it.getInt(0)==3)"source" else "image"
+  }?:throw IllegalArgumentException("Media unavailable")
+  val root=if(kind=="source")MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+  return android.content.ContentUris.withAppendedId(root,id.toLong()) to kind
+}
+private fun libraryImport(context:Context,account:String,ids:List<String>):List<Map<String,Any>>{
+  require(Regex("[1-9][0-9]{0,19}").matches(account)&&ids.size in 1..5&&ids.distinct().size==ids.size)
+  val made=mutableListOf<File>();var aggregate=0L
+  try{return ids.map{id->
+    val (uri,kind)=libraryUri(context,id);val handle=account+"_"+randomKey();val file=assetFile(context,kind,handle);made.add(file)
+    if(kind=="image"&&Build.VERSION.SDK_INT>=28){
+      val bitmap=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver,uri)){decoder,info,_->
+        val w=info.size.width;val h=info.size.height;require(w>0&&h>0&&w.toLong()*h<=100_000_000L)
+        val ratio=minOf(1f,1600f/maxOf(w,h));decoder.setTargetSize(maxOf(1,(w*ratio).toInt()),maxOf(1,(h*ratio).toInt()));decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+      }
+      try{file.outputStream().use{require(bitmap.compress(Bitmap.CompressFormat.JPEG,85,it))}}finally{bitmap.recycle()}
+    }else{
+      val allowed=if(kind=="source")setOf("video/mp4") else setOf("image/jpeg","image/png","image/webp")
+      require(context.contentResolver.getType(uri) in allowed)
+      val max=if(kind=="source")24_000_000 else 5_000_000
+      requireNotNull(context.contentResolver.openInputStream(uri)).use{src->file.outputStream().use{dst->
+        val buffer=ByteArray(65536);var count=0
+        while(true){val n=src.read(buffer);if(n<0)break;count+=n;require(count<=max);dst.write(buffer,0,n)}
+      }}
+    }
+    val size=file.length();require(size in 1L..(if(kind=="source")24_000_000L else 5_000_000L))
+    aggregate+=size;require(aggregate<=50_000_000);libraryUri(context,id);galleryPoster(context,kind,handle)
+    mapOf("handle" to handle,"kind" to kind,"bytes" to size.toInt())
+  }}catch(e:Exception){made.forEach{it.delete()};throw e}
+}
+
 class MayuricMediaModule : Module() {
   private val ctx: Context get() = requireNotNull(appContext.reactContext)
   private var picker: Pair<String,Promise>? = null
@@ -91,6 +142,40 @@ class MayuricMediaModule : Module() {
   }
   override fun definition() = ModuleDefinition {
     Name("MayuricMedia")
+    AsyncFunction("libraryPermission") { libraryAccess(ctx) }
+    AsyncFunction("libraryAlbums") {
+      require(libraryAccess(ctx)!="denied")
+      val rows=mutableListOf(mapOf("id" to "all","title" to "Recents"));val seen=mutableSetOf<String>()
+      ctx.contentResolver.query(libraryRoot,arrayOf("bucket_id","bucket_display_name"),librarySelection,null,"date_added DESC, _id DESC")?.use{cursor->
+        while(cursor.moveToNext()&&rows.size<200){val id=cursor.getString(0)?:continue
+          if(Regex("-?[0-9]{1,20}").matches(id)&&seen.add(id))rows.add(mapOf("id" to id,"title" to (cursor.getString(1)?:"Album")))}
+      };rows
+    }
+    AsyncFunction("libraryPage") { album:String,offset:Int,limit:Int ->
+      require(libraryAccess(ctx)!="denied"&&offset in 0..1_000_000&&limit in 1..60)
+      require(album=="all"||Regex("-?[0-9]{1,20}").matches(album))
+      val rows=mutableListOf<Map<String,String>>()
+      val where=librarySelection+if(album=="all")"" else " AND bucket_id=?"
+      val args=if(album=="all")null else arrayOf(album)
+      ctx.contentResolver.query(libraryRoot,arrayOf("_id","media_type"),where,args,"date_added DESC, _id DESC")?.use{cursor->
+        if(cursor.moveToPosition(offset)){do{rows.add(mapOf("id" to cursor.getString(0),"kind" to if(cursor.getInt(1)==3)"source" else "image"))}while(rows.size<limit&&cursor.moveToNext())}
+      };rows
+    }
+    AsyncFunction("libraryPreview") { id:String ->
+      val (uri,kind)=libraryUri(ctx,id)
+      val bitmap=if(Build.VERSION.SDK_INT>=29)ctx.contentResolver.loadThumbnail(uri,Size(240,240),null)
+      else if(kind=="source"){
+        val retriever=MediaMetadataRetriever();try{retriever.setDataSource(ctx,uri);retriever.getFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC)}finally{retriever.release()}
+      }else{
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        ctx.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,bounds)}
+        require(bounds.outWidth>0&&bounds.outHeight>0&&bounds.outWidth.toLong()*bounds.outHeight<=100_000_000)
+        var sample=1;while(maxOf(bounds.outWidth,bounds.outHeight)/sample>480)sample*=2
+        ctx.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{inSampleSize=sample})}
+      }
+      requireNotNull(bitmap);try{libraryUri(ctx,id);"data:image/jpeg;base64,"+Base64.encodeToString(jpegPreview(bitmap),Base64.NO_WRAP)}finally{bitmap.recycle()}
+    }
+    AsyncFunction("importLibrary") { account:String,ids:List<String> -> libraryImport(ctx,account,ids) }
     AsyncFunction("randomAttemptKey") { randomKey() }
     AsyncFunction("releaseAsset") { kind:String, handle:String -> assetFile(ctx,kind,handle).delete(); Unit }
     AsyncFunction("purgeAssets") { kind:String ->

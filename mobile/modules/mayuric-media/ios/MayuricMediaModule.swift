@@ -231,11 +231,117 @@ public final class MayuricVideoView: ExpoView {
   public override func didMoveToWindow(){super.didMoveToWindow();if window==nil{stop()}}
   deinit{NotificationCenter.default.removeObserver(self);stop()}
 }
+
+// PhotoKit browsing uses only the OS-authorized subset. Library identifiers are
+// ephemeral; only explicitly imported assets are copied to account-bound cache.
+private func libraryAccess() -> String {
+  switch PHPhotoLibrary.authorizationStatus(for:.readWrite) {
+  case .authorized:return "full"
+  case .limited:return "limited"
+  case .notDetermined:return "undetermined"
+  default:return "denied"
+  }
+}
+private func authorizedLibrary() throws {
+  guard ["full","limited"].contains(libraryAccess()) else{throw NativeRequestError.invalidRequest}
+}
+private func libraryFetch(_ album:String) throws -> PHFetchResult<PHAsset> {
+  try authorizedLibrary()
+  let options=PHFetchOptions()
+  options.sortDescriptors=[NSSortDescriptor(key:"creationDate",ascending:false)]
+  options.predicate=NSPredicate(format:"mediaType == %d OR mediaType == %d",PHAssetMediaType.image.rawValue,PHAssetMediaType.video.rawValue)
+  if album=="all"{return PHAsset.fetchAssets(with:options)}
+  guard album.count<=512,let collection=PHAssetCollection.fetchAssetCollections(withLocalIdentifiers:[album],options:nil).firstObject else{throw NativeRequestError.invalidRequest}
+  return PHAsset.fetchAssets(in:collection,options:options)
+}
+private func libraryAsset(_ id:String) throws -> PHAsset {
+  try authorizedLibrary()
+  guard !id.isEmpty,id.count<=512,let asset=PHAsset.fetchAssets(withLocalIdentifiers:[id],options:nil).firstObject,[PHAssetMediaType.image,.video].contains(asset.mediaType) else{throw NativeRequestError.invalidRequest}
+  return asset
+}
+private func importLibraryAssets(_ account:String,_ ids:[String],_ promise:Promise){
+  guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,(1...5).contains(ids.count),Set(ids).count==ids.count else{promise.reject("GALLERY_FAILED","Invalid selection");return}
+  var rows=[[String:Any]](),files=[URL](),total=0
+  func fail(){for file in files{try? FileManager.default.removeItem(at:file)};promise.reject("GALLERY_FAILED","Unable to import selection within media limits")}
+  func next(_ index:Int){
+    if index==ids.count{promise.resolve(rows);return}
+    do{
+      let asset=try libraryAsset(ids[index]),movie=asset.mediaType == .video
+      let kind=movie ? "source":"image",handle=account+"_"+(try randomAssetKey()),file=try assetURL(kind,handle)
+      files.append(file)
+      func complete(){
+        do{
+          try authorizedLibrary()
+          let size=(try FileManager.default.attributesOfItem(atPath:file.path)[.size] as? NSNumber)?.intValue ?? 0
+          guard size>0,size<=(movie ? 24_000_000:5_000_000),total+size<=50_000_000 else{throw NativeRequestError.tooLarge}
+          try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:file.path)
+          _=try galleryPoster(kind,handle)
+          total+=size;rows.append(["handle":handle,"kind":kind,"bytes":size]);next(index+1)
+        }catch{fail()}
+      }
+      if movie{
+        guard asset.duration>0,asset.duration<=120 else{throw NativeRequestError.invalidRequest}
+        let options=PHVideoRequestOptions();options.isNetworkAccessAllowed=true;options.deliveryMode = .highQualityFormat
+        PHImageManager.default().requestAVAsset(forVideo:asset,options:options){source,_,_ in
+          guard let source=source,let exporter=AVAssetExportSession(asset:source,presetName:AVAssetExportPreset1280x720),exporter.supportedFileTypes.contains(.mp4) else{fail();return}
+          exporter.outputURL=file;exporter.outputFileType = .mp4;exporter.shouldOptimizeForNetworkUse=true;exporter.fileLengthLimit=24_000_000
+          exporter.exportAsynchronously{if exporter.status == .completed{complete()}else{fail()}}
+        }
+      }else{
+        let options=PHImageRequestOptions();options.isNetworkAccessAllowed=true;options.deliveryMode = .highQualityFormat;options.resizeMode = .exact
+        PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:1600,height:1600),contentMode:.aspectFit,options:options){image,info in
+          if (info?[PHImageResultIsDegradedKey] as? Bool)==true{return}
+          guard let image=image,let data=image.jpegData(compressionQuality:0.85),data.count<=5_000_000 else{fail();return}
+          do{try data.write(to:file,options:[.atomic,.completeFileProtection]);complete()}catch{fail()}
+        }
+      }
+    }catch{fail()}
+  }
+  next(0)
+}
+
 public class MayuricMediaModule: Module {
   private var picker:NativeImagePicker?
   private var galleryPicker:NativeGalleryPicker?
   public func definition() -> ModuleDefinition {
     Name("MayuricMedia")
+    AsyncFunction("libraryPermission") { libraryAccess() }
+    AsyncFunction("requestLibraryPermission") { (promise:Promise) in
+      PHPhotoLibrary.requestAuthorization(for:.readWrite){_ in promise.resolve(libraryAccess())}
+    }.runOnQueue(.main)
+    AsyncFunction("manageLimitedLibrary") { () throws in
+      guard libraryAccess()=="limited",let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),var root=window.rootViewController else{throw NativeRequestError.invalidRequest}
+      while let presented=root.presentedViewController{root=presented}
+      PHPhotoLibrary.shared().presentLimitedLibraryPicker(from:root)
+    }.runOnQueue(.main)
+    AsyncFunction("libraryAlbums") { () throws -> [[String:String]] in
+      try authorizedLibrary()
+      var rows=[["id":"all","title":"Recents"]]
+      let collections=PHAssetCollection.fetchAssetCollections(with:.album,subtype:.any,options:nil)
+      collections.enumerateObjects{collection,_,stop in
+        if rows.count>=200{stop.pointee=true;return}
+        rows.append(["id":collection.localIdentifier,"title":collection.localizedTitle ?? "Album"])
+      }
+      return rows
+    }
+    AsyncFunction("libraryPage") { (album:String,offset:Int,limit:Int) throws -> [[String:String]] in
+      guard offset>=0,offset<=1_000_000,(1...60).contains(limit) else{throw NativeRequestError.invalidRequest}
+      let assets=try libraryFetch(album)
+      guard offset<assets.count else{return []}
+      return (offset..<min(offset+limit,assets.count)).map{index in let asset=assets.object(at:index);return ["id":asset.localIdentifier,"kind":asset.mediaType == .video ? "source":"image"]}
+    }
+    AsyncFunction("libraryPreview") { (id:String,promise:Promise) in
+      do{
+        let asset=try libraryAsset(id),options=PHImageRequestOptions()
+        options.isNetworkAccessAllowed=false;options.deliveryMode = .highQualityFormat;options.resizeMode = .fast
+        PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:240,height:240),contentMode:.aspectFill,options:options){image,info in
+          if (info?[PHImageResultIsDegradedKey] as? Bool)==true{return}
+          guard ["full","limited"].contains(libraryAccess()),(try? libraryAsset(id)) != nil,let data=image?.jpegData(compressionQuality:0.75),data.count<=512000 else{promise.reject("THUMBNAIL_FAILED","Preview unavailable");return}
+          promise.resolve("data:image/jpeg;base64,"+data.base64EncodedString())
+        }
+      }catch{promise.reject("THUMBNAIL_FAILED","Preview unavailable")}
+    }
+    AsyncFunction("importLibrary") { (account:String,ids:[String],promise:Promise) in importLibraryAssets(account,ids,promise) }
     AsyncFunction("randomAttemptKey") { () throws -> String in try randomAssetKey() }
     AsyncFunction("releaseAsset") { (kind:String,handle:String) in if let file=try? assetURL(kind,handle){try? FileManager.default.removeItem(at:file)} }
     AsyncFunction("purgeAssets") { (kind:String) in if ["image","video","source"].contains(kind){pruneAssets(kind,0)} }

@@ -10,7 +10,9 @@
       "bundleIdentifier": "com.mayuric.mobile.dev",
       "supportsTablet": false,
       "infoPlist": {
-        "NSCameraUsageDescription": "Mayuric uses your camera only when you choose to take a photo for a post."
+        "NSCameraUsageDescription": "Mayuric uses your camera only when you choose to take a photo for a post.",
+        "NSPhotoLibraryUsageDescription": "Mayuric displays your authorized photos and videos when you choose to browse your gallery. Only selected media is copied.",
+        "PHPhotoLibraryPreventAutomaticLimitedAccessAlert": true
       }
     },
     "android": {
