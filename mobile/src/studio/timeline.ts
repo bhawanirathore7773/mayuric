@@ -28,5 +28,5 @@ export function frameTimes(clip:Clip,count=3){
  return Array.from({length:n},(_,i)=>Math.min(clip.endMs-1,clip.startMs+Math.floor(length*(i+.5)/n)));
 }
 export function previewDescriptor(project:Project,account:string,positionMs:number,ticket:number){
- return JSON.stringify({account,clips:project.clips.map(({handle,startMs,endMs})=>({handle,startMs,endMs})),positionMs:clamp(Math.round(positionMs),0,duration(project)),ticket,...(project.audio?{audio:project.audio}:{})})
+ return JSON.stringify({account,clips:project.clips.map(({handle,startMs,endMs})=>({handle,startMs,endMs})),positionMs:clamp(Math.round(positionMs),0,duration(project)),ticket,...(project.audio?{audio:project.audio}:{}),...(project.effects?{effects:project.effects}:{})})
 }

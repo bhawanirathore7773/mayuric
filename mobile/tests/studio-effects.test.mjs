@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {addSources,emptyProject,validProject,history,edit,undo,redo,trimClip,removeClip} from '../src/studio/model.ts';
+import {defaultEffects,validEffects,updateEffects,coverAt,outputDuration,fadeOpacity} from '../src/studio/effects.ts';
+import {previewDescriptor} from '../src/studio/timeline.ts';
+import {parseBound} from '../src/publish/recovery.ts';
+const account='42',origin='https://staging.example.com',p=addSources(emptyProject(),[{handle:account+'_'+'a'.repeat(32),durationMs:10000,bytes:1000}],account);
+test('effects bounds, presets and strict schema',()=>{const v=defaultEffects();assert(validEffects(v,10000));for(const patch of [{brightness:101},{warmth:NaN},{speed:3},{filter:'external'},{transition:'url'},{intensity:-1},{coverMs:10000},{extra:'file://private'}])assert(!validEffects({...v,...patch},10000));assert.throws(()=>updateEffects(p,{exposure:-101}))});
+test('legacy and edited drafts remain scoped and undoable',()=>{assert(validProject(p,account));const x=updateEffects(p,{filter:'warm',intensity:50,speed:2});const h=edit(history(p),x);assert.equal(undo(h).present.effects,undefined);assert.equal(redo(undo(h)).present.effects.filter,'warm');assert.equal(outputDuration(x),5000);assert.deepEqual(parseBound(JSON.stringify({account,origin,value:x}),origin,account,v=>validProject(v,account)),x);assert(!validProject(x,'43'));assert.deepEqual(JSON.parse(previewDescriptor(x,account,0,1)).effects,x.effects)});
+test('cover clamps at end and after trim/remove',()=>{const x=coverAt(p,99999);assert.equal(x.effects.coverMs,9999);assert.equal(trimClip(x,1,0,2000,account).effects.coverMs,1999);assert.equal(removeClip(x,1).effects.coverMs,0);assert.throws(()=>coverAt(emptyProject(),0))});
+test('fade-through-black edges do not change timeline duration',()=>{const e={...defaultEffects(),transition:'fade-black',transitionMs:400};assert.equal(fadeOpacity(0,1000,0,2,e),0);assert.equal(fadeOpacity(1000,1000,0,2,e),1);assert.equal(fadeOpacity(100,1000,1,2,e),.5);assert.equal(fadeOpacity(500,1000,1,2,e),0);assert.equal(fadeOpacity(0,1000,0,1,e),0);assert.equal(fadeOpacity(1000,1000,0,2,defaultEffects()),0)});

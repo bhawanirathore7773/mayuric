@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import CoreImage
 import Foundation
 import Security
 import UIKit
@@ -293,7 +294,7 @@ public final class MayuricVideoView: ExpoView {
     toggle.addTarget(self,action:#selector(playPause),for:.touchUpInside);addSubview(toggle)
     NotificationCenter.default.addObserver(self,selector:#selector(background),name:UIApplication.didEnterBackgroundNotification,object:nil)
   }
-  @objc private func playPause(){if player.rate==0{player.play()}else{player.pause()}}
+  @objc private func playPause(){if player.rate==0{player.playImmediately(atRate:playbackSpeed)}else{player.pause()}}
   @objc private func background(){stop()}
   func load(_ handle:String){
     stop();guard let url=try? assetURL("video",handle),FileManager.default.fileExists(atPath:url.path) else{return}
@@ -751,6 +752,48 @@ private final class StudioVoice:NSObject,AVAudioRecorderDelegate{
   deinit{cancel()}
 }
 
+
+private struct StudioEffects {
+  let brightness:Double,contrast:Double,saturation:Double,exposure:Double,warmth:Double
+  let speed:Float,fade:Bool,transitionMs:Double
+  init(_ raw:[String:Any]?)throws{
+    let values=raw ?? [:]
+    func bounded(_ key:String,_ fallback:Int,_ range:ClosedRange<Int>)throws -> Double{
+      guard let n=(values[key] ?? fallback) as? Int,range.contains(n) else{throw NativeRequestError.invalidRequest}
+      return Double(n)/100
+    }
+    let intensity=try bounded("intensity",100,0...100),filter=values["filter"] as? String ?? "none"
+    let presets:[String:[Double]]=["none":[0,0,0,0,0],"vivid":[0.02,0.20,0.35,0,0],"warm":[0.01,0.05,0.10,0,0.45],"cool":[0,0.08,0.05,0,-0.45],"mono":[0,0.12,-1,0,0],"vintage":[0.03,-0.15,-0.35,0,0.30]]
+    guard let p=presets[filter] else{throw NativeRequestError.invalidRequest}
+    brightness=max(-1,min(1,try bounded("brightness",0,-100...100)+p[0]*intensity))
+    contrast=max(-1,min(1,try bounded("contrast",0,-100...100)+p[1]*intensity))
+    saturation=max(-1,min(1,try bounded("saturation",0,-100...100)+p[2]*intensity))
+    exposure=max(-1,min(1,try bounded("exposure",0,-100...100)+p[3]*intensity))
+    warmth=max(-1,min(1,try bounded("warmth",0,-100...100)+p[4]*intensity))
+    let rate=values["speed"] as? Double ?? 1
+    guard [0.5,0.75,1,1.25,1.5,2].contains(rate) else{throw NativeRequestError.invalidRequest};speed=Float(rate)
+    let transition=values["transition"] as? String ?? "cut"
+    guard ["cut","fade-black"].contains(transition) else{throw NativeRequestError.invalidRequest};fade=transition=="fade-black"
+    transitionMs=try bounded("transitionMs",300,100...1000)*100
+  }
+  var active:Bool{brightness != 0 || contrast != 0 || saturation != 0 || exposure != 0 || warmth != 0 || fade}
+  func image(_ original:CIImage,localMs:Double,length:Int,index:Int,count:Int)->CIImage{
+    let extent=original.extent
+    var image=original.clampedToExtent()
+    if brightness != 0 || contrast != 0 || saturation != 0{
+      image=image.applyingFilter("CIColorControls",parameters:[kCIInputBrightnessKey:brightness*0.35,kCIInputContrastKey:1+contrast*0.75,kCIInputSaturationKey:1+saturation])
+    }
+    if exposure != 0{image=image.applyingFilter("CIExposureAdjust",parameters:[kCIInputEVKey:exposure*1.5])}
+    if warmth != 0{image=image.applyingFilter("CIColorMatrix",parameters:["inputRVector":CIVector(x:1+warmth*0.20,y:0,z:0,w:0),"inputBVector":CIVector(x:0,y:0,z:1-warmth*0.20,w:0)])}
+    if fade && count>1{
+      let edge=min(transitionMs/2,Double(length)/2),a=index>0 ? 1-localMs/edge:0,b=index<count-1 ? 1-(Double(length)-localMs)/edge:0
+      let gain=1-max(0,min(1,max(a,b)))
+      image=image.applyingFilter("CIColorMatrix",parameters:["inputRVector":CIVector(x:gain,y:0,z:0,w:0),"inputGVector":CIVector(x:0,y:gain,z:0,w:0),"inputBVector":CIVector(x:0,y:0,z:gain,w:0)])
+    }
+    return image.cropped(to:extent)
+  }
+}
+
 public final class MayuricStudioPreview: ExpoView {
   private let player=AVQueuePlayer()
   private let preview=AVPlayerLayer()
@@ -761,6 +804,7 @@ public final class MayuricStudioPreview: ExpoView {
   private var offsets=[ObjectIdentifier:Int]()
   private var total=0, ticket=0
   private var ready=false,ended=false,editingPaused=false
+  private var playbackSpeed:Float=1
   let onProgress=EventDispatcher()
   public required init(appContext:AppContext?=nil){
     super.init(appContext:appContext)
@@ -777,11 +821,12 @@ public final class MayuricStudioPreview: ExpoView {
     do{
       guard raw.utf8.count<=4096,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let account=json["account"] as? String,let clips=json["clips"] as? [[String:Any]],(1...12).contains(clips.count),let seek=json["positionMs"] as? Int,let command=json["ticket"] as? Int,command>=0 else{throw NativeRequestError.invalidRequest}
       ticket=command
+      let effects=try StudioEffects(json["effects"] as? [String:Any]);playbackSpeed=effects.speed
       let mix=json["audio"] as? [String:Any],originalVolume=mix?["originalVolume"] as? Int ?? 100,originalMuted=mix?["originalMuted"] as? Bool ?? false
       let tracks=mix?["tracks"] as? [[String:Any]] ?? []
       guard (0...100).contains(originalVolume),tracks.count<=3 else{throw NativeRequestError.invalidRequest}
       var items=[AVPlayerItem](),starts=[Int](),running=0
-      for clip in clips{
+      for (clipIndex,clip) in clips.enumerated(){
         guard let handle=clip["handle"] as? String,let from=clip["startMs"] as? Int,let to=clip["endMs"] as? Int,from>=0,to<=120000,to-from>=250 else{throw NativeRequestError.invalidRequest}
         let meta=try studioInspect(account,handle);guard to<=(meta["durationMs"] as? Int ?? 0) else{throw NativeRequestError.invalidRequest}
         let offset=running,length=to-from;starts.append(running);running+=length;guard running<=120000 else{throw NativeRequestError.tooLarge}
@@ -807,7 +852,12 @@ public final class MayuricStudioPreview: ExpoView {
           if CMTimeCompare(overlap.duration,.zero)>0{try track.insertTimeRange(overlap,of:original,at:CMTimeAdd(CMTime(value:Int64(left-offset),timescale:1000),CMTimeSubtract(overlap.start,requested.start)))}
           let input=AVMutableAudioMixInputParameters(track:track);input.setVolume(Float(volume)/100,at:.zero);parameters.append(input)
         }
-        let item=AVPlayerItem(asset:composition);let audioMix=AVMutableAudioMix();audioMix.inputParameters=parameters;item.audioMix=audioMix;item.forwardPlaybackEndTime=range.duration;items.append(item)
+        let item=AVPlayerItem(asset:composition);let audioMix=AVMutableAudioMix();audioMix.inputParameters=parameters;item.audioMix=audioMix;item.forwardPlaybackEndTime=range.duration
+        if effects.active{item.videoComposition=AVVideoComposition(asset:composition,applyingCIFiltersWithHandler:{ request in
+          let local=CMTimeGetSeconds(request.compositionTime)*1000
+          request.finish(with:effects.image(request.sourceImage,localMs:local.isFinite ? local:0,length:length,index:clipIndex,count:clips.count),context:nil)
+        })}
+        item.audioTimePitchAlgorithm = .timeDomain;items.append(item)
       }
       total=running;guard seek>=0,seek<=total else{throw NativeRequestError.invalidRequest}
       let target=min(seek,max(0,total-1)),index=starts.lastIndex(where:{$0<=target}) ?? 0

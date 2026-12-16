@@ -1,9 +1,10 @@
+import {reconcileEffects,validEffects,type Effects} from './effects.ts';
 import {reconcileAudio,validMix,type AudioMix} from './audio.ts';
 import {reconcileLayers,validLayers,type Layer} from './overlays.ts';
 export const MAX_SOURCES=5,MAX_CLIPS=12,MAX_MS=120000,MIN_CLIP_MS=250,MAX_BYTES=50000000,MAX_HISTORY=24;
 export type Source={handle:string;durationMs:number;bytes:number};
 export type Clip={id:number;handle:string;startMs:number;endMs:number};
-export type Project={version:1;sources:Source[];clips:Clip[];nextId:number;layers?:Layer[];audio?:AudioMix};
+export type Project={version:1;sources:Source[];clips:Clip[];nextId:number;layers?:Layer[];audio?:AudioMix;effects?:Effects};
 export type History={past:Project[];present:Project;future:Project[]};
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const integer=(x:unknown,min:number,max:number):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=min&&x<=max;
@@ -23,7 +24,7 @@ export function validProject(x:unknown,account:string):x is Project{
   const source=byHandle.get(c.handle);if(!source||c.endMs-c.startMs<MIN_CLIP_MS||c.endMs>source.durationMs)return false;
   ids.add(c.id);used.add(c.handle);total+=c.endMs-c.startMs;
  }
- return total<=MAX_MS&&used.size===sources.length&&(x.layers===undefined||validLayers(x.layers,total))&&(x.audio===undefined||validMix(x.audio,account,total));
+ return total<=MAX_MS&&used.size===sources.length&&(x.layers===undefined||validLayers(x.layers,total))&&(x.audio===undefined||validMix(x.audio,account,total))&&(x.effects===undefined||validEffects(x.effects,total));
 }
 function checked(p:Project,account:string){if(!validProject(p,account))throw Error('Edit exceeds studio limits');return p}
 export function addSources(p:Project,sources:Source[],account:string):Project{
@@ -35,7 +36,7 @@ export function addSources(p:Project,sources:Source[],account:string):Project{
 }
 export function trimClip(p:Project,id:number,startMs:number,endMs:number,account:string):Project{
  if(!p.clips.some(c=>c.id===id))throw Error('Clip unavailable');
- return checked(reconcileAudio(reconcileLayers({...p,clips:p.clips.map(c=>c.id===id?{...c,startMs,endMs}:c)})),account);
+ return checked(reconcileEffects(reconcileAudio(reconcileLayers({...p,clips:p.clips.map(c=>c.id===id?{...c,startMs,endMs}:c)}))),account);
 }
 export function splitClip(p:Project,id:number,atMs:number,account:string):Project{
  const clip=p.clips.find(c=>c.id===id);
@@ -49,7 +50,7 @@ export function moveClip(p:Project,id:number,delta:-1|1):Project{
 }
 export function removeClip(p:Project,id:number):Project{
  const clips=p.clips.filter(c=>c.id!==id);if(clips.length===p.clips.length)return p;
- return reconcileAudio(reconcileLayers({...p,clips,sources:p.sources.filter(s=>clips.some(c=>c.handle===s.handle))}));
+ return reconcileEffects(reconcileAudio(reconcileLayers({...p,clips,sources:p.sources.filter(s=>clips.some(c=>c.handle===s.handle))})));
 }
 export const history=(p:Project=emptyProject()):History=>({past:[],present:p,future:[]});
 export function edit(h:History,p:Project):History{return p===h.present?h:{past:[...h.past,h.present].slice(-MAX_HISTORY),present:p,future:[]}}

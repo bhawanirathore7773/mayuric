@@ -594,8 +594,49 @@ private class StudioVoice{
   }
   fun cancel(){val old=file;try{recorder?.stop()}catch(_:Exception){};reset();old?.delete()}
 }
+
+private data class StudioEffects(val brightness:Float,val contrast:Float,val saturation:Float,val exposure:Float,val warmth:Float,val speed:Float,val fade:Boolean,val transitionMs:Long){
+  companion object{
+    fun parse(json:JSONObject?):StudioEffects{
+      fun bounded(key:String,default:Int,min:Int,max:Int):Float{val n=json?.optInt(key,default)?:default;require(n in min..max);return n/100f}
+      val intensity=bounded("intensity",100,0,100)
+      val preset=when(json?.optString("filter","none")?:"none"){
+        "none"->floatArrayOf(0f,0f,0f,0f,0f)
+        "vivid"->floatArrayOf(.02f,.20f,.35f,0f,0f)
+        "warm"->floatArrayOf(.01f,.05f,.10f,0f,.45f)
+        "cool"->floatArrayOf(0f,.08f,.05f,0f,-.45f)
+        "mono"->floatArrayOf(0f,.12f,-1f,0f,0f)
+        "vintage"->floatArrayOf(.03f,-.15f,-.35f,0f,.30f)
+        else->throw IllegalArgumentException("Unknown filter")
+      }
+      fun value(key:String,index:Int)=(bounded(key,0,-100,100)+preset[index]*intensity).coerceIn(-1f,1f)
+      val speed=(json?.optDouble("speed",1.0)?:1.0).toFloat();require(speed in listOf(.5f,.75f,1f,1.25f,1.5f,2f))
+      val transition=json?.optString("transition","cut")?:"cut";require(transition in listOf("cut","fade-black"))
+      val ms=json?.optLong("transitionMs",300)?:300L;require(ms in 100L..1000L)
+      return StudioEffects(value("brightness",0),value("contrast",1),value("saturation",2),value("exposure",3),value("warmth",4),speed,transition=="fade-black",ms)
+    }
+  }
+  @androidx.annotation.OptIn(UnstableApi::class)
+  fun videoEffects():List<androidx.media3.common.Effect>{
+    val list=mutableListOf<androidx.media3.common.Effect>()
+    if(brightness!=0f)list.add(androidx.media3.effect.Brightness(brightness*.35f))
+    if(contrast!=0f)list.add(androidx.media3.effect.Contrast(contrast*.75f))
+    if(saturation!=0f)list.add(androidx.media3.effect.HslAdjustment.Builder().adjustSaturation(saturation*100f).build())
+    if(exposure!=0f||warmth!=0f){
+      val gain=Math.pow(2.0,exposure*1.5).toFloat()
+      list.add(androidx.media3.effect.RgbAdjustment.Builder().setRedScale(gain*(1+warmth*.20f)).setGreenScale(gain).setBlueScale(gain*(1-warmth*.20f)).build())
+    }
+    return list
+  }
+  fun opacity(local:Long,length:Long,index:Int,count:Int):Float{
+    if(!fade||count<2||length<=0)return 0f
+    val edge=minOf(transitionMs/2.0,length/2.0)
+    return maxOf(0.0,minOf(1.0,maxOf(if(index>0)1-local/edge else 0.0,if(index<count-1)1-(length-local)/edge else 0.0))).toFloat()
+  }
+}
+
 private class StudioAudioTrack(val player:android.media.MediaPlayer,val start:Long,val begin:Long,val end:Long,val volume:Int,val muted:Boolean){
-  var prepared=false;var seeking=false
+  var prepared=false;var seeking=false;var speed=1f
   fun sync(position:Long,playing:Boolean){
     if(!prepared)return
     try{
@@ -603,7 +644,7 @@ private class StudioAudioTrack(val player:android.media.MediaPlayer,val start:Lo
       if(!active||!playing){if(player.isPlaying)player.pause();return}
       val target=(begin+position-start).toInt()
       if(kotlin.math.abs(player.currentPosition-target)>180&&!seeking){seeking=true;if(Build.VERSION.SDK_INT>=26)player.seekTo(target.toLong(),android.media.MediaPlayer.SEEK_CLOSEST) else player.seekTo(target)}
-      if(!seeking&&!player.isPlaying)player.start()
+      if(!seeking&&!player.isPlaying){if(Build.VERSION.SDK_INT>=23)player.playbackParams=android.media.PlaybackParams().setSpeed(speed).setPitch(1f);player.start()}
     }catch(_:Exception){}
   }
   fun close(){try{player.release()}catch(_:Exception){}}
@@ -612,6 +653,9 @@ private class StudioAudioTrack(val player:android.media.MediaPlayer,val start:Lo
 @androidx.annotation.OptIn(UnstableApi::class)
 class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(context,appContext){
   private val playerView=androidx.media3.ui.PlayerView(context)
+  private val fadeView=android.view.View(context).apply{setBackgroundColor(android.graphics.Color.BLACK);alpha=0f;isClickable=false;importantForAccessibility=android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO}
+  private var effects=StudioEffects.parse(null)
+  private var lengths=emptyList<Long>()
   private val label=android.widget.TextView(context).apply{setTextColor(android.graphics.Color.WHITE);gravity=android.view.Gravity.CENTER}
   private var player:androidx.media3.exoplayer.ExoPlayer?=null
   private val handler=Handler(Looper.getMainLooper())
@@ -622,6 +666,7 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
     val p=player?:return
     val ended=p.playbackState==androidx.media3.common.Player.STATE_ENDED
     val position=if(ended)total else ((offsets.getOrNull(p.currentMediaItemIndex)?:0L)+p.currentPosition).coerceIn(0L,total)
+    val index=p.currentMediaItemIndex;fadeView.alpha=if(ended)0f else effects.opacity(p.currentPosition,lengths.getOrNull(index)?:0L,index,lengths.size)
     audioTracks.forEach{it.sync(position,p.isPlaying&&!editingPaused&&!ended)}
     onProgress(mapOf("ticket" to ticket,"positionMs" to position,"playing" to p.isPlaying,"ended" to ended))
     handler.postDelayed(this,100)
@@ -629,6 +674,7 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
   init{
     setBackgroundColor(android.graphics.Color.BLACK)
     addView(playerView,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
+    addView(fadeView,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
     addView(label,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
     playerView.useController=true
   }
@@ -638,15 +684,16 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
       require(raw.length<=4096)
       val json=JSONObject(raw);val account=json.getString("account");val clips=json.getJSONArray("clips")
       val seek=json.getLong("positionMs");ticket=json.getInt("ticket");require(ticket>=0&&clips.length() in 1..12)
-      val starts=mutableListOf<Long>();val media=mutableListOf<MediaItem>();var running=0L
+      effects=StudioEffects.parse(json.optJSONObject("effects"))
+      val starts=mutableListOf<Long>();val spans=mutableListOf<Long>();val media=mutableListOf<MediaItem>();var running=0L
       for(i in 0 until clips.length()){
         val clip=clips.getJSONObject(i);val handle=clip.getString("handle");val from=clip.getLong("startMs");val to=clip.getLong("endMs")
         val metadata=inspectStudioSource(context,account,handle)
         require(from>=0&&to-from>=250&&to<=(metadata["durationMs"] as Long))
-        starts.add(running);running+=to-from;require(running<=120000)
+        starts.add(running);spans.add(to-from);running+=to-from;require(running<=120000)
         media.add(MediaItem.Builder().setUri(Uri.fromFile(studioFile(context,account,handle))).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build()).build())
       }
-      require(seek in 0L..running);offsets=starts;total=running
+      require(seek in 0L..running);offsets=starts;lengths=spans;total=running
       val mix=json.optJSONObject("audio");val originalVolume=mix?.optInt("originalVolume",100)?:100;require(originalVolume in 0..100)
       val originalMuted=mix?.optBoolean("originalMuted",false)?:false;val tracks=mix?.optJSONArray("tracks")
       if(tracks!=null){require(tracks.length()<=3);val handles=mutableSetOf<String>()
@@ -655,7 +702,7 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
           val metadata=studioAudioMetadata(context,account,h,kind,t.optString("catalogue",""))
           require(handles.add(h)&&start in 0L..running&&begin>=0&&end-begin>=250&&end<=(metadata["durationMs"] as Long)&&start+end-begin<=running&&volume in 0..100)
           if(muted||volume==0)continue
-          val audio=android.media.MediaPlayer();val entry=StudioAudioTrack(audio,start,begin,end,volume,muted);audioTracks.add(entry)
+          val audio=android.media.MediaPlayer();val entry=StudioAudioTrack(audio,start,begin,end,volume,muted);audioTracks.add(entry);entry.speed=effects.speed
           audio.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
           audio.setDataSource(studioAudioFile(context,account,h,kind).absolutePath);audio.setVolume(volume/100f,volume/100f)
           audio.setOnPreparedListener{entry.prepared=true};audio.setOnSeekCompleteListener{entry.seeking=false};audio.setOnErrorListener{_,_,_->entry.prepared=false;true};audio.prepareAsync()
@@ -667,11 +714,12 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
         override fun onPlayerError(error:androidx.media3.common.PlaybackException){if(player===instance){stop();label.text="Timeline unavailable"}}
       })
       instance.volume=if(originalMuted)0f else originalVolume/100f
+      instance.setVideoEffects(effects.videoEffects());instance.setPlaybackSpeed(effects.speed)
       instance.setMediaItems(media,index,target-starts[index]);instance.playWhenReady=false;instance.prepare();playerView.useController=!editingPaused;handler.post(ticker)
     }catch(_:Exception){stop();label.text="Timeline unavailable"}
   }
   fun setEditingPaused(value:Boolean){editingPaused=value;if(value){player?.pause();audioTracks.forEach{it.sync(0,false)};playerView.hideController()};playerView.useController=!value}
-  fun stop(){handler.removeCallbacks(ticker);audioTracks.forEach{it.close()};audioTracks.clear();playerView.player=null;player?.release();player=null;offsets=emptyList();label.text=""}
+  fun stop(){handler.removeCallbacks(ticker);audioTracks.forEach{it.close()};audioTracks.clear();playerView.player=null;player?.release();player=null;offsets=emptyList();lengths=emptyList();fadeView.alpha=0f;label.text=""}
   override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE){player?.pause();audioTracks.forEach{it.sync(0,false)}}}
   override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
 }
