@@ -26,9 +26,9 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
   catch(e){if(e instanceof ApiError&&e.status===401)await clear();throw e}
  }
  const snapshot=()=>current&&!logoutPending?{id:current.account_id,generation}:null;
- const reads=new Set(['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status','profile','p_user','p_cmt_list','p_media','p_publish_status','p_chunk_status']);
+ const reads=new Set(['me','p_config','p_feed','p_reels','p_reels_recent','p_reel_get','p_get','p_reel_data_export','m_feed_status','profile','p_user','p_cmt_list','p_media','p_publish_status','p_chunk_status']);
  const writes=new Set(['p_react','p_cmt_add','follow','p_up','p_create','p_publish_cancel','p_chunk_start','p_chunk_put','p_chunk_finish','p_chunk_cancel']);
- const keys:Record<string,string[]>={p_feed:['cursor'],p_reels:['cursor'],p_get:['pk'],p_reel_get:['pk'],p_reel_data_export:['section','cursor'],profile:['u'],p_user:['u','kind','cursor'],p_cmt_list:['pk','parent','before'],p_media:['pk','pos','v','account'],p_publish_status:['client_key'],p_chunk_status:['token']};
+ const keys:Record<string,string[]>={p_feed:['cursor'],p_reels:['cursor'],p_reels_recent:['cursor'],p_get:['pk'],p_reel_get:['pk'],p_reel_data_export:['section','cursor'],profile:['u'],p_user:['u','kind','cursor'],p_cmt_list:['pk','parent','before'],p_media:['pk','pos','v','account','reel'],p_publish_status:['client_key'],p_chunk_status:['token']};
  return {
   snapshot,
   restore:()=>enqueue(async()=>{if(current)return current.account_id;const saved=await vault.read(origin);return saved?rotate(saved):null}),

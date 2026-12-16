@@ -39,3 +39,6 @@ Pending Reel recovery is now fail-closed for corrupt/foreign records rather than
 
 ### Phase 5 CI follow-up
 Native CI 49753629733: foundation, auth-http, auth-db and Android Debug passed; iOS Simulator failed at MayuricMediaModule.swift:298 (`cannot find playbackSpeed in scope`). Earlier native 49753441825 failed with the same diagnostic. Website CI 49753630649 passed all six jobs. Restored the separate feed player to normal AVPlayer.play() and added a regression contract that keeps Studio-only playbackSpeed scoped to MayuricStudioPreview. Fresh full CI and physical-device acceptance remain required. Phase 6.1 is gated on green CI; no deployment.
+
+### Final automated Phase 5 gate
+Native 49765905323 and website 49765905329 passed all 11 jobs at edfb21e. Physical-device and staging acceptance remain outstanding. Phase 6.1 may begin; no deployment.

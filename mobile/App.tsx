@@ -14,6 +14,7 @@ import {GalleryComposer} from './src/gallery/GalleryComposer';
 import {ReelStudio} from './src/studio/ReelStudio';
 import {clearLocalRecovery} from './src/publish/local';
 import { FeedScreen } from './src/feed/FeedScreen';
+import {ReelsScreen} from './src/reels/ReelsScreen';
 const environment = readEnvironment(process.env.EXPO_PUBLIC_API_ORIGIN);
 const session = environment.origin ? createSession(environment.origin,sessionVault,nativeTransport(environment.origin),discardNativeResponse) : null;
 function Shell() {
@@ -58,12 +59,12 @@ function Shell() {
   if(studio&&session&&account)return <SafeAreaView style={[styles.shell,{backgroundColor:theme.bg}]}><StatusBar barStyle={isDark?'light-content':'dark-content'}/><ReelStudio key={account} session={session} account={account} origin={environment.origin!} theme={theme} onClose={closeStudio} onSessionLost={onSessionLost}/></SafeAreaView>;
   return <SafeAreaView style={[styles.shell,{backgroundColor:theme.bg}]}>
     <StatusBar barStyle={isDark?'light-content':'dark-content'}/>
-    <View style={[styles.header,{borderBottomColor:theme.line}]}>
+    {screen!=='Reels'&&<View style={[styles.header,{borderBottomColor:theme.line}]}>
       <Text style={[styles.brand,{color:theme.text}]}>Mayuric</Text>
       {screen==='Create'&&account?<Action label={gallery?'Text / single photo':'Gallery'} theme={theme} onPress={()=>setGallery(v=>!v)}/>:<Action label="Settings" theme={theme} onPress={()=>setScreen('Settings')}/>}
-    </View>
+    </View>}
     {screen==='Create'&&session&&account&&<View style={{paddingHorizontal:12,paddingTop:8}}><Action label="Reel Studio" theme={theme} onPress={()=>setStudio(true)}/></View>}
-    {session&&account&&ownUsername&&(screen==='Home'||screen==='Profile')?<FeedScreen key={account+':'+screen} session={session} account={account} username={ownUsername} theme={theme} initialProfile={screen==='Profile'} origin={environment.origin!} onSessionLost={onSessionLost}/>:session&&account&&screen==='Create'?(gallery?<GalleryComposer key={account+':gallery'} session={session} origin={environment.origin!} account={account} theme={theme} onDone={()=>setScreen('Home')} onSessionLost={onSessionLost}/>:<Composer key={account} session={session} origin={environment.origin!} account={account} theme={theme} onDone={()=>setScreen('Home')} onSessionLost={onSessionLost}/>):<ScrollView contentContainerStyle={styles.content}>
+    {session&&account&&screen==='Reels'?<ReelsScreen key={account+':reels'} session={session} account={account} onSessionLost={onSessionLost}/>:session&&account&&ownUsername&&(screen==='Home'||screen==='Profile')?<FeedScreen key={account+':'+screen} session={session} account={account} username={ownUsername} theme={theme} initialProfile={screen==='Profile'} origin={environment.origin!} onSessionLost={onSessionLost}/>:session&&account&&screen==='Create'?(gallery?<GalleryComposer key={account+':gallery'} session={session} origin={environment.origin!} account={account} theme={theme} onDone={()=>setScreen('Home')} onSessionLost={onSessionLost}/>:<Composer key={account} session={session} origin={environment.origin!} account={account} theme={theme} onDone={()=>setScreen('Home')} onSessionLost={onSessionLost}/>):<ScrollView contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>{screen}</Text>
       <Text style={[styles.copy,{color:theme.muted}]}>{screenCopy[screen]}</Text>
       <View style={[styles.panel,{backgroundColor:theme.surface,borderColor:theme.line}]}>

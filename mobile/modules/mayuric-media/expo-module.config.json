@@ -6,13 +6,15 @@
   "apple": {
     "modules": [
       "MayuricMediaModule",
-      "MayuricStudioModule"
+      "MayuricStudioModule",
+      "MayuricReelPlayerModule"
     ]
   },
   "android": {
     "modules": [
       "expo.modules.mayuricmedia.MayuricMediaModule",
-      "expo.modules.mayuricmedia.MayuricStudioModule"
+      "expo.modules.mayuricmedia.MayuricStudioModule",
+      "expo.modules.mayuricmedia.MayuricReelPlayerModule"
     ]
   }
 }

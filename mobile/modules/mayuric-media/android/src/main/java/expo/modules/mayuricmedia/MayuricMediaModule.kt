@@ -991,3 +991,71 @@ class MayuricStudioModule:Module(){
     }
   }
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class MayuricReelPlayerView(context:Context,appContext:AppContext):ExpoView(context,appContext){
+  private val reelContext=appContext
+  private val display=androidx.media3.ui.PlayerView(context).apply{useController=false;resizeMode=androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT}
+  private val main=Handler(Looper.getMainLooper())
+  private val onState by EventDispatcher()
+  private var player:androidx.media3.exoplayer.ExoPlayer?=null
+  private var ticket=0;private var handle="";private var wanted=false;private var muted=true;private var failed=false
+  private val observer=object:androidx.lifecycle.DefaultLifecycleObserver{
+    override fun onStop(owner:androidx.lifecycle.LifecycleOwner){release()}
+    override fun onDestroy(owner:androidx.lifecycle.LifecycleOwner){release()}
+  }
+  private var owner:androidx.lifecycle.LifecycleOwner?=null
+  private val tick=object:Runnable{
+    override fun run(){
+      val p=player?:return
+      if(handle.isEmpty()||failed)return
+      val duration=p.duration
+      if(duration!=androidx.media3.common.C.TIME_UNSET&&(duration<=0||duration>125000)){failed=true;p.pause();report("error",0,0);return}
+      val bounded=if(duration>0)duration else 0L
+      val state=when{p.playbackState==androidx.media3.common.Player.STATE_BUFFERING->"buffering";p.isPlaying->"playing";p.playbackState==androidx.media3.common.Player.STATE_READY->if(wanted)"ready" else "paused";else->"buffering"}
+      report(state,p.currentPosition.coerceIn(0L,bounded),bounded);main.postDelayed(this,250)
+    }
+  }
+  init{setBackgroundColor(android.graphics.Color.BLACK);addView(display,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))}
+  private fun instance():androidx.media3.exoplayer.ExoPlayer{
+    player?.let{return it}
+    val p=androidx.media3.exoplayer.ExoPlayer.Builder(context).build()
+    p.setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA).setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(),true)
+    p.repeatMode=androidx.media3.common.Player.REPEAT_MODE_ONE;p.volume=if(muted)0f else 1f
+    p.addListener(object:androidx.media3.common.Player.Listener{
+      override fun onPlayerError(error:androidx.media3.common.PlaybackException){if(player===p&&handle.isNotEmpty()){failed=true;p.pause();report("error",0,0)}}
+    });player=p;display.player=p;return p
+  }
+  fun configure(raw:String){
+    clear()
+    if(raw.isEmpty())return
+    try{
+      require(raw.length<=256);val json=JSONObject(raw);val account=json.getString("account");val h=json.getString("handle");ticket=json.getInt("ticket");require(ticket>=0)
+      studioHandle(account,h);val file=assetFile(context,"video",h)
+      require(file.isFile&&file.length() in 1L..24_000_000L)
+      val lifecycle=reelContext.currentActivity as? androidx.lifecycle.LifecycleOwner ?:throw IllegalStateException("Activity unavailable")
+      require(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+      if(owner!==lifecycle){owner?.lifecycle?.removeObserver(observer);owner=lifecycle;lifecycle.lifecycle.addObserver(observer)}
+      handle=h;val p=instance();p.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)));p.prepare();apply();report("buffering",0,0);main.post(tick)
+    }catch(_:Exception){clear();report("error",0,0)}
+  }
+  private fun report(state:String,position:Long,duration:Long){onState(mapOf("ticket" to ticket,"state" to state,"positionMs" to position,"durationMs" to duration))}
+  fun setPlaying(value:Boolean){wanted=value;apply()}
+  fun setMuted(value:Boolean){muted=value;player?.volume=if(value)0f else 1f}
+  private fun apply(){player?.playWhenReady=wanted&&handle.isNotEmpty()&&!failed&&windowVisibility==android.view.View.VISIBLE}
+  private fun clear(){main.removeCallbacks(tick);player?.pause();player?.stop();player?.clearMediaItems();handle="";failed=false}
+  private fun release(){clear();display.player=null;player?.release();player=null;owner?.lifecycle?.removeObserver(observer);owner=null}
+  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE)release()}
+  override fun onDetachedFromWindow(){release();super.onDetachedFromWindow()}
+}
+class MayuricReelPlayerModule:Module(){
+  override fun definition()=ModuleDefinition{
+    Name("MayuricReelPlayer")
+    View(MayuricReelPlayerView::class){
+      Events("onState")
+      Prop("source"){view:MayuricReelPlayerView,value:String->view.configure(value)}
+      Prop("playing"){view:MayuricReelPlayerView,value:Boolean->view.setPlaying(value)}
+      Prop("muted"){view:MayuricReelPlayerView,value:Boolean->view.setMuted(value)}
+    }
+  }
+}

@@ -1165,3 +1165,70 @@ public class MayuricStudioModule:Module {
     }
   }
 }
+
+ // Dedicated Reel viewer: one AVPlayer, only locally authorized account-bound media.
+public final class MayuricReelPlayerView: ExpoView {
+  private let player=AVPlayer()
+  private let display=AVPlayerLayer()
+  private var timer:Timer?,ticket=0,handle="",wanted=false,muted=true,failed=false
+  let onState=EventDispatcher()
+  public required init(appContext:AppContext?=nil){
+    super.init(appContext:appContext)
+    clipsToBounds=true;backgroundColor = .black;display.player=player;display.videoGravity = .resizeAspect
+    layer.addSublayer(display);player.isMuted=true;player.actionAtItemEnd = .none
+    NotificationCenter.default.addObserver(self,selector:#selector(background),name:UIApplication.willResignActiveNotification,object:nil)
+    NotificationCenter.default.addObserver(self,selector:#selector(finished(_:)),name:.AVPlayerItemDidPlayToEndTime,object:nil)
+    NotificationCenter.default.addObserver(self,selector:#selector(interrupted(_:)),name:AVAudioSession.interruptionNotification,object:nil)
+  }
+  func configure(_ raw:String){
+    clear()
+    if raw.isEmpty{return}
+    do{
+      guard raw.utf8.count<=256,let data=raw.data(using:.utf8),let value=try JSONSerialization.jsonObject(with:data) as? [String:Any],let account=value["account"] as? String,let h=value["handle"] as? String,let t=value["ticket"] as? Int,t>=0 else{throw NativeRequestError.invalidRequest}
+      ticket=t;try studioHandle(account,h)
+      let url=try assetURL("video",h),size=(try FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.intValue ?? 0
+      guard (1...24_000_000).contains(size),UIApplication.shared.applicationState == .active else{throw NativeRequestError.invalidRequest}
+      handle=h;let item=AVPlayerItem(url:url);item.preferredForwardBufferDuration=2;player.replaceCurrentItem(with:item)
+      player.isMuted=muted;apply()
+      report("buffering",0,0)
+      let clock=Timer(timeInterval:0.25,repeats:true){[weak self] _ in self?.tick()};timer=clock;RunLoop.main.add(clock,forMode:.common)
+    }catch{report("error",0,0)}
+  }
+  func setPlaying(_ value:Bool){wanted=value;apply()}
+  func setMuted(_ value:Bool){muted=value;player.isMuted=value}
+  private func apply(){if wanted && !handle.isEmpty && !failed && UIApplication.shared.applicationState == .active{player.play()}else{player.pause()}}
+  private func report(_ state:String,_ position:Int,_ duration:Int){onState(["ticket":ticket,"state":state,"positionMs":position,"durationMs":duration])}
+  private func tick(){
+    guard let item=player.currentItem,!handle.isEmpty,!failed else{return}
+    if item.status == .failed{failed=true;player.pause();report("error",0,0);return}
+    let seconds=CMTimeGetSeconds(item.duration),position=CMTimeGetSeconds(player.currentTime())
+    if seconds.isFinite && (seconds<=0 || seconds>125){failed=true;player.pause();report("error",0,0);return}
+    let duration=seconds.isFinite ? max(0,Int(seconds*1000)):0
+    let time=position.isFinite ? min(duration,max(0,Int(position*1000))):0
+    let state=item.status != .readyToPlay || player.timeControlStatus == .waitingToPlayAtSpecifiedRate ? "buffering":(player.rate != 0 ? "playing":(wanted ? "ready":"paused"))
+    report(state,time,duration)
+  }
+  @objc private func finished(_ note:Notification){
+    guard let item=note.object as? AVPlayerItem,item===player.currentItem,wanted,!failed,UIApplication.shared.applicationState == .active else{return}
+    let current=ticket;player.seek(to:.zero){[weak self] ok in DispatchQueue.main.async{guard let self=self,ok,self.ticket==current,self.player.currentItem===item else{return};self.apply()}}
+  }
+  @objc private func interrupted(_ note:Notification){
+    if (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)==AVAudioSession.InterruptionType.began.rawValue{wanted=false;player.pause();tick()}
+  }
+  @objc private func background(){wanted=false;clear()}
+  private func clear(){timer?.invalidate();timer=nil;player.pause();player.replaceCurrentItem(with:nil);handle="";failed=false}
+  public override func layoutSubviews(){super.layoutSubviews();display.frame=bounds}
+  public override func didMoveToWindow(){super.didMoveToWindow();if window==nil{clear()}}
+  deinit{NotificationCenter.default.removeObserver(self);clear()}
+}
+public class MayuricReelPlayerModule:Module{
+  public func definition() -> ModuleDefinition{
+    Name("MayuricReelPlayer")
+    View(MayuricReelPlayerView.self){
+      Events("onState")
+      Prop("source"){(view:MayuricReelPlayerView,value:String) in view.configure(value)}
+      Prop("playing"){(view:MayuricReelPlayerView,value:Bool) in view.setPlaying(value)}
+      Prop("muted"){(view:MayuricReelPlayerView,value:Bool) in view.setMuted(value)}
+    }
+  }
+}
