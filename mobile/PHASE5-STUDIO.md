@@ -14,3 +14,9 @@ Timeline frame thumbnails, continuous composition playback, gesture-based trim/s
 
 ## Acceptance
 Run all native and website CI. On real devices test video-only/mixed selection, revoked permission, iCloud/MOV/HEIC behavior, trim boundary playback, repeated clip/split/reorder, undo/redo, unavailable source recovery, account logout/switch, background/resume, no playback on hidden view, private cache cleanup, secure draft failure, no upload. Verify PWA unchanged and no network mutations from Studio.
+
+## Phase 5.2 — advanced timeline candidate
+- Baseline f7953ee passed Native CI 49738628341 and website CI 49738628410 (11/11 jobs).
+- AVQueuePlayer trimmed compositions and Media3 clipped playlist automatically advance between clips; native progress events drive global timeline playhead. Scrub by dragging the ruler (seek committed on release); pinch the ruler or use zoom buttons; drag source trim handles; numeric and accessibility controls retained. Frame batches (3 per clip, max 4 per native call) are local JPEG previews, sequential per timeline, with bounded dimensions and response size. Device testing is required for transition gaps, frame accuracy and gesture interaction.
+- Source videos promoted from private cache to dedicated iOS Application Support (complete file protection, excluded from backup) / Android noBackupFilesDir. Atomic temporary-file promotion, native 5-source/50 MB quota, account-bound handles, legacy cache migration, reconciliation of orphan files on Studio open/save, logout purge. SecureStore draft metadata retained. Device storage is durable across ordinary cache eviction, not uninstall or device reset. No uploads or export.
+- Remaining: native compilation, physical-device gesture/seek/transition tests, frame extraction benchmark, background interruption and restore tests, advanced timed overlays/audio/effects/export. No PWA or PHP modifications. No deploy.

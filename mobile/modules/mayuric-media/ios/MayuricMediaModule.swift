@@ -595,55 +595,131 @@ public class MayuricMediaModule: Module {
 
  // Studio has a separate, non-destructive local player; it never deletes source
  // clips on detach. The editor owns those files, including undo/redo references.
+private let studioLock=NSLock()
+private func studioDirectory() throws -> URL {
+  var dir=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("mayuric-studio-v1",isDirectory:true)
+  try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.complete])
+  var values=URLResourceValues();values.isExcludedFromBackup=true;try dir.setResourceValues(values)
+  return dir
+}
+private func studioHandle(_ account:String,_ handle:String)throws{
+  guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,handle.hasPrefix(account+"_"),handle.range(of:"^[1-9][0-9]{0,19}_[a-f0-9]{32}$",options:.regularExpression) != nil else{throw NativeRequestError.invalidRequest}
+}
+private func studioFile(_ account:String,_ handle:String)throws -> URL {
+  try studioHandle(account,handle)
+  let durable=try studioDirectory().appendingPathComponent(handle+".mp4")
+  return FileManager.default.fileExists(atPath:durable.path) ? durable : try assetURL("source",handle)
+}
+private func studioInspect(_ account:String,_ handle:String)throws -> [String:Any]{
+  let url=try studioFile(account,handle)
+  let size=(try FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.intValue ?? 0
+  let duration=CMTimeGetSeconds(AVURLAsset(url:url).duration)
+  guard duration.isFinite,duration>=0.25,duration<=120,(1...24_000_000).contains(size) else{throw NativeRequestError.invalidRequest}
+  return ["handle":handle,"durationMs":Int((duration*1000).rounded(.down)),"bytes":size]
+}
+private func studioRetain(_ account:String,_ handle:String)throws {
+  studioLock.lock();defer{studioLock.unlock()}
+  let source=try studioFile(account,handle),metadata=try studioInspect(account,handle),dir=try studioDirectory(),destination=dir.appendingPathComponent(handle+".mp4")
+  if source==destination{return}
+  let files=try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:[.fileSizeKey])
+  let used=try files.reduce(0){sum,file in sum+(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)}
+  guard files.count<5,used+(metadata["bytes"] as? Int ?? 50_000_001)<=50_000_000 else{throw NativeRequestError.tooLarge}
+  let temp=dir.appendingPathComponent(handle+".tmp")
+  defer{try? FileManager.default.removeItem(at:temp)}
+  try FileManager.default.copyItem(at:source,to:temp)
+  try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:temp.path)
+  try FileManager.default.moveItem(at:temp,to:destination)
+  try? FileManager.default.removeItem(at:source)
+}
+private func studioReconcile(_ account:String,_ handles:[String])throws{
+  guard handles.count<=5,Set(handles).count==handles.count else{throw NativeRequestError.invalidRequest}
+  for handle in handles{try studioHandle(account,handle)}
+  studioLock.lock();defer{studioLock.unlock()}
+  let keep=Set(handles.map{$0+".mp4"})
+  for file in try FileManager.default.contentsOfDirectory(at:studioDirectory(),includingPropertiesForKeys:nil) where !keep.contains(file.lastPathComponent){try FileManager.default.removeItem(at:file)}
+}
+private func studioRelease(_ account:String,_ handle:String)throws{
+  try studioHandle(account,handle);studioLock.lock();defer{studioLock.unlock()}
+  let durable=try studioDirectory().appendingPathComponent(handle+".mp4")
+  if FileManager.default.fileExists(atPath:durable.path){try FileManager.default.removeItem(at:durable)}
+  if let cached=try? assetURL("source",handle){try? FileManager.default.removeItem(at:cached)}
+}
+private func studioFrames(_ account:String,_ handle:String,_ times:[Int])throws -> [String]{
+  let meta=try studioInspect(account,handle),limit=meta["durationMs"] as? Int ?? 0
+  guard (1...4).contains(times.count),times.allSatisfy({$0>=0 && $0<limit}) else{throw NativeRequestError.invalidRequest}
+  let generator=AVAssetImageGenerator(asset:AVURLAsset(url:try studioFile(account,handle)))
+  generator.appliesPreferredTrackTransform=true;generator.maximumSize=CGSize(width:160,height:160)
+  return times.map{ms in
+    guard let image=try? generator.copyCGImage(at:CMTime(value:Int64(ms),timescale:1000),actualTime:nil),let data=UIImage(cgImage:image).jpegData(compressionQuality:0.65),data.count<=100000 else{return ""}
+    return "data:image/jpeg;base64,"+data.base64EncodedString()
+  }
+}
 public final class MayuricStudioPreview: ExpoView {
-  private let player=AVPlayer()
+  private let player=AVQueuePlayer()
   private let preview=AVPlayerLayer()
   private let toggle=UIButton(type:.system)
   private let message=UILabel()
-  private var boundary:Any?
-  private var generation=0
-  private var ready=false
+  private var clock:Any?
+  private var endObserver:NSObjectProtocol?
+  private var offsets=[ObjectIdentifier:Int]()
+  private var total=0, ticket=0
+  private var ready=false,ended=false
+  let onProgress=EventDispatcher()
   public required init(appContext:AppContext?=nil){
     super.init(appContext:appContext)
     clipsToBounds=true;backgroundColor = .black;preview.player=player;preview.videoGravity = .resizeAspect
     layer.addSublayer(preview)
     toggle.setTitle("Play / pause",for:.normal);toggle.tintColor = .white;toggle.backgroundColor = .black
-    toggle.accessibilityLabel="Play or pause clip";toggle.isEnabled=false;toggle.addTarget(self,action:#selector(playPause),for:.touchUpInside);addSubview(toggle)
+    toggle.accessibilityLabel="Play or pause timeline";toggle.isEnabled=false;toggle.addTarget(self,action:#selector(playPause),for:.touchUpInside);addSubview(toggle)
     message.textColor = .white;message.textAlignment = .center;message.numberOfLines=2;addSubview(message)
     NotificationCenter.default.addObserver(self,selector:#selector(background),name:UIApplication.didEnterBackgroundNotification,object:nil)
   }
-  private var start=CMTime.zero
-  private var end=CMTime.zero
+  private func report(_ position:Int,_ finished:Bool=false){onProgress(["ticket":ticket,"positionMs":min(total,max(0,position)),"playing":player.rate != 0,"ended":finished])}
   func configure(_ raw:String){
     stop()
     do{
-      guard raw.utf8.count<=512,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let account=json["account"] as? String,let handle=json["handle"] as? String,let from=json["startMs"] as? Int,let to=json["endMs"] as? Int,account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,handle.hasPrefix(account+"_"),from>=0,to>from,to<=120000 else{throw NativeRequestError.invalidRequest}
-      let url=try assetURL("source",handle)
-      let size=(try FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.intValue ?? 0
-      guard (1...24_000_000).contains(size) else{throw NativeRequestError.invalidRequest}
-      let asset=AVURLAsset(url:url),duration=CMTimeGetSeconds(asset.duration)
-      guard duration.isFinite,duration>0,Double(to)<=duration*1000+1 else{throw NativeRequestError.invalidRequest}
-      start=CMTime(value:Int64(from),timescale:1000);end=CMTime(value:Int64(to),timescale:1000)
-      let item=AVPlayerItem(asset:asset);item.forwardPlaybackEndTime=end
-      let ticket=generation;player.replaceCurrentItem(with:item);message.text="Loading clip…"
-      boundary=player.addBoundaryTimeObserver(forTimes:[NSValue(time:end)],queue:.main){[weak self] in self?.player.pause()}
-      player.seek(to:start,toleranceBefore:.zero,toleranceAfter:.zero){[weak self] ok in
-        DispatchQueue.main.async{guard let self=self,self.generation==ticket else{return};self.ready=ok;self.toggle.isEnabled=ok;self.message.text=ok ? nil:"Preview unavailable"}
+      guard raw.utf8.count<=4096,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let account=json["account"] as? String,let clips=json["clips"] as? [[String:Any]],(1...12).contains(clips.count),let seek=json["positionMs"] as? Int,let command=json["ticket"] as? Int,command>=0 else{throw NativeRequestError.invalidRequest}
+      ticket=command
+      var items=[AVPlayerItem](),starts=[Int](),running=0
+      for clip in clips{
+        guard let handle=clip["handle"] as? String,let from=clip["startMs"] as? Int,let to=clip["endMs"] as? Int,from>=0,to<=120000,to-from>=250 else{throw NativeRequestError.invalidRequest}
+        let meta=try studioInspect(account,handle);guard to<=(meta["durationMs"] as? Int ?? 0) else{throw NativeRequestError.invalidRequest}
+        let length=to-from;starts.append(running);running+=length;guard running<=120000 else{throw NativeRequestError.tooLarge}
+        let asset=AVURLAsset(url:try studioFile(account,handle)),composition=AVMutableComposition()
+        let range=CMTimeRange(start:CMTime(value:Int64(from),timescale:1000),duration:CMTime(value:Int64(length),timescale:1000))
+        guard let video=asset.tracks(withMediaType:.video).first,let track=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw NativeRequestError.invalidRequest}
+        try track.insertTimeRange(range,of:video,at:.zero);track.preferredTransform=video.preferredTransform
+        if let audio=asset.tracks(withMediaType:.audio).first,let audioTrack=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid){
+          let overlap=CMTimeRangeGetIntersection(range,audio.timeRange)
+          if CMTimeCompare(overlap.duration,.zero)>0{try audioTrack.insertTimeRange(overlap,of:audio,at:CMTimeSubtract(overlap.start,range.start))}
+        }
+        let item=AVPlayerItem(asset:composition);item.forwardPlaybackEndTime=range.duration;items.append(item)
       }
-    }catch{message.text="Clip unavailable"}
+      total=running;guard seek>=0,seek<=total else{throw NativeRequestError.invalidRequest}
+      let target=min(seek,max(0,total-1)),index=starts.lastIndex(where:{$0<=target}) ?? 0
+      for i in index..<items.count{
+        let item=items[i];offsets[ObjectIdentifier(item)]=starts[i]
+        guard player.canInsert(item,after:nil) else{throw NativeRequestError.invalidRequest};player.insert(item,after:nil)
+      }
+      let commandTicket=ticket
+      endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:items.last,queue:.main){[weak self] _ in guard let self=self,self.ticket==commandTicket else{return};self.ended=true;self.player.pause();self.report(self.total,true)}
+      clock=player.addPeriodicTimeObserver(forInterval:CMTime(value:100,timescale:1000),queue:.main){[weak self] time in
+        guard let self=self,let item=self.player.currentItem,let offset=self.offsets[ObjectIdentifier(item)],!self.ended else{return}
+        let seconds=CMTimeGetSeconds(time);if seconds.isFinite{self.report(offset+Int(seconds*1000))}
+      }
+      message.text="Loading timeline…"
+      player.seek(to:CMTime(value:Int64(target-starts[index]),timescale:1000),toleranceBefore:.zero,toleranceAfter:.zero){[weak self] ok in
+        DispatchQueue.main.async{guard let self=self,self.ticket==commandTicket,!self.offsets.isEmpty else{return};self.ready=ok;self.toggle.isEnabled=ok;self.message.text=ok ? nil:"Preview unavailable";self.report(target)}
+      }
+    }catch{stop();message.text="Timeline unavailable"}
   }
-  @objc private func playPause(){
-    guard ready else{return}
-    if player.rate != 0{player.pause();return}
-    if CMTimeCompare(player.currentTime(),end)>=0 || CMTimeCompare(player.currentTime(),start)<0{
-      let ticket=generation
-      player.seek(to:start,toleranceBefore:.zero,toleranceAfter:.zero){[weak self] ok in DispatchQueue.main.async{if let self=self,ok,self.generation==ticket,self.ready{self.player.play()}}}
-    }else{player.play()}
-  }
+  @objc private func playPause(){guard ready,!ended else{return};if player.rate==0{player.play()}else{player.pause()}}
   @objc private func background(){stop()}
   private func stop(){
-    generation+=1;ready=false;toggle.isEnabled=false;player.pause()
-    if let boundary=boundary{player.removeTimeObserver(boundary)};boundary=nil;player.replaceCurrentItem(with:nil);message.text=nil
+    ready=false;ended=false;toggle.isEnabled=false;player.pause()
+    if let clock=clock{player.removeTimeObserver(clock)};clock=nil
+    if let endObserver=endObserver{NotificationCenter.default.removeObserver(endObserver)};endObserver=nil
+    player.removeAllItems();offsets.removeAll();message.text=nil
   }
   public override func layoutSubviews(){super.layoutSubviews();preview.frame=bounds;toggle.frame=CGRect(x:8,y:max(0,bounds.height-48),width:140,height:44);message.frame=CGRect(x:12,y:bounds.height/2-30,width:max(0,bounds.width-24),height:60)}
   public override func didMoveToWindow(){super.didMoveToWindow();if window==nil{stop()}}
@@ -652,15 +728,13 @@ public final class MayuricStudioPreview: ExpoView {
 public class MayuricStudioModule:Module {
   public func definition()->ModuleDefinition{
     Name("MayuricStudio")
-    AsyncFunction("inspectSource") { (account:String,handle:String) throws -> [String:Any] in
-      guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,handle.hasPrefix(account+"_") else{throw NativeRequestError.invalidRequest}
-      let url=try assetURL("source",handle)
-      let size=(try FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.intValue ?? 0
-      let duration=CMTimeGetSeconds(AVURLAsset(url:url).duration)
-      guard duration.isFinite,duration>=0.25,duration<=120,(1...24_000_000).contains(size) else{throw NativeRequestError.invalidRequest}
-      return ["handle":handle,"durationMs":Int((duration*1000).rounded(.down)),"bytes":size]
-    }
+    AsyncFunction("inspectSource") { (account:String,handle:String) throws -> [String:Any] in try studioInspect(account,handle) }
+    AsyncFunction("retainSource") { (account:String,handle:String) in try studioRetain(account,handle) }
+    AsyncFunction("releaseSource") { (account:String,handle:String) in try studioRelease(account,handle) }
+    AsyncFunction("reconcileSources") { (account:String,handles:[String]) in try studioReconcile(account,handles) }
+    AsyncFunction("frameThumbnails") { (account:String,handle:String,times:[Int]) in try studioFrames(account,handle,times) }
     View(MayuricStudioPreview.self){
+      Events("onProgress")
       Prop("source") { (view:MayuricStudioPreview,source:String) in view.configure(source) }
     }
   }

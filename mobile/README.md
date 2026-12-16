@@ -39,3 +39,5 @@ CameraX/AVFoundation support still and video capture; microphone permission is r
 
 ### Phase 5.1 local Reel Studio
 Open Create → Reel Studio in a signed-in staging development build. Local clip selection, native preview, trim/split/reorder, undo/redo and account-bound draft metadata are implemented. No export, publish, upload, audio mixing or advanced effects yet. Rebuild both development clients for the separate MayuricStudio native module. See PHASE5-STUDIO.md.
+
+Phase 5.2 adds native multi-clip timeline playback, bounded frame previews, drag trim, scrub/zoom and durable private Studio sources (not backup or uninstall recovery). Rebuild development clients; CI and physical devices must verify behavior.

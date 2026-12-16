@@ -33,6 +33,7 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.views.ExpoView
+import expo.modules.kotlin.viewevent.EventDispatcher
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
@@ -440,41 +441,16 @@ class MayuricMediaModule : Module() {
 }
 
 
-@androidx.annotation.OptIn(UnstableApi::class)
-class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(context,appContext){
-  private val playerView=androidx.media3.ui.PlayerView(context)
-  private val label=android.widget.TextView(context).apply{setTextColor(android.graphics.Color.WHITE);gravity=android.view.Gravity.CENTER}
-  private var player:androidx.media3.exoplayer.ExoPlayer?=null
-  init{
-    setBackgroundColor(android.graphics.Color.BLACK)
-    addView(playerView,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
-    addView(label,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
-    playerView.useController=true
-  }
-  fun configure(raw:String){
-    stop()
-    try{
-      require(raw.length<=512)
-      val json=JSONObject(raw);val account=json.getString("account");val handle=json.getString("handle")
-      val from=json.getLong("startMs");val to=json.getLong("endMs")
-      val metadata=inspectStudioSource(context,account,handle)
-      require(from>=0&&to>from&&to<=(metadata["durationMs"] as Long))
-      val file=assetFile(context,"source",handle)
-      val media=MediaItem.Builder().setUri(Uri.fromFile(file)).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build()).build()
-      val instance=androidx.media3.exoplayer.ExoPlayer.Builder(context).build();player=instance;playerView.player=instance
-      instance.addListener(object:androidx.media3.common.Player.Listener{
-        override fun onPlayerError(error:androidx.media3.common.PlaybackException){if(player===instance){stop();label.text="Clip unavailable"}}
-      })
-      instance.setMediaItem(media);instance.playWhenReady=false;instance.prepare()
-    }catch(_:Exception){stop();label.text="Clip unavailable"}
-  }
-  fun stop(){playerView.player=null;player?.release();player=null;label.text=""}
-  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE)player?.pause()}
-  override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
+private val studioLock=Any()
+private fun studioDirectory(context:Context):File=File(context.noBackupFilesDir,"mayuric-studio-v1").also{require(it.isDirectory||it.mkdirs())}
+private fun studioHandle(account:String,handle:String){require(Regex("[1-9][0-9]{0,19}").matches(account)&&handle.startsWith(account+"_")&&assetPattern.matches(handle))}
+private fun studioFile(context:Context,account:String,handle:String):File{
+  studioHandle(account,handle)
+  val durable=File(studioDirectory(context),handle+".mp4")
+  return if(durable.isFile)durable else assetFile(context,"source",handle)
 }
 private fun inspectStudioSource(context:Context,account:String,handle:String):Map<String,Any>{
-  require(Regex("[1-9][0-9]{0,19}").matches(account)&&handle.startsWith(account+"_"))
-  val file=assetFile(context,"source",handle);val bytes=file.length()
+  val file=studioFile(context,account,handle);val bytes=file.length()
   require(file.isFile&&bytes in 1L..24_000_000L)
   val retriever=MediaMetadataRetriever()
   try{
@@ -484,11 +460,108 @@ private fun inspectStudioSource(context:Context,account:String,handle:String):Ma
     return mapOf("handle" to handle,"durationMs" to duration,"bytes" to bytes.toInt())
   }finally{retriever.release()}
 }
+private fun retainStudioSource(context:Context,account:String,handle:String)=synchronized(studioLock){
+  val source=studioFile(context,account,handle);val metadata=inspectStudioSource(context,account,handle)
+  val dir=studioDirectory(context);val destination=File(dir,handle+".mp4")
+  if(source==destination)return@synchronized
+  val files=dir.listFiles()?:throw IllegalStateException("Studio storage unavailable")
+  require(files.size<5&&files.sumOf{it.length()}+(metadata["bytes"] as Int)<=50_000_000L)
+  val temp=File(dir,handle+".tmp")
+  try{source.inputStream().use{input->java.io.FileOutputStream(temp).use{output->input.copyTo(output);output.fd.sync()}}
+    require(temp.length()==source.length()&&temp.renameTo(destination));source.delete()
+  }finally{temp.delete()}
+}
+private fun releaseStudioSource(context:Context,account:String,handle:String)=synchronized(studioLock){
+  studioHandle(account,handle);val file=File(studioDirectory(context),handle+".mp4")
+  require(!file.exists()||file.delete());assetFile(context,"source",handle).delete();Unit
+}
+private fun reconcileStudioSources(context:Context,account:String,handles:List<String>)=synchronized(studioLock){
+  require(handles.size<=5&&handles.distinct().size==handles.size);handles.forEach{studioHandle(account,it)}
+  val keep=handles.map{it+".mp4"}.toSet()
+  (studioDirectory(context).listFiles()?:throw IllegalStateException("Studio storage unavailable")).forEach{if(it.name !in keep)require(it.delete())}
+}
+private fun studioFrames(context:Context,account:String,handle:String,times:List<Int>):List<String>{
+  val duration=inspectStudioSource(context,account,handle)["durationMs"] as Long
+  require(times.size in 1..4&&times.all{it>=0&&it<duration})
+  val retriever=MediaMetadataRetriever()
+  try{
+    retriever.setDataSource(studioFile(context,account,handle).absolutePath)
+    val width=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?:0
+    val height=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?:0
+    require(width>0&&height>0&&width<=4096&&height<=4096)
+    return times.map{ms->
+      val bitmap=try{
+        if(Build.VERSION.SDK_INT>=27)retriever.getScaledFrameAtTime(ms*1000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,160,160)
+        else if(width.toLong()*height<=2_100_000L)retriever.getFrameAtTime(ms*1000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC) else null
+      }catch(_:Exception){null}
+      if(bitmap==null)"" else try{
+        val ratio=minOf(1f,160f/maxOf(bitmap.width,bitmap.height))
+        val scaled=Bitmap.createScaledBitmap(bitmap,maxOf(1,(bitmap.width*ratio).toInt()),maxOf(1,(bitmap.height*ratio).toInt()),true)
+        try{val out=ByteArrayOutputStream();scaled.compress(Bitmap.CompressFormat.JPEG,65,out);val bytes=out.toByteArray();if(bytes.size<=100000)"data:image/jpeg;base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP) else ""}
+        finally{if(scaled!==bitmap)scaled.recycle()}
+      }finally{bitmap.recycle()}
+    }
+  }finally{retriever.release()}
+}
+@androidx.annotation.OptIn(UnstableApi::class)
+class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(context,appContext){
+  private val playerView=androidx.media3.ui.PlayerView(context)
+  private val label=android.widget.TextView(context).apply{setTextColor(android.graphics.Color.WHITE);gravity=android.view.Gravity.CENTER}
+  private var player:androidx.media3.exoplayer.ExoPlayer?=null
+  private val handler=Handler(Looper.getMainLooper())
+  private var offsets=emptyList<Long>();private var total=0L;private var ticket=0
+  private val onProgress by EventDispatcher()
+  private val ticker=object:Runnable{override fun run(){
+    val p=player?:return
+    val ended=p.playbackState==androidx.media3.common.Player.STATE_ENDED
+    val position=if(ended)total else ((offsets.getOrNull(p.currentMediaItemIndex)?:0L)+p.currentPosition).coerceIn(0L,total)
+    onProgress(mapOf("ticket" to ticket,"positionMs" to position,"playing" to p.isPlaying,"ended" to ended))
+    handler.postDelayed(this,100)
+  }}
+  init{
+    setBackgroundColor(android.graphics.Color.BLACK)
+    addView(playerView,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
+    addView(label,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
+    playerView.useController=true
+  }
+  fun configure(raw:String){
+    stop()
+    try{
+      require(raw.length<=4096)
+      val json=JSONObject(raw);val account=json.getString("account");val clips=json.getJSONArray("clips")
+      val seek=json.getLong("positionMs");ticket=json.getInt("ticket");require(ticket>=0&&clips.length() in 1..12)
+      val starts=mutableListOf<Long>();val media=mutableListOf<MediaItem>();var running=0L
+      for(i in 0 until clips.length()){
+        val clip=clips.getJSONObject(i);val handle=clip.getString("handle");val from=clip.getLong("startMs");val to=clip.getLong("endMs")
+        val metadata=inspectStudioSource(context,account,handle)
+        require(from>=0&&to-from>=250&&to<=(metadata["durationMs"] as Long))
+        starts.add(running);running+=to-from;require(running<=120000)
+        media.add(MediaItem.Builder().setUri(Uri.fromFile(studioFile(context,account,handle))).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build()).build())
+      }
+      require(seek in 0L..running);offsets=starts;total=running
+      val target=seek.coerceAtMost(total-1);val index=starts.indexOfLast{it<=target}
+      val instance=androidx.media3.exoplayer.ExoPlayer.Builder(context).build();player=instance;playerView.player=instance
+      instance.addListener(object:androidx.media3.common.Player.Listener{
+        override fun onPlayerError(error:androidx.media3.common.PlaybackException){if(player===instance){stop();label.text="Timeline unavailable"}}
+      })
+      instance.setMediaItems(media,index,target-starts[index]);instance.playWhenReady=false;instance.prepare();handler.post(ticker)
+    }catch(_:Exception){stop();label.text="Timeline unavailable"}
+  }
+  fun stop(){handler.removeCallbacks(ticker);playerView.player=null;player?.release();player=null;offsets=emptyList();label.text=""}
+  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE)player?.pause()}
+  override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
+}
 class MayuricStudioModule:Module(){
+  private val ctx:Context get()=requireNotNull(appContext.reactContext)
   override fun definition()=ModuleDefinition{
     Name("MayuricStudio")
-    AsyncFunction("inspectSource"){account:String,handle:String->inspectStudioSource(requireNotNull(appContext.reactContext),account,handle)}
+    AsyncFunction("inspectSource"){account:String,handle:String->inspectStudioSource(ctx,account,handle)}
+    AsyncFunction("retainSource"){account:String,handle:String->retainStudioSource(ctx,account,handle)}
+    AsyncFunction("releaseSource"){account:String,handle:String->releaseStudioSource(ctx,account,handle)}
+    AsyncFunction("reconcileSources"){account:String,handles:List<String>->reconcileStudioSources(ctx,account,handles)}
+    AsyncFunction("frameThumbnails"){account:String,handle:String,times:List<Int>->studioFrames(ctx,account,handle,times)}
     View(MayuricStudioPreview::class){
+      Events("onProgress")
       Prop("source"){view:MayuricStudioPreview,source:String->view.configure(source)}
       OnViewDestroys{view:MayuricStudioPreview->view.stop()}
     }
