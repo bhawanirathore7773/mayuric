@@ -10,3 +10,5 @@ test('native camera controls and background cleanup remain connected',()=>{
  for(const pattern of [/switchCamera/,/videoZoomFactor/,/focusPointOfInterest/,/settings\.flashMode/,/didEnterBackgroundNotification/,/session\.stopRunning/])assert.match(ios,pattern);
  for(const pattern of [/LENS_FACING_FRONT/,/setZoomRatio/,/startFocusAndMetering/,/FLASH_MODE_ON/,/override fun onStop/,/provider\?\.unbindAll/])assert.match(android,pattern);
 });
+
+test('video capture uses native bounded recorders and explicit cancellation',()=>{assert.match(ios,/AVCaptureMovieFileOutput/);assert.match(ios,/maxRecordedDuration/);assert.match(ios,/cancelExport/);assert.match(android,/setDurationLimitMillis\(120_000L\)/);assert.match(android,/setFileSizeLimit\(24_000_000L\)/);assert.match(android,/recording\?\.close/);assert.match(android,/Manifest\.permission\.RECORD_AUDIO/)});

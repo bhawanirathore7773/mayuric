@@ -77,22 +77,27 @@ private final class NativeGalleryPicker:NSObject,PHPickerViewControllerDelegate 
     pruneAssets("image",86400);pruneAssets("source",86400);next(0)
   }
 }
-private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDelegate {
+private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDelegate,AVCaptureFileOutputRecordingDelegate {
   private let account:String
   private let promise:Promise
   private let session=AVCaptureSession()
   private let output=AVCapturePhotoOutput()
+  private let movieOutput=AVCaptureMovieFileOutput()
+  private let videoMode:Bool
+  private var movieFile:URL?
+  private var movieHandle:String?
+  private var exporter:AVAssetExportSession?
   private let queue=DispatchQueue(label:"mayuric.camera.capture")
   private lazy var preview=AVCaptureVideoPreviewLayer(session:session)
   private let shutter=UIButton(type:.system),cancel=UIButton(type:.system),flip=UIButton(type:.system),flashButton=UIButton(type:.system)
   private var input:AVCaptureDeviceInput?
   private var flash=false
   private var finished=false
-  init(_ account:String,_ promise:Promise){self.account=account;self.promise=promise;super.init(nibName:nil,bundle:nil);modalPresentationStyle = .fullScreen}
+  init(_ account:String,_ promise:Promise,video:Bool=false){self.account=account;self.promise=promise;self.videoMode=video;super.init(nibName:nil,bundle:nil);modalPresentationStyle = .fullScreen}
   required init?(coder:NSCoder){fatalError("Programmatic camera only")}
   override func viewDidLoad(){
     super.viewDidLoad();view.backgroundColor = .black;preview.videoGravity = .resizeAspectFill;view.layer.addSublayer(preview)
-    shutter.setTitle("Take photo",for:.normal);cancel.setTitle("Cancel",for:.normal)
+    shutter.setTitle(videoMode ? "Record video":"Take photo",for:.normal);cancel.setTitle("Cancel",for:.normal)
     flip.setTitle("Flip",for:.normal);flip.accessibilityLabel="Switch camera"
     flashButton.setTitle("Flash off",for:.normal)
     for button in [shutter,cancel,flip,flashButton]{button.backgroundColor = .black;button.tintColor = .white;view.addSubview(button)}
@@ -108,9 +113,16 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
       do{
         guard let device=AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back) else{throw NativeRequestError.invalidRequest}
         let input=try AVCaptureDeviceInput(device:device)
-        self.session.beginConfiguration();self.session.sessionPreset = .photo
-        guard self.session.canAddInput(input),self.session.canAddOutput(self.output) else{self.session.commitConfiguration();throw NativeRequestError.invalidRequest}
-        self.session.addInput(input);self.input=input;self.session.addOutput(self.output);self.session.commitConfiguration();self.session.startRunning()
+        self.session.beginConfiguration();self.session.sessionPreset = self.videoMode ? .medium : .photo
+        let captureOutput:AVCaptureOutput=self.videoMode ? self.movieOutput : self.output
+        guard self.session.canAddInput(input),self.session.canAddOutput(captureOutput) else{self.session.commitConfiguration();throw NativeRequestError.invalidRequest}
+        self.session.addInput(input);self.input=input;self.session.addOutput(captureOutput)
+        if self.videoMode{
+          self.movieOutput.maxRecordedDuration=CMTime(seconds:120,preferredTimescale:600)
+          self.movieOutput.maxRecordedFileSize=24_000_000
+          if AVCaptureDevice.authorizationStatus(for:.audio) == .authorized,let microphone=AVCaptureDevice.default(for:.audio),let audio=try? AVCaptureDeviceInput(device:microphone),self.session.canAddInput(audio){self.session.addInput(audio)}
+        }
+        self.session.commitConfiguration();self.session.startRunning()
         DispatchQueue.main.async{self.updateControls(device)}
       }catch{DispatchQueue.main.async{self.complete(nil,"Camera unavailable")}}
     }
@@ -118,7 +130,7 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
   override func viewDidLayoutSubviews(){super.viewDidLayoutSubviews();preview.frame=view.bounds;let y=view.bounds.height-view.safeAreaInsets.bottom-60;cancel.frame=CGRect(x:16,y:y,width:100,height:48);shutter.frame=CGRect(x:max(130,view.bounds.width-152),y:y,width:136,height:48);let top=view.safeAreaInsets.top+12;flip.frame=CGRect(x:16,y:top,width:100,height:44);flashButton.frame=CGRect(x:view.bounds.width-136,y:top,width:120,height:44)}
   private func updateControls(_ device:AVCaptureDevice){
     guard !finished else{return}
-    shutter.isEnabled=true;flash=false;flashButton.setTitle("Flash off",for:.normal);flashButton.isEnabled=device.hasFlash
+    shutter.isEnabled=true;flash=false;flashButton.setTitle("Flash off",for:.normal);flashButton.isEnabled=videoMode ? device.hasTorch : device.hasFlash
     let other:AVCaptureDevice.Position=device.position == .back ? .front : .back
     flip.isEnabled=AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:other) != nil
   }
@@ -136,7 +148,13 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
       DispatchQueue.main.async{self.updateControls(self.input?.device ?? old.device)}
     }
   }
-  @objc private func toggleFlash(){guard !finished,shutter.isEnabled,flashButton.isEnabled else{return};flash.toggle();flashButton.setTitle(flash ? "Flash on":"Flash off",for:.normal)}
+  @objc private func toggleFlash(){
+    guard !finished,shutter.isEnabled,flashButton.isEnabled else{return};flash.toggle();flashButton.setTitle(flash ? "Flash on":"Flash off",for:.normal)
+    if videoMode{let enabled=flash;queue.async{[weak self] in
+      guard let device=self?.input?.device,device.hasTorch else{return}
+      do{try device.lockForConfiguration();defer{device.unlockForConfiguration()};device.torchMode=enabled ? .on : .off}catch{}
+    }}
+  }
   @objc private func focus(_ recognizer:UITapGestureRecognizer){
     guard !finished,shutter.isEnabled,recognizer.state == .ended else{return}
     let location=recognizer.location(in:view)
@@ -161,6 +179,7 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
     }
   }
   @objc private func takePhoto(){
+    if videoMode{recordVideo();return}
     if finished || !shutter.isEnabled{return};shutter.isEnabled=false;flip.isEnabled=false;flashButton.isEnabled=false
     let useFlash=flash
     queue.async{[weak self] in
@@ -168,6 +187,38 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
       let settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg])
       if useFlash,self.input?.device.isFlashAvailable==true{settings.flashMode = .on}
       self.output.capturePhoto(with:settings,delegate:self)
+    }
+  }
+  private func recordVideo(){
+    guard !finished,shutter.isEnabled else{return}
+    if movieFile != nil{shutter.isEnabled=false;queue.async{[movieOutput] in if movieOutput.isRecording{movieOutput.stopRecording()}};return}
+    do{
+      let handle=account+"_"+(try randomAssetKey()),final=try assetURL("source",handle)
+      let temporary=final.appendingPathExtension("mov");movieHandle=handle;movieFile=temporary
+      flip.isEnabled=false;flashButton.isEnabled=false;shutter.setTitle("Stop recording",for:.normal)
+      queue.async{[weak self] in guard let self=self else{return};self.movieOutput.startRecording(to:temporary,recordingDelegate:self)}
+    }catch{complete(nil,"Unable to record video")}
+  }
+  func fileOutput(_ output:AVCaptureFileOutput,didFinishRecordingTo outputFileURL:URL,from connections:[AVCaptureConnection],error:Error?){
+    DispatchQueue.main.async{
+      guard !self.finished,let handle=self.movieHandle else{try? FileManager.default.removeItem(at:outputFileURL);return}
+      self.shutter.isEnabled=false
+      let successful=error==nil || ((error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool)==true
+      guard successful,let destination=try? assetURL("source",handle),let export=AVAssetExportSession(asset:AVURLAsset(url:outputFileURL),presetName:AVAssetExportPresetMediumQuality),export.supportedFileTypes.contains(.mp4) else{try? FileManager.default.removeItem(at:outputFileURL);self.complete(nil,"Recording failed");return}
+      self.exporter=export;export.outputURL=destination;export.outputFileType = .mp4;export.shouldOptimizeForNetworkUse=true;export.fileLengthLimit=24_000_000
+      export.exportAsynchronously{
+        try? FileManager.default.removeItem(at:outputFileURL)
+        DispatchQueue.main.async{
+          self.exporter=nil
+          guard !self.finished,export.status == .completed else{try? FileManager.default.removeItem(at:destination);if !self.finished{self.complete(nil,"Video conversion failed")};return}
+          do{
+            let size=(try FileManager.default.attributesOfItem(atPath:destination.path)[.size] as? NSNumber)?.intValue ?? 0
+            guard (1...24_000_000).contains(size) else{throw NativeRequestError.tooLarge}
+            try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:destination.path);_=try galleryPoster("source",handle)
+            self.complete(["handle":handle,"kind":"source","bytes":size],nil)
+          }catch{try? FileManager.default.removeItem(at:destination);self.complete(nil,"Video too large or unavailable")}
+        }
+      }
     }
   }
   func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?){
@@ -183,7 +234,8 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
   private func complete(_ value:[String:Any]?,_ error:String?){
     guard !finished else{return};finished=true;shutter.isEnabled=false
     NotificationCenter.default.removeObserver(self)
-    queue.async{[session] in if session.isRunning{session.stopRunning()}}
+    exporter?.cancelExport()
+    queue.async{[session,movieOutput] in if movieOutput.isRecording{movieOutput.stopRecording()};if session.isRunning{session.stopRunning()}}
     dismiss(animated:true){if let error=error{self.promise.reject("CAMERA_FAILED",error)}else{self.promise.resolve(value)}}
   }
 }
@@ -375,6 +427,23 @@ public class MayuricMediaModule: Module {
       case .authorized:show(true)
       case .notDetermined:AVCaptureDevice.requestAccess(for:.video){allowed in DispatchQueue.main.async{show(allowed)}}
       default:show(false)
+      }
+    }.runOnQueue(.main)
+    AsyncFunction("captureVideo") { (account:String,promise:Promise) in
+      guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,self.galleryPicker==nil else{promise.reject("CAMERA_FAILED","Camera unavailable");return}
+      func show(){
+        guard UIApplication.shared.applicationState == .active,let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),var root=window.rootViewController else{promise.reject("CAMERA_FAILED","Camera unavailable");return}
+        while let presented=root.presentedViewController{root=presented}
+        guard !(root is NativePhotoCamera) else{promise.reject("CAMERA_FAILED","Camera already open");return}
+        root.present(NativePhotoCamera(account,promise,video:true),animated:true)
+      }
+      func authorizeAudio(){
+        if AVCaptureDevice.authorizationStatus(for:.audio) == .notDetermined{AVCaptureDevice.requestAccess(for:.audio){_ in DispatchQueue.main.async{show()}}}else{show()}
+      }
+      switch AVCaptureDevice.authorizationStatus(for:.video){
+      case .authorized:authorizeAudio()
+      case .notDetermined:AVCaptureDevice.requestAccess(for:.video){allowed in DispatchQueue.main.async{if allowed{authorizeAudio()}else{promise.reject("CAMERA_DENIED","Camera permission denied")}}}
+      default:promise.reject("CAMERA_DENIED","Camera permission denied")
       }
     }.runOnQueue(.main)
     AsyncFunction("galleryThumbnail") { (account:String,kind:String,handle:String) throws -> String in

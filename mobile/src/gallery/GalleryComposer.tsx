@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {Image,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
 import type {createSession} from '../auth/session';
 import type {Theme} from '../theme';
-import {nativeAttemptKey,pickNativeGallery,captureNativePhoto,nativeGalleryThumbnail,releaseNativeAsset} from '../api/nativeTransport';
+import {nativeAttemptKey,pickNativeGallery,captureNativePhoto,captureNativeVideo,nativeGalleryThumbnail,releaseNativeAsset} from '../api/nativeTransport';
 import {readGalleryDraft,writeGalleryDraft,clearGalleryDraft} from '../publish/local';
 import {receipt} from '../publish/recovery';
 import {galleryPayload,validAssets,type GalleryAsset,type GalleryDraft} from './model';
@@ -46,11 +46,11 @@ export function GalleryComposer({session,origin,account,theme,onDone,onSessionLo
    if(assets.length){for(const x of unsaved.current)releaseNativeAsset(x.kind,x.handle);unsaved.current=assets;setItems(assets)}
   }catch(e){fail(e)}finally{lock.current=false;if(active.current)setBusy(false)}
  }
- async function capture(){
+ async function capture(video=false){
   if(lock.current||draft||!enabled||items.length>=5)return;
   lock.current=true;setBusy(true);setError('');const gen=session.snapshot()?.generation;
   try{
-   const item=await captureNativePhoto(account);if(!item)return;
+   const item=await (video?captureNativeVideo(account):captureNativePhoto(account));if(!item)return;
    if(!active.current||session.snapshot()?.generation!==gen){releaseNativeAsset(item.kind,item.handle);return}
    const next=[...unsaved.current,item];if(!validAssets(next,account)){releaseNativeAsset(item.kind,item.handle);throw Error('Selection exceeds gallery limits')}
    unsaved.current=next;setItems(next)
@@ -110,6 +110,7 @@ export function GalleryComposer({session,origin,account,theme,onDone,onSessionLo
   <Button theme={theme} label="Browse device library" onPress={()=>{libraryGeneration.current=session.snapshot()?.generation;setLibraryOpen(true)}} disabled={busy||!!draft||!enabled}/>
   <Button theme={theme} label="Choose photos and videos (system picker)" onPress={()=>{void choose()}} disabled={busy||!!draft||!enabled}/>
   <Button theme={theme} label="Take photo with camera" disabled={busy||!!draft||!enabled||items.length>=5} onPress={()=>{void capture()}}/>
+  <Button theme={theme} label="Record video with camera" disabled={busy||!!draft||!enabled||items.length>=5} onPress={()=>{void capture(true)}}/>
   <View style={styles.grid}>{items.map((item,i)=><View key={item.handle} style={styles.item}><Tile asset={item} account={account} theme={theme}/><Text style={{color:theme.muted}}>{i+1}. {draft?.items[i]?.staged?'Uploaded':'Selected'}</Text>{!draft&&<Button theme={theme} label="Remove" disabled={busy} onPress={()=>remove(item.handle)}/>}</View>)}</View>
   <TextInput accessibilityLabel="Gallery post caption" value={caption} editable={!draft&&!busy} onChangeText={setCaption} maxLength={1000} multiline placeholder="Write a caption…" placeholderTextColor={theme.muted} style={[styles.input,{color:theme.text,borderColor:theme.line}]}/>
   <Text style={{color:theme.text,fontWeight:'600'}}>Audience</Text>

@@ -215,6 +215,14 @@ class MayuricMediaModule : Module() {
       try{activity.startActivityForResult(Intent(activity,MayuricCameraActivity::class.java).putExtra("account",account),34821)}
       catch(e:Exception){cameraPicker=null;promise.reject("CAMERA_FAILED","Camera unavailable",e)}
     }.runOnQueue(Queues.MAIN)
+    AsyncFunction("captureVideo") { account:String,promise:Promise ->
+      require(Regex("[1-9][0-9]{0,19}").matches(account))
+      val activity=requireNotNull(appContext.currentActivity)
+      if(picker!=null||galleryPicker!=null||cameraPicker!=null){promise.reject("PICKER_BUSY","Media selection already open",null);return@AsyncFunction}
+      cameraPicker=account to promise
+      try{activity.startActivityForResult(Intent(activity,MayuricCameraActivity::class.java).putExtra("account",account).putExtra("video",true),34821)}
+      catch(e:Exception){cameraPicker=null;promise.reject("CAMERA_FAILED","Camera unavailable",e)}
+    }.runOnQueue(Queues.MAIN)
     AsyncFunction("galleryThumbnail") { account:String,kind:String,handle:String ->
       require(kind in setOf("image","source")&&handle.startsWith(account+"_"))
       "data:image/jpeg;base64,"+Base64.encodeToString(galleryPoster(ctx,kind,handle),Base64.NO_WRAP)
@@ -225,8 +233,9 @@ class MayuricMediaModule : Module() {
         if(pending!=null){
           val handle=result.data?.getStringExtra("handle")
           if(result.resultCode==Activity.RESULT_OK&&handle!=null&&handle.startsWith(pending.first+"_")&&assetPattern.matches(handle)){
-            val file=assetFile(ctx,"image",handle)
-            if(file.isFile&&file.length() in 1L..5_000_000L)pending.second.resolve(mapOf("handle" to handle,"kind" to "image","bytes" to file.length().toInt()))
+            val kind=if(result.data?.getStringExtra("kind")=="source")"source" else "image"
+            val file=assetFile(ctx,kind,handle);val limit=if(kind=="source")24_000_000L else 5_000_000L
+            if(file.isFile&&file.length() in 1L..limit)pending.second.resolve(mapOf("handle" to handle,"kind" to kind,"bytes" to file.length().toInt()))
             else{file.delete();pending.second.reject("CAMERA_FAILED","Photo unavailable",null)}
           }else if(result.data?.getBooleanExtra("denied",false)==true)pending.second.reject("CAMERA_DENIED","Camera permission denied. You can enable it in Android settings.",null)
           else if(result.data?.getBooleanExtra("failed",false)==true)pending.second.reject("CAMERA_FAILED","Camera unavailable or photo too large",null)

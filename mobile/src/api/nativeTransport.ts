@@ -6,7 +6,7 @@ import { ApiError } from './client';
 import type { NativeRequest } from '../auth/session';
 import {validAssets,type GalleryAsset} from '../gallery/model';
 type Reply={status:number;contentType:string;body:string};
-type Bridge={libraryPermission():Promise<unknown>;requestLibraryPermission():Promise<unknown>;manageLimitedLibrary():Promise<void>;libraryAlbums():Promise<unknown>;libraryPage(album:string,offset:number,limit:number):Promise<unknown>;libraryPreview(id:string):Promise<string>;importLibrary(account:string,ids:string[]):Promise<unknown>;randomAttemptKey():Promise<string>;pickGallery(account:string):Promise<unknown>;capturePhoto(account:string):Promise<unknown>;galleryThumbnail(account:string,kind:string,handle:string):Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
+type Bridge={libraryPermission():Promise<unknown>;requestLibraryPermission():Promise<unknown>;manageLimitedLibrary():Promise<void>;libraryAlbums():Promise<unknown>;libraryPage(album:string,offset:number,limit:number):Promise<unknown>;libraryPreview(id:string):Promise<string>;importLibrary(account:string,ids:string[]):Promise<unknown>;randomAttemptKey():Promise<string>;pickGallery(account:string):Promise<unknown>;capturePhoto(account:string):Promise<unknown>;captureVideo(account:string):Promise<unknown>;galleryThumbnail(account:string,kind:string,handle:string):Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
 export async function nativeAttemptKey(){
  const module=requireOptionalNativeModule<Bridge>('MayuricMedia');
  const key=await module?.randomAttemptKey();
@@ -30,6 +30,12 @@ export async function captureNativePhoto(account:string):Promise<GalleryAsset|nu
  const bridge=requireOptionalNativeModule<Bridge>('MayuricMedia');if(!bridge?.capturePhoto)throw Error('Install the updated development build');
  const item=await bridge.capturePhoto(account);if(item===null)return null;
  if(!validAssets([item],account))throw Error('Invalid captured image');return item as GalleryAsset
+}
+export async function captureNativeVideo(account:string):Promise<GalleryAsset|null>{
+ const bridge=requireOptionalNativeModule<Bridge>('MayuricMedia');if(!bridge?.captureVideo)throw Error('Install the updated development build');
+ const item=await bridge.captureVideo(account);if(item===null)return null;
+ if(!validAssets([item],account)||(item as GalleryAsset).kind!=='source')throw Error('Invalid recorded video');
+ return item as GalleryAsset;
 }
 export async function nativeGalleryThumbnail(account:string,item:GalleryAsset){
  const bridge=requireOptionalNativeModule<Bridge>('MayuricMedia');if(!bridge?.galleryThumbnail)throw Error('Install updated development build');
