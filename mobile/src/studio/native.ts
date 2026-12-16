@@ -17,9 +17,9 @@ export async function releaseStudioSource(account:string,handle:string){await br
 export async function reconcileStudioSources(account:string,handles:string[]){await bridge().reconcileSources(account,handles)}
 export async function purgeStudioSources(){const module=requireOptionalNativeModule<Bridge>('MayuricStudio');if(module?.reconcileSources)await module.reconcileSources('1',[])}
 let thumbnailQueue:Promise<unknown>=Promise.resolve();
-export async function frameThumbnails(account:string,handle:string,times:number[]):Promise<string[]>{
- const task=thumbnailQueue.then(()=>bridge().frameThumbnails(account,handle,times));thumbnailQueue=task.catch(()=>{});
- const value=await task;
+export async function frameThumbnails(account:string,handle:string,times:number[],signal?:AbortSignal):Promise<string[]>{
+ const task=thumbnailQueue.then(()=>{if(signal?.aborted)throw Error('Thumbnail request cancelled');return bridge().frameThumbnails(account,handle,times)});thumbnailQueue=task.catch(()=>{});
+ const value=await task;if(signal?.aborted)throw Error('Thumbnail request cancelled');
  if(!Array.isArray(value)||value.length!==times.length||!value.every(v=>typeof v==='string'&&(v===''||v.length<=134000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(v))))throw Error('Invalid frame response');
  return value;
 }

@@ -13,7 +13,7 @@ const adjustments=['brightness','contrast','saturation','exposure','warmth','int
 export function EffectsEditor({project,account,position,theme,disabled,onChange,onCover,onSeek}:Props){
  const e=project.effects??defaultEffects(),length=duration(project),[cover,setCover]=useState('');
  const at=locateTimeline(project,e.coverMs),clip=project.clips.find(c=>c.id===at?.id),handle=clip?.handle,sourceMs=at?.sourceMs;
- useEffect(()=>{let alive=true;setCover('');if(handle!==undefined&&sourceMs!==undefined&&!disabled){void frameThumbnails(account,handle,[sourceMs]).then(frames=>{if(alive)setCover(frames[0]??'')}).catch(()=>{})}return()=>{alive=false}},[account,handle,sourceMs,disabled]);
+ useEffect(()=>{let alive=true;const controller=new AbortController();setCover('');if(handle!==undefined&&sourceMs!==undefined&&!disabled){void frameThumbnails(account,handle,[sourceMs],controller.signal).then(frames=>{if(alive)setCover(frames[0]??'')}).catch(()=>{})}return()=>{alive=false;controller.abort()}},[account,handle,sourceMs,disabled]);
  const blocked=disabled||!length;
  return <View style={{gap:10}}>
   <Text accessibilityRole="header" style={{fontSize:18,fontWeight:'700',color:theme.text}}>Filters and effects</Text>

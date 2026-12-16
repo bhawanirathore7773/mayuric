@@ -19,3 +19,11 @@ export function publishableExport(v:ExportResult,account:string){return validExp
 export function sameMedia(a:PublishMedia,b:PublishMedia){return a.handle===b.handle&&a.bytes===b.bytes&&a.durationMs===b.durationMs&&a.sha256===b.sha256&&a.coverSha256===b.coverSha256}
 export function publishPayload(d:ReelPublishDraft){return {client_key:d.key,caption:d.caption,audience:d.audience,token:d.token}}
 export function sameDraft(a:ReelPublishDraft,b:ReelPublishDraft){return a.key===b.key&&a.token===b.token&&a.caption===b.caption&&a.audience===b.audience&&a.created===b.created&&sameMedia(a.media,b.media)}
+
+// Never silently replace an unreadable or differently scoped pending attempt.
+export function decodeReelRecovery(raw:string|null,origin:string,account:string):ReelPublishDraft|null{
+ if(raw===null)return null;
+ let value:unknown;try{value=JSON.parse(raw)}catch{throw Error('Pending Reel recovery is unavailable. Sign out to clear private data.')}
+ if(!object(value)||value.origin!==origin||value.account!==account||!validReelPublishDraft(value.value,account))throw Error('Pending Reel recovery is unavailable. Sign out to clear private data.');
+ return value.value;
+}

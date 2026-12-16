@@ -10,8 +10,8 @@ import {publishReel,cancelReel} from './publishPipeline';
 import type {ExportResult} from './export';
 type Props={session:ReturnType<typeof createSession>;account:string;origin:string;theme:Theme;rendered:ExportResult|null;onClose:()=>void;onSessionLost:()=>void;onPublished:()=>void};
 let activeAttempt=false;
-function Button({theme,label,disabled=false,onPress}:{theme:Theme;label:string;disabled?:boolean;onPress:()=>void}){
- return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[styles.button,{borderColor:theme.line,opacity:disabled?.5:1}]}><Text style={{color:theme.text,fontWeight:'600'}}>{label}</Text></Pressable>
+function Button({theme,label,disabled=false,selected=false,onPress}:{theme:Theme;label:string;disabled?:boolean;selected?:boolean;onPress:()=>void}){
+ return <Pressable accessibilityRole="button" accessibilityState={{disabled,selected}} disabled={disabled} onPress={onPress} style={[styles.button,{borderColor:theme.line,opacity:disabled?.5:1}]}><Text style={{color:theme.text,fontWeight:'600'}}>{label}</Text></Pressable>
 }
 const message=(e:unknown)=>e instanceof Error?e.message:'Publishing failed';
 export function ReelPublisher({session,account,origin,theme,rendered,onClose,onSessionLost,onPublished}:Props){
@@ -87,7 +87,7 @@ export function ReelPublisher({session,account,origin,theme,rendered,onClose,onS
    <TextInput accessibilityLabel="Reel caption and hashtags" value={caption} onChangeText={setCaption} editable={ready&&!busy&&!draft} maxLength={1000} multiline placeholder="Write a caption and #hashtags…" placeholderTextColor={theme.muted} style={[styles.input,{color:theme.text,borderColor:theme.line}]}/>
    <Text style={{color:theme.muted}}>{[...caption].length}/1000 characters · up to 30 hashtags</Text>
    <Text style={{color:theme.text,fontWeight:'700'}}>Audience</Text>
-   {([['Public',0],['Followers',1],['Close friends',2]] as const).map(([label,value])=><Button key={value} theme={theme} label={(audience===value?'✓ ':'')+label} disabled={busy||!!draft||!ready} onPress={()=>setAudience(value)}/>)}
+   {([['Public',0],['Followers',1],['Close friends',2]] as const).map(([label,value])=><Button key={value} theme={theme} selected={audience===value} label={(audience===value?'✓ ':'')+label} disabled={busy||!!draft||!ready} onPress={()=>setAudience(value)}/>)}
    <Text style={{color:theme.muted}}>The saved attempt locks caption, audience, video and cover to prevent duplicates. Resume uses the same server keys. Cancelling cannot undo a Reel already published.</Text>
    {!draft&&<Button theme={theme} label="Save publishing draft" disabled={!canStart} onPress={()=>{void run('save')}}/>}
    <Button theme={theme} label={draft?'Resume upload and publish':'Upload and publish Reel'} disabled={!canStart} onPress={()=>{void run('publish')}}/>
@@ -95,7 +95,7 @@ export function ReelPublisher({session,account,origin,theme,rendered,onClose,onS
    {!!draft&&<Button theme={theme} label="Cancel publishing attempt" disabled={busy} onPress={()=>{void run('cancel')}}/>}
   </>}
   {!ready&&!busy&&<Button theme={theme} label="Retry saved draft recovery" onPress={()=>{void load()}}/>}
-  {!!status&&<Text accessibilityRole="summary" style={{color:theme.text}}>{status}</Text>}
+  {!!status&&<Text accessibilityLiveRegion="polite" accessibilityRole="summary" style={{color:theme.text}}>{status}</Text>}
   {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
  </ScrollView>
 }

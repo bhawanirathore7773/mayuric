@@ -13,11 +13,11 @@ export function Timeline({project,account,theme,selected,position,active,disable
  latest.current={width,project,position,disabled,onSeek,onInteractionStart};
  const key=JSON.stringify(project.clips);
  useEffect(()=>{
-  let alive=true;setFrames({});
+  let alive=true;const controller=new AbortController();setFrames({});
   if(!active)return;
   // Sequential clip batches keep at most one decoder task in flight per timeline.
-  (async()=>{for(const clip of project.clips){if(!alive)return;try{const values=await frameThumbnails(account,clip.handle,frameTimes(clip));if(alive)setFrames(old=>({...old,[clip.id]:values}))}catch{}}})();
-  return()=>{alive=false};
+  (async()=>{for(const clip of project.clips){if(!alive)return;try{const values=await frameThumbnails(account,clip.handle,frameTimes(clip),controller.signal);if(alive)setFrames(old=>({...old,[clip.id]:values}))}catch{}}})();
+  return()=>{alive=false;controller.abort()};
  },[account,key,active]);
  const ruler=useRef(PanResponder.create({
   onStartShouldSetPanResponder:()=>!latest.current.disabled,onMoveShouldSetPanResponder:()=>!latest.current.disabled,

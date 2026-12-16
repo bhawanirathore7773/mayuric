@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ApiError} from '../src/api/client.ts';
 import {parseBound} from '../src/publish/recovery.ts';
-import {validReelPublishDraft,validPublishMedia,validCaption,publishPayload,sameDraft} from '../src/studio/publishModel.ts';
+import {validReelPublishDraft,validPublishMedia,validCaption,publishPayload,sameDraft,decodeReelRecovery} from '../src/studio/publishModel.ts';
 import {publishReel,cancelReel} from '../src/studio/publishPipeline.ts';
 const account='42',origin='https://staging.example.com',pk='ABCDEFGHIJK',media={handle:'42_'+'a'.repeat(32),bytes:150000,durationMs:10000,sha256:'a'.repeat(64),coverSha256:'b'.repeat(64)};
 const d={version:1,key:'c'.repeat(32),token:'d'.repeat(32),caption:'hello #mayuric',audience:1,media,created:12345};
@@ -18,3 +18,5 @@ test('staged upload does not depend on local files, disabled feature and mismatc
 test('pause stops further chunks; cancel tombstones before deleting uncommitted upload',async()=>{const f=fixture(),controller=new AbortController();await assert.rejects(()=>publishReel(f.session,d,async()=>media,n=>{if(n>0)controller.abort()},controller.signal),/paused/);assert.equal(f.calls.filter(([a])=>a==='p_chunk_put').length,1);assert(!f.calls.some(([a])=>a==='p_create'));await cancelReel(f.session,d);assert.deepEqual(f.calls.slice(-2).map(([a])=>a),['p_publish_cancel','p_chunk_cancel']);const g=fixture({committed:true});assert((await cancelReel(g.session,d)).done);assert.equal(g.calls.length,1)});
 
 test('malformed or zero server limits fail before mutations and committed receipts report completion',async()=>{for(const patch of [{video_bytes:NaN},{video_seconds:0},{video_seconds:Infinity},{video_bytes:1}]){const f=fixture();const original=f.session.read;f.session.read=async(a,q)=>{const value=await original(a,q);return a==='p_config'?{...value,...patch}:value};await assert.rejects(()=>publishReel(f.session,d,async()=>media,()=>{}),/server limits/);assert(!f.calls.some(([a])=>['p_chunk_start','p_chunk_put','p_create'].includes(a)))}const f=fixture({committed:true});const updates=[];assert.equal(await publishReel(f.session,d,async()=>{throw Error('No file access')},(n)=>updates.push(n)),pk);assert.deepEqual(updates,[100]);assert.equal(f.calls.length,1)});
+
+test('corrupt or differently scoped pending recovery fails closed instead of replacing the idempotency key',()=>{const raw=JSON.stringify({origin,account,value:d});assert.deepEqual(decodeReelRecovery(raw,origin,account),d);assert.equal(decodeReelRecovery(null,origin,account),null);for(const v of ['', '{',JSON.stringify({origin,account,value:{...d,key:'bad'}})])assert.throws(()=>decodeReelRecovery(v,origin,account),/recovery is unavailable/);assert.throws(()=>decodeReelRecovery(raw,origin,'43'),/recovery is unavailable/);assert.throws(()=>decodeReelRecovery(raw,'https://other.example.com',account),/recovery is unavailable/)});

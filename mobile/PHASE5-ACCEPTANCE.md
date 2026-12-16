@@ -33,3 +33,6 @@ Run on real iPhone (including iPhone 13 or equivalent), current iOS and minimum 
 
 ## Release decision
 Native compilation must pass at current HEAD, website all jobs green, actual device and staging acceptance evidence recorded, all confirmed failures resolved. Full source audit does not prove native execution or media parity. Current blockers: queued CI, platform encoder behavior (iOS size request may fail), no physical-device tests, no end-to-end staging publication and no measured performance. No automatic background publishing. Do not deploy or mark Phase 5 release complete until gates are satisfied.
+
+### Follow-up hardening
+Pending Reel recovery is now fail-closed for corrupt/foreign records rather than silently deleting the idempotency key; explicit sign-out clears private state. Stale queued thumbnail requests abort before starting native decoding; active native decode cannot be interrupted by this JS guard. Added non-gesture overlay movement and accessible audience selection/status. Older native 49750163948 passed all five jobs. Phase 5.7 foundation 49752723009 failed the stale preview-source test boundary; the first Phase 5.8 commit corrects that exact assertion. Fresh native and website results are still required.
