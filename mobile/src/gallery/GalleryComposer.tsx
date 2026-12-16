@@ -7,6 +7,7 @@ import {readGalleryDraft,writeGalleryDraft,clearGalleryDraft} from '../publish/l
 import {receipt} from '../publish/recovery';
 import {galleryPayload,validAssets,type GalleryAsset,type GalleryDraft} from './model';
 import {stageGalleryItem} from './upload';
+import {LibraryBrowser} from './LibraryBrowser';
 type Props={session:ReturnType<typeof createSession>;origin:string;account:string;theme:Theme;onDone:()=>void;onSessionLost:()=>void};
 let running=false;
 const errorText=(e:unknown)=>e instanceof Error?e.message:'Request failed';
@@ -22,6 +23,8 @@ function Tile({asset,account,theme}:{asset:GalleryAsset;account:string;theme:The
  </View>
 }
 export function GalleryComposer({session,origin,account,theme,onDone,onSessionLost}:Props){
+ const [libraryOpen,setLibraryOpen]=useState(false);
+ const libraryGeneration=useRef<number|undefined>(undefined);
  const [items,setItems]=useState<GalleryAsset[]>([]),[caption,setCaption]=useState(''),[audience,setAudience]=useState<0|1|2>(1),[draft,setDraft]=useState<GalleryDraft|null>(null),[enabled,setEnabled]=useState(false),[busy,setBusy]=useState(true),[status,setStatus]=useState(''),[error,setError]=useState('');
  const active=useRef(true),controller=useRef<AbortController|null>(null),unsaved=useRef<GalleryAsset[]>([]),lock=useRef(false);
  useEffect(()=>{
@@ -96,11 +99,16 @@ export function GalleryComposer({session,origin,account,theme,onDone,onSessionLo
    if(active.current){setDraft(null);setItems([]);setCaption('')}
   }catch(e){fail(e)}finally{running=false;lock.current=false;if(active.current)setBusy(false)}
  }
+ if(libraryOpen)return <LibraryBrowser account={account} theme={theme} onCancel={()=>setLibraryOpen(false)} onSelected={assets=>{
+  if(!active.current||session.snapshot()?.generation!==libraryGeneration.current){for(const x of assets)releaseNativeAsset(x.kind,x.handle);setLibraryOpen(false);return}
+  for(const x of unsaved.current)releaseNativeAsset(x.kind,x.handle);unsaved.current=assets;setItems(assets);setLibraryOpen(false);
+ }}/>;
  return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
   <Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>Gallery post</Text>
   <Text style={{color:theme.muted}}>Choose up to five JPEG, PNG, WebP photos or MP4 clips. Images ≤5 MB, videos ≤24 MB and 2 minutes, 50 MB total. Only selected files are copied into the app.</Text>
   {!enabled&&!busy&&<Text style={{color:theme.muted}}>Gallery publishing is disabled on this server.</Text>}
-  <Button theme={theme} label="Choose photos and videos" onPress={()=>{void choose()}} disabled={busy||!!draft||!enabled}/>
+  <Button theme={theme} label="Browse device library" onPress={()=>{libraryGeneration.current=session.snapshot()?.generation;setLibraryOpen(true)}} disabled={busy||!!draft||!enabled}/>
+  <Button theme={theme} label="Choose photos and videos (system picker)" onPress={()=>{void choose()}} disabled={busy||!!draft||!enabled}/>
   <Button theme={theme} label="Take photo with camera" disabled={busy||!!draft||!enabled||items.length>=5} onPress={()=>{void capture()}}/>
   <View style={styles.grid}>{items.map((item,i)=><View key={item.handle} style={styles.item}><Tile asset={item} account={account} theme={theme}/><Text style={{color:theme.muted}}>{i+1}. {draft?.items[i]?.staged?'Uploaded':'Selected'}</Text>{!draft&&<Button theme={theme} label="Remove" disabled={busy} onPress={()=>remove(item.handle)}/>}</View>)}</View>
   <TextInput accessibilityLabel="Gallery post caption" value={caption} editable={!draft&&!busy} onChangeText={setCaption} maxLength={1000} multiline placeholder="Write a caption…" placeholderTextColor={theme.muted} style={[styles.input,{color:theme.text,borderColor:theme.line}]}/>

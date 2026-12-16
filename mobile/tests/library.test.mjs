@@ -1,0 +1,6 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {libraryAccess,libraryRows,libraryAlbums,toggleLibrarySelection,libraryOffset,PAGE_SIZE} from '../src/gallery/libraryModel.ts';
+test('library page and album data are bounded and unique',()=>{assert.deepEqual(libraryRows([{id:'42',kind:'source'}]),[{id:'42',kind:'source'}]);assert.throws(()=>libraryRows([{id:'x',kind:'invalid'}]));assert.throws(()=>libraryRows([{id:'a',kind:'image'},{id:'a',kind:'source'}]));assert.throws(()=>libraryRows(Array.from({length:31},(_,i)=>({id:String(i),kind:'image'}))));assert.throws(()=>libraryAlbums([{id:'a',title:'A'},{id:'a',title:'B'}]));assert.equal(libraryOffset(2),2*PAGE_SIZE);assert.throws(()=>libraryOffset(-1));assert.throws(()=>libraryOffset(1.2))});
+test('limited permission is explicit; unknown permissions fail closed',()=>{assert.equal(libraryAccess('limited'),'limited');assert.equal(libraryAccess('denied'),'denied');assert.throws(()=>libraryAccess(true))});
+test('selection order, deselection and maximum five',()=>{const ids=['a','b','c','d','e'];assert.deepEqual(toggleLibrarySelection(ids,'b'),['a','c','d','e']);assert.throws(()=>toggleLibrarySelection(ids,'f'));assert.deepEqual(toggleLibrarySelection(['a'],'b'),['a','b']);assert.throws(()=>toggleLibrarySelection([],''))});

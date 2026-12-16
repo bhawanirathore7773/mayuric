@@ -1,10 +1,12 @@
 import { requireOptionalNativeModule } from 'expo';
+import {PermissionsAndroid,Platform} from 'react-native';
+import {libraryAccess,libraryAlbums,libraryRows,libraryOffset,PAGE_SIZE,type LibraryAccess} from '../gallery/libraryModel';
 import { normalizeOrigin } from '../config';
 import { ApiError } from './client';
 import type { NativeRequest } from '../auth/session';
 import {validAssets,type GalleryAsset} from '../gallery/model';
 type Reply={status:number;contentType:string;body:string};
-type Bridge={randomAttemptKey():Promise<string>;pickGallery(account:string):Promise<unknown>;capturePhoto(account:string):Promise<unknown>;galleryThumbnail(account:string,kind:string,handle:string):Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
+type Bridge={libraryPermission():Promise<unknown>;requestLibraryPermission():Promise<unknown>;manageLimitedLibrary():Promise<void>;libraryAlbums():Promise<unknown>;libraryPage(album:string,offset:number,limit:number):Promise<unknown>;libraryPreview(id:string):Promise<string>;importLibrary(account:string,ids:string[]):Promise<unknown>;randomAttemptKey():Promise<string>;pickGallery(account:string):Promise<unknown>;capturePhoto(account:string):Promise<unknown>;galleryThumbnail(account:string,kind:string,handle:string):Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
 export async function nativeAttemptKey(){
  const module=requireOptionalNativeModule<Bridge>('MayuricMedia');
  const key=await module?.randomAttemptKey();
@@ -58,4 +60,33 @@ export function nativeTransport(rawOrigin:string):NativeRequest{
   const data:unknown=JSON.parse(result.body);if(!data||typeof data!=='object'||Array.isArray(data))throw new ApiError(0,'Unexpected response');
   return data as Record<string,unknown>;
  };
+}
+
+function libraryBridge(){
+ const bridge=requireOptionalNativeModule<Bridge>('MayuricMedia');
+ if(!bridge?.libraryPermission)throw Error('Install the updated development build');
+ return bridge;
+}
+export async function getLibraryPermission():Promise<LibraryAccess>{return libraryAccess(await libraryBridge().libraryPermission())}
+export async function requestLibraryPermission():Promise<LibraryAccess>{
+ const bridge=libraryBridge();
+ if(Platform.OS==='ios')return libraryAccess(await bridge.requestLibraryPermission());
+ const sdk=Number(Platform.Version);
+ const names=sdk>=33?['android.permission.READ_MEDIA_IMAGES','android.permission.READ_MEDIA_VIDEO',...(sdk>=34?['android.permission.READ_MEDIA_VISUAL_USER_SELECTED']:[])]:['android.permission.READ_EXTERNAL_STORAGE'];
+ await PermissionsAndroid.requestMultiple(names as Parameters<typeof PermissionsAndroid.requestMultiple>[0]);
+ return libraryAccess(await bridge.libraryPermission());
+}
+export async function manageLibraryPermission(){
+ if(Platform.OS==='ios')await libraryBridge().manageLimitedLibrary();else await requestLibraryPermission();
+}
+export async function listLibraryAlbums(){return libraryAlbums(await libraryBridge().libraryAlbums())}
+export async function listLibraryPage(album:string,page:number){return libraryRows(await libraryBridge().libraryPage(album,libraryOffset(page),PAGE_SIZE))}
+export async function getLibraryPreview(id:string){
+ const uri=await libraryBridge().libraryPreview(id);
+ if(typeof uri!=='string'||uri.length>700000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(uri))throw Error('Invalid thumbnail');return uri;
+}
+export async function importLibrarySelection(account:string,ids:string[]){
+ const assets=await libraryBridge().importLibrary(account,ids);
+ if(!validAssets(assets,account)||assets.length!==ids.length)throw Error('Invalid imported media');
+ return assets;
 }
