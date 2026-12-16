@@ -5,7 +5,7 @@ import {duration,type Clip,type Project} from './model';
 import {frameThumbnails} from './native';
 import {clamp,frameTimes,locateTimeline,scrubPosition,timelineSegments,trimBounds,zoomScale} from './timeline';
 const seconds=(ms:number)=>(ms/1000).toFixed(2);
-function distance(e:GestureResponderEvent){const t=e.nativeEvent.touches;if(t.length<2)return 0;return Math.hypot(t[0].pageX-t[1].pageX,t[0].pageY-t[1].pageY)}
+function distance(e:GestureResponderEvent){const [a,b]=e.nativeEvent.touches;if(!a||!b)return 0;return Math.hypot(a.pageX-b.pageX,a.pageY-b.pageY)}
 type TimelineProps={project:Project;account:string;theme:Theme;selected:number|null;position:number;active:boolean;onSelect:(id:number,position:number)=>void;onSeek:(ms:number)=>void;onInteractionStart:()=>void};
 export function Timeline({project,account,theme,selected,position,active,onSelect,onSeek,onInteractionStart}:TimelineProps){
  const [zoom,setZoom]=useState(1),[width,setWidth]=useState(1),[drag,setDrag]=useState<number|null>(null),[frames,setFrames]=useState<Record<number,string[]>>({});
@@ -36,7 +36,7 @@ export function Timeline({project,account,theme,selected,position,active,onSelec
  return <View style={{gap:8}}>
   <Text style={{color:theme.text,fontWeight:'700'}}>Timeline · {seconds(shown)} / {seconds(total)} s · {zoom.toFixed(1)}×</Text>
   <View onLayout={e=>setWidth(Math.max(1,e.nativeEvent.layout.width))} {...ruler.panHandlers} accessible accessibilityRole="adjustable" accessibilityLabel="Timeline playhead; drag to scrub or pinch to zoom" accessibilityValue={{min:0,max:Math.round(total/1000),now:Math.round(shown/1000)}} accessibilityActions={[{name:'increment',label:'Forward one second'},{name:'decrement',label:'Back one second'}]} onAccessibilityAction={e=>onSeek(clamp(position+(e.nativeEvent.actionName==='increment'?1000:-1000),0,total))} style={[styles.ruler,{backgroundColor:theme.surface,borderColor:theme.line}]}>
-   <View pointerEvents="none" style={[styles.progress,{width:(total?shown/total*100:0)+'%',backgroundColor:theme.accent}]}/>
+   <View pointerEvents="none" style={[styles.progress,{width:`${total?shown/total*100:0}%` as const,backgroundColor:theme.accent}]}/>
    <View pointerEvents="none" style={[styles.playhead,{left:total?clamp(shown/total*width,0,width-2):0,backgroundColor:theme.text}]}/>
   </View>
   <View style={{flexDirection:'row',alignItems:'center',gap:8}}>{[1,2,4,6].map(z=><Pressable accessibilityRole="button" accessibilityState={{selected:zoom===z}} key={z} onPress={()=>{zoomRef.current=z;setZoom(z)}} style={[styles.zoom,{borderColor:zoom===z?theme.accent:theme.line}]}><Text style={{color:theme.text}}>{z}×</Text></Pressable>)}</View>
