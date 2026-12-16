@@ -36,3 +36,6 @@ Native compilation must pass at current HEAD, website all jobs green, actual dev
 
 ### Follow-up hardening
 Pending Reel recovery is now fail-closed for corrupt/foreign records rather than silently deleting the idempotency key; explicit sign-out clears private state. Stale queued thumbnail requests abort before starting native decoding; active native decode cannot be interrupted by this JS guard. Added non-gesture overlay movement and accessible audience selection/status. Older native 49750163948 passed all five jobs. Phase 5.7 foundation 49752723009 failed the stale preview-source test boundary; the first Phase 5.8 commit corrects that exact assertion. Fresh native and website results are still required.
+
+### Phase 5 CI follow-up
+Native CI 49753629733: foundation, auth-http, auth-db and Android Debug passed; iOS Simulator failed at MayuricMediaModule.swift:298 (`cannot find playbackSpeed in scope`). Earlier native 49753441825 failed with the same diagnostic. Website CI 49753630649 passed all six jobs. Restored the separate feed player to normal AVPlayer.play() and added a regression contract that keeps Studio-only playbackSpeed scoped to MayuricStudioPreview. Fresh full CI and physical-device acceptance remain required. Phase 6.1 is gated on green CI; no deployment.

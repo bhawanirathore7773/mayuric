@@ -295,7 +295,7 @@ public final class MayuricVideoView: ExpoView {
     toggle.addTarget(self,action:#selector(playPause),for:.touchUpInside);addSubview(toggle)
     NotificationCenter.default.addObserver(self,selector:#selector(background),name:UIApplication.didEnterBackgroundNotification,object:nil)
   }
-  @objc private func playPause(){if player.rate==0{player.playImmediately(atRate:playbackSpeed)}else{player.pause()}}
+  @objc private func playPause(){if player.rate==0{player.play()}else{player.pause()}}
   @objc private func background(){stop()}
   func load(_ handle:String){
     stop();guard let url=try? assetURL("video",handle),FileManager.default.fileExists(atPath:url.path) else{return}
