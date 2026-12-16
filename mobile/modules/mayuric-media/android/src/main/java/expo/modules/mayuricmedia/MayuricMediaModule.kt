@@ -4,6 +4,19 @@ import android.os.Build
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import android.util.Size
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -106,6 +119,46 @@ private fun libraryUri(context:Context,id:String):Pair<Uri,String>{
   val root=if(kind=="source")MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
   return android.content.ContentUris.withAppendedId(root,id.toLong()) to kind
 }
+// Media3 exports supported MOV/MP4 inputs as H.264/AAC MP4. A bounded
+// worker waits for the main-looper transformer; the main thread never waits.
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun convertLibraryVideo(context:Context,uri:Uri,file:File){
+  check(Looper.myLooper()!=Looper.getMainLooper())
+  val meta=MediaMetadataRetriever()
+  try{meta.setDataSource(context,uri);val duration=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0
+    require(duration in 1L..120000L)
+    val w=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toLongOrNull()?:0
+    val h=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toLongOrNull()?:0
+    require(w in 1L..4096L&&h in 1L..4096L)
+  }finally{meta.release()}
+  val main=Handler(Looper.getMainLooper());val done=CountDownLatch(1)
+  val cancelled=AtomicBoolean(false);val success=AtomicBoolean(false)
+  val current=AtomicReference<Transformer?>(null)
+  main.post{
+    if(cancelled.get()){done.countDown();return@post}
+    try{
+      val transformer=Transformer.Builder(context)
+        .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+        .addListener(object:Transformer.Listener{
+          override fun onCompleted(composition:Composition,exportResult:ExportResult){success.set(true);done.countDown()}
+          override fun onError(composition:Composition,exportResult:ExportResult,exportException:ExportException){done.countDown()}
+        }).build()
+      current.set(transformer)
+      transformer.start(EditedMediaItem.Builder(MediaItem.fromUri(uri)).build(),file.absolutePath)
+    }catch(_:Exception){done.countDown()}
+  }
+  var complete=false
+  try{
+    val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(120)
+    while(System.nanoTime()<deadline){
+      if(done.await(200,TimeUnit.MILLISECONDS)){complete=true;break}
+      if(file.length()>24_000_000L||libraryAccess(context)=="denied")break
+    }
+    require(complete&&success.get()&&file.length() in 1L..24_000_000L)
+  }finally{
+    if(!complete||!success.get()){cancelled.set(true);main.post{current.get()?.cancel();file.delete()}}
+  }
+}
 private fun libraryImport(context:Context,account:String,ids:List<String>):List<Map<String,Any>>{
   require(Regex("[1-9][0-9]{0,19}").matches(account)&&ids.size in 1..5&&ids.distinct().size==ids.size)
   val made=mutableListOf<File>();var aggregate=0L
@@ -117,8 +170,12 @@ private fun libraryImport(context:Context,account:String,ids:List<String>):List<
         val ratio=minOf(1f,1600f/maxOf(w,h));decoder.setTargetSize(maxOf(1,(w*ratio).toInt()),maxOf(1,(h*ratio).toInt()));decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
       }
       try{file.outputStream().use{require(bitmap.compress(Bitmap.CompressFormat.JPEG,85,it))}}finally{bitmap.recycle()}
+    }else if(kind=="source"){
+      val mime=context.contentResolver.getType(uri)?:throw IllegalArgumentException("Video unavailable")
+      require(mime in setOf("video/mp4","video/quicktime"))
+      convertLibraryVideo(context,uri,file)
     }else{
-      val allowed=if(kind=="source")setOf("video/mp4") else setOf("image/jpeg","image/png","image/webp")
+      val allowed=setOf("image/jpeg","image/png","image/webp")
       require(context.contentResolver.getType(uri) in allowed)
       val max=if(kind=="source")24_000_000 else 5_000_000
       requireNotNull(context.contentResolver.openInputStream(uri)).use{src->file.outputStream().use{dst->
@@ -175,7 +232,10 @@ class MayuricMediaModule : Module() {
       }
       requireNotNull(bitmap);try{libraryUri(ctx,id);"data:image/jpeg;base64,"+Base64.encodeToString(jpegPreview(bitmap),Base64.NO_WRAP)}finally{bitmap.recycle()}
     }
-    AsyncFunction("importLibrary") { account:String,ids:List<String> -> libraryImport(ctx,account,ids) }
+    AsyncFunction("importLibrary") { account:String,ids:List<String>,promise:Promise ->
+      // Do not block the Expo function queue while hardware encoding runs.
+      Thread{try{promise.resolve(libraryImport(ctx,account,ids))}catch(e:Exception){promise.reject("GALLERY_FAILED","Unable to import selection within media limits",e)}}.start()
+    }
     AsyncFunction("randomAttemptKey") { randomKey() }
     AsyncFunction("releaseAsset") { kind:String, handle:String -> assetFile(ctx,kind,handle).delete(); Unit }
     AsyncFunction("purgeAssets") { kind:String ->
