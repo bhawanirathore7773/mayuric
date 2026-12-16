@@ -16,6 +16,8 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.camera.core.CameraState
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -45,6 +47,7 @@ class MayuricCameraActivity : ComponentActivity() {
   private var facing=CameraSelector.LENS_FACING_BACK
   private var flash=false
   private var started=false
+  private var starting=false
   private lateinit var switchCamera:Button
   private lateinit var flashButton:Button
   private var provider:ProcessCameraProvider?=null
@@ -96,10 +99,11 @@ class MayuricCameraActivity : ComponentActivity() {
   private fun fail(denied:Boolean=false){if(closed||isFinishing)return;setResult(Activity.RESULT_CANCELED,Intent().putExtra(if(denied)"denied" else "failed",true));finish()}
   @Suppress("DEPRECATION")
   private fun startCamera(){
-    if(closed||isFinishing)return
+    if(closed||isFinishing||starting||started)return
+    starting=true
     val future=ProcessCameraProvider.getInstance(this)
     future.addListener({
-      if(closed||isFinishing)return@addListener
+      if(closed||isFinishing||!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){finish();return@addListener}
       try{
         val p=future.get();provider=p;bindCamera(p)
       }catch(_:Exception){fail()}
@@ -121,14 +125,15 @@ class MayuricCameraActivity : ComponentActivity() {
         capture=photo;videoCapture=null;photo.flashMode=ImageCapture.FLASH_MODE_OFF
         p.bindToLifecycle(this,selector,live,photo)
       }
-      camera=bound;started=true
+      camera=bound;starting=false;started=true
+      bound.cameraInfo.cameraState.observe(this){state->if(camera===bound && state.error!=null && !closed && !isFinishing)fail()}
       flash=false;flashButton.text="Flash off"
       flashButton.isEnabled=bound.cameraInfo.hasFlashUnit()
       val opposite=if(facing==CameraSelector.LENS_FACING_BACK)CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
       switchCamera.isEnabled=p.hasCamera(opposite);shutter.isEnabled=true
     }catch(_:Exception){fail()}
   }
-  override fun onStop(){super.onStop();if(started && !isFinishing){closed=true;recording?.stop();provider?.unbindAll();finish()}}
+  override fun onStop(){super.onStop();if((started||starting) && !isFinishing){closed=true;recording?.close();recording=null;provider?.unbindAll();finish()}}
   @Suppress("MissingPermission")
   private fun recordVideo(){
     if(closed||isFinishing)return
@@ -142,8 +147,9 @@ class MayuricCameraActivity : ComponentActivity() {
       val options=FileOutputOptions.Builder(file).setFileSizeLimit(24_000_000L).setDurationLimitMillis(120_000L).build()
       var pending=video.output.prepareRecording(this,options)
       if(ContextCompat.checkSelfPermission(this,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)pending=pending.withAudioEnabled()
-      switchCamera.isEnabled=false;flashButton.isEnabled=false;shutter.text="Stop recording"
+      switchCamera.isEnabled=false;flashButton.isEnabled=false;shutter.isEnabled=false;shutter.text="Starting…"
       recording=pending.start(ContextCompat.getMainExecutor(this)){event->
+        if(event is VideoRecordEvent.Start && !closed && !isFinishing){shutter.text="Stop recording";shutter.isEnabled=true}
         if(event is VideoRecordEvent.Finalize){
           recording=null;shutter.isEnabled=false
           if(closed||isFinishing){file.delete();return@start}

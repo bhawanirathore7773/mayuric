@@ -12,3 +12,5 @@ test('native camera controls and background cleanup remain connected',()=>{
 });
 
 test('video capture uses native bounded recorders and explicit cancellation',()=>{assert.match(ios,/AVCaptureMovieFileOutput/);assert.match(ios,/maxRecordedDuration/);assert.match(ios,/cancelExport/);assert.match(android,/setDurationLimitMillis\(120_000L\)/);assert.match(android,/setFileSizeLimit\(24_000_000L\)/);assert.match(android,/recording\?\.close/);assert.match(android,/Manifest\.permission\.RECORD_AUDIO/)});
+
+test('stop control waits for recording start; native interruptions close the camera',()=>{assert.match(ios,/didStartRecordingTo/);assert.match(ios,/wasInterruptedNotification/);assert.match(ios,/runtimeErrorNotification/);assert.match(ios,/captureTimeout\?\.cancel/);assert.match(android,/VideoRecordEvent\.Start/);assert.match(android,/Lifecycle\.State\.STARTED/);assert.match(android,/cameraState\.observe/)});
