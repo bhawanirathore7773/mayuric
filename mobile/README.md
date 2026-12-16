@@ -33,6 +33,9 @@ Keep both native authentication and native Posts flags disabled in production pe
 
 ### Phase 4 gallery candidate
 
-For disposable HTTPS staging only, the existing native auth and Posts flags plus `MAYURIC_NATIVE_GALLERY` must be enabled to expose multi-media publishing and video chunks. Choose Gallery on Create. No production flag changes, no deployment. Both OS pickers use selected-only access, not full media permissions. Native builds must be rebuilt. See PHASE4-GALLERY.md.
+For disposable HTTPS staging only, the existing native auth and Posts flags plus `MAYURIC_NATIVE_GALLERY` must be enabled to expose multi-media publishing and video chunks. Choose Gallery on Create. No production flag changes, no deployment. System pickers use selected-only access; optional device library browsing explicitly requests OS permission. Native builds must be rebuilt. See PHASE4-GALLERY.md.
 
-Still photo capture uses CameraX/AVFoundation with an explicit camera permission prompt. No microphone or broad library access. Video recording and direct MediaStore/PhotoKit browsing are not yet implemented.
+CameraX/AVFoundation support still and video capture; microphone permission is requested only for video. Direct MediaStore/PhotoKit browsing, bounded conversion and limited access are implemented; device testing remains pending.
+
+### Phase 5.1 local Reel Studio
+Open Create → Reel Studio in a signed-in staging development build. Local clip selection, native preview, trim/split/reorder, undo/redo and account-bound draft metadata are implemented. No export, publish, upload, audio mixing or advanced effects yet. Rebuild both development clients for the separate MayuricStudio native module. See PHASE5-STUDIO.md.

@@ -1,6 +1,6 @@
 # Phase 4: native library, capture and resumable upload candidate
 
-Status: implementation candidate on main; new native compilation and device acceptance are mandatory. No deployment.
+Status: automated baseline verified at commit 61e14d3 (Native CI 49733081808: 5/5; website CI 49733081823: 6/6). Physical-device acceptance and permission policy review remain mandatory. No deployment.
 
 ## Library
 - Existing PHPicker / Android system picker remains as a selected-URI fallback. The new in-app browser uses PhotoKit on iOS and MediaStore on Android, with explicit OS library permission, limited-library handling, album enumeration, 30-item pages, bounded JPEG thumbnails, ordered selection (up to five), and no persistent library identifiers. Browsing does not download iCloud originals. Import only occurs when the user confirms selection; iOS may fetch the selected iCloud asset.

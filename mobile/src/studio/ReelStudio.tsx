@@ -1,0 +1,104 @@
+import React,{useEffect,useRef,useState} from 'react';
+import {requireNativeView} from 'expo';
+import {AppState,BackHandler,Pressable,ScrollView,StyleSheet,Text,TextInput,View,type ViewStyle} from 'react-native';
+import type {Theme} from '../theme';
+import type {createSession} from '../auth/session';
+import {pickNativeGallery,captureNativeVideo,releaseNativeAsset} from '../api/nativeTransport';
+import {readStudioDraft,writeStudioDraft} from '../publish/local';
+import {LibraryBrowser} from '../gallery/LibraryBrowser';
+import type {GalleryAsset} from '../gallery/model';
+import {inspectSource} from './native';
+import {addSources,canRetain,duration,edit,emptyProject,history,moveClip,redo,removeClip,retainedSources,splitClip,trimClip,undo,type History,type Project,type Source} from './model';
+
+type Props={session:ReturnType<typeof createSession>;account:string;origin:string;theme:Theme;onClose:()=>void;onSessionLost:()=>void};
+type PreviewProps={source:string;style?:ViewStyle};
+let nativeView:React.ComponentType<PreviewProps>|null=null;
+function Preview({source}:{source:string}){
+ try{if(!nativeView)nativeView=requireNativeView<PreviewProps>('MayuricStudio');const Player=nativeView;return <Player source={source} style={styles.preview}/>}
+ catch{return <Text style={{color:'#fff'}}>Rebuild the native development client to preview clips.</Text>}
+}
+const message=(e:unknown)=>e instanceof Error?e.message:'Studio operation failed';
+const seconds=(ms:number)=>(ms/1000).toFixed(2);
+function Button({label,theme,onPress,disabled=false}:{label:string;theme:Theme;onPress:()=>void;disabled?:boolean}){
+ return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[styles.button,{borderColor:theme.line,opacity:disabled?.5:1}]}><Text style={{color:theme.text,fontWeight:'600'}}>{label}</Text></Pressable>
+}
+export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:Props){
+ const [h,setH]=useState<History>(()=>history()),[selected,setSelected]=useState<number|null>(null),[foreground,setForeground]=useState(AppState.currentState==='active'),[busy,setBusy]=useState(true),[browse,setBrowse]=useState(false),[error,setError]=useState(''),[start,setStart]=useState('0'),[end,setEnd]=useState('0'),[split,setSplit]=useState('0');
+ const state=useRef(h),mounted=useRef(true),locked=useRef(true),saving=useRef(false),saved=useRef(new Set<string>()),owned=useRef(new Map<string,Source>()),initialGeneration=useRef(session.snapshot()?.generation);
+ const validSession=()=>{const current=session.snapshot();return !!current&&current.id===account&&current.generation===initialGeneration.current};
+ function cleanup(keep:Set<string>){for(const handle of owned.current.keys())if(!keep.has(handle)){releaseNativeAsset('source',handle);owned.current.delete(handle)}}
+ function commit(next:History){
+  state.current=next;setH(next);const keep=retainedSources(next);for(const handle of saved.current)keep.add(handle);cleanup(keep);
+ }
+ function failure(e:unknown){if(mounted.current)setError(message(e));if(!validSession())onSessionLost()}
+ useEffect(()=>{
+  mounted.current=true;
+  readStudioDraft(session,origin,account).then(async project=>{
+   if(!project||!mounted.current||!validSession())return;
+   for(const source of project.sources){owned.current.set(source.handle,source);saved.current.add(source.handle)}
+   const checks=await Promise.all(project.sources.map(async source=>{try{const current=await inspectSource(account,source.handle);return current.bytes===source.bytes&&current.durationMs===source.durationMs}catch{return false}}));
+   if(!mounted.current||!validSession())return;
+   if(checks.some(v=>!v)){setError('Some saved media is no longer available. Discard the draft before starting a new one.');commit(history(project));return}
+   commit(history(project));setSelected(project.clips[0]?.id??null);
+  }).catch(failure).finally(()=>{locked.current=false;if(mounted.current)setBusy(false)});
+  const sub=AppState.addEventListener('change',s=>{setForeground(s==='active')});
+  const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(!locked.current)onClose();return true});
+  return()=>{mounted.current=false;sub.remove();back.remove();if(!saving.current)cleanup(saved.current)};
+ },[account,origin,session,onClose]);
+ const p=h.present,clip=p.clips.find(c=>c.id===selected)??p.clips[0];
+ useEffect(()=>{if(clip){setStart(seconds(clip.startMs));setEnd(seconds(clip.endMs));setSplit(seconds(Math.floor((clip.startMs+clip.endMs)/2)))}},[clip?.id,clip?.startMs,clip?.endMs]);
+ function change(fn:()=>History){if(locked.current||!validSession())return;try{commit(fn());setError('')}catch(e){failure(e)}}
+ async function addAssets(assets:GalleryAsset[]){
+  const incoming=assets.filter(a=>a.kind==='source'),accepted=new Set<string>();
+  for(const a of assets)if(a.kind!=='source')releaseNativeAsset(a.kind,a.handle);
+  try{
+   if(!mounted.current||!validSession())return;
+   if(!incoming.length){if(assets.length)throw Error('Select video clips for Reel Studio');return}
+   const sources=await Promise.all(incoming.map(a=>inspectSource(account,a.handle)));
+   if(!mounted.current||!validSession())return;
+   if(!canRetain([...owned.current.values(),...sources]))throw Error('Studio source limit reached; save or discard before importing more');
+   const next=addSources(state.current.present,sources,account);
+   for(const source of sources){owned.current.set(source.handle,source);accepted.add(source.handle)}
+   commit(edit(state.current,next));setSelected(next.clips.at(-1)?.id??null);
+  }catch(e){failure(e)}finally{for(const a of incoming)if(!accepted.has(a.handle))releaseNativeAsset(a.kind,a.handle)}
+ }
+ async function choose(camera=false){
+  if(locked.current||!validSession())return;locked.current=true;setBusy(true);setError('');
+  try{const result=camera?await captureNativeVideo(account):await pickNativeGallery(account);await addAssets(Array.isArray(result)?result:result?[result]:[])}
+  catch(e){failure(e)}finally{locked.current=false;if(mounted.current)setBusy(false)}
+ }
+ async function acceptLibrary(assets:GalleryAsset[]){
+  setBrowse(false);if(locked.current){for(const a of assets)releaseNativeAsset(a.kind,a.handle);return}
+  locked.current=true;setBusy(true);try{await addAssets(assets)}finally{locked.current=false;if(mounted.current)setBusy(false)}
+ }
+ async function persist(discard=false){
+  if(locked.current||!validSession())return;locked.current=true;saving.current=true;setBusy(true);setError('');
+  try{
+   const project=discard?emptyProject():state.current.present;
+   if(!discard)for(const source of project.sources){const actual=await inspectSource(account,source.handle);if(actual.bytes!==source.bytes||actual.durationMs!==source.durationMs)throw Error('Source changed or unavailable')}
+   await writeStudioDraft(session,origin,account,project);
+   saved.current=new Set(project.sources.map(s=>s.handle));cleanup(saved.current);
+   if(mounted.current)onClose();
+  }catch(e){failure(e)}
+  finally{saving.current=false;locked.current=false;if(!mounted.current)cleanup(saved.current);else setBusy(false)}
+ }
+ function ms(value:string){if(!/^\d{1,3}(\.\d{1,3})?$/.test(value.trim()))throw Error('Enter seconds, e.g. 1.25');return Math.round(Number(value)*1000)}
+ if(browse)return <LibraryBrowser account={account} theme={theme} onCancel={()=>setBrowse(false)} onSelected={assets=>{void acceptLibrary(assets)}}/>;
+ return <View style={[styles.root,{backgroundColor:theme.bg}]}>
+  <View style={styles.top}><Button theme={theme} label="Close" disabled={busy} onPress={onClose}/><Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>Reel Studio</Text><Button theme={theme} label="Save draft" disabled={busy||!p.clips.length} onPress={()=>{void persist()}}/></View>
+  <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+   <View style={styles.stage}>{clip&&foreground?<Preview key={clip.id+':'+clip.startMs+':'+clip.endMs} source={JSON.stringify({account,handle:clip.handle,startMs:clip.startMs,endMs:clip.endMs})}/>:<Text style={{color:'#fff'}}>{clip?'Preview paused':'Add your first video clip'}</Text>}</View>
+   <Text style={{color:theme.text,fontWeight:'700'}}>Timeline · {seconds(duration(p))} s · {p.clips.length} clips</Text>
+   <ScrollView horizontal contentContainerStyle={styles.row}>{p.clips.map((c,i)=><Pressable key={c.id} accessibilityRole="button" accessibilityState={{selected:clip?.id===c.id}} accessibilityLabel={'Clip '+(i+1)+', '+seconds(c.endMs-c.startMs)+' seconds'} onPress={()=>setSelected(c.id)} style={[styles.clip,{borderColor:clip?.id===c.id?theme.accent:theme.line,backgroundColor:theme.surface,width:Math.max(76,Math.min(180,(c.endMs-c.startMs)/100))}]}><Text style={{color:theme.text}}>Clip {i+1}</Text><Text style={{color:theme.muted}}>{seconds(c.endMs-c.startMs)} s</Text></Pressable>)}</ScrollView>
+   <View style={styles.row}><Button theme={theme} label="Browse gallery" disabled={busy} onPress={()=>setBrowse(true)}/><Button theme={theme} label="System picker" disabled={busy} onPress={()=>{void choose()}}/><Button theme={theme} label="Record clip" disabled={busy} onPress={()=>{void choose(true)}}/></View>
+   <View style={styles.row}><Button theme={theme} label="Undo" disabled={busy||!h.past.length} onPress={()=>change(()=>undo(state.current))}/><Button theme={theme} label="Redo" disabled={busy||!h.future.length} onPress={()=>change(()=>redo(state.current))}/></View>
+   {clip&&<><Text style={{color:theme.text,fontWeight:'700'}}>Trim / split selected clip (seconds from source start)</Text>
+   <View style={styles.row}>{([['Start',start,setStart],['End',end,setEnd],['Split at',split,setSplit]] as const).map(([label,value,set])=><View key={label} style={{flex:1,minWidth:80}}><Text style={{color:theme.muted}}>{label}</Text><TextInput accessibilityLabel={label+' seconds'} keyboardType="decimal-pad" editable={!busy} value={value} maxLength={8} onChangeText={set} style={[styles.input,{color:theme.text,borderColor:theme.line}]}/></View>)}</View>
+   <View style={styles.row}><Button theme={theme} label="Apply trim" disabled={busy} onPress={()=>change(()=>edit(state.current,trimClip(state.current.present,clip.id,ms(start),ms(end),account)))}/><Button theme={theme} label="Split" disabled={busy} onPress={()=>change(()=>edit(state.current,splitClip(state.current.present,clip.id,ms(split),account)))}/><Button theme={theme} label="Move left" disabled={busy} onPress={()=>change(()=>edit(state.current,moveClip(state.current.present,clip.id,-1)))}/><Button theme={theme} label="Move right" disabled={busy} onPress={()=>change(()=>edit(state.current,moveClip(state.current.present,clip.id,1)))}/><Button theme={theme} label="Remove clip" disabled={busy} onPress={()=>change(()=>edit(state.current,removeClip(state.current.present,clip.id)))}/></View></>}
+   <Button theme={theme} label="Discard entire draft" disabled={busy} onPress={()=>{void persist(true)}}/>
+   {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
+   <Text style={{color:theme.muted}}>Local editing only. No upload or export. Saved media may be removed by the device cache; use Save draft to retain editing metadata.</Text>
+  </ScrollView>
+ </View>
+}
+const styles=StyleSheet.create({root:{flex:1},top:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',padding:12,gap:6},title:{fontSize:18,fontWeight:'700'},content:{padding:12,gap:12},stage:{height:330,backgroundColor:'#000',alignItems:'center',justifyContent:'center'},preview:{width:'100%',height:'100%'},row:{flexDirection:'row',flexWrap:'wrap',gap:8},button:{borderWidth:1,borderRadius:8,minHeight:44,padding:9,justifyContent:'center'},clip:{borderWidth:2,borderRadius:8,padding:8,minHeight:60},input:{minHeight:44,borderWidth:1,borderRadius:8,padding:8}});

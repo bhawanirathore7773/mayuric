@@ -438,3 +438,59 @@ class MayuricMediaModule : Module() {
     }
   }
 }
+
+
+@androidx.annotation.OptIn(UnstableApi::class)
+class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(context,appContext){
+  private val playerView=androidx.media3.ui.PlayerView(context)
+  private val label=android.widget.TextView(context).apply{setTextColor(android.graphics.Color.WHITE);gravity=android.view.Gravity.CENTER}
+  private var player:androidx.media3.exoplayer.ExoPlayer?=null
+  init{
+    setBackgroundColor(android.graphics.Color.BLACK)
+    addView(playerView,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.MATCH_PARENT))
+    addView(label,LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT))
+    playerView.useController=true
+  }
+  fun configure(raw:String){
+    stop()
+    try{
+      require(raw.length<=512)
+      val json=JSONObject(raw);val account=json.getString("account");val handle=json.getString("handle")
+      val from=json.getLong("startMs");val to=json.getLong("endMs")
+      val metadata=inspectStudioSource(context,account,handle)
+      require(from>=0&&to>from&&to<=(metadata["durationMs"] as Long))
+      val file=assetFile(context,"source",handle)
+      val media=MediaItem.Builder().setUri(Uri.fromFile(file)).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build()).build()
+      val instance=androidx.media3.exoplayer.ExoPlayer.Builder(context).build();player=instance;playerView.player=instance
+      instance.addListener(object:androidx.media3.common.Player.Listener{
+        override fun onPlayerError(error:androidx.media3.common.PlaybackException){if(player===instance){stop();label.text="Clip unavailable"}}
+      })
+      instance.setMediaItem(media);instance.playWhenReady=false;instance.prepare()
+    }catch(_:Exception){stop();label.text="Clip unavailable"}
+  }
+  fun stop(){playerView.player=null;player?.release();player=null;label.text=""}
+  override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE)player?.pause()}
+  override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
+}
+private fun inspectStudioSource(context:Context,account:String,handle:String):Map<String,Any>{
+  require(Regex("[1-9][0-9]{0,19}").matches(account)&&handle.startsWith(account+"_"))
+  val file=assetFile(context,"source",handle);val bytes=file.length()
+  require(file.isFile&&bytes in 1L..24_000_000L)
+  val retriever=MediaMetadataRetriever()
+  try{
+    retriever.setDataSource(file.absolutePath)
+    val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0
+    require(duration in 250L..120000L)
+    return mapOf("handle" to handle,"durationMs" to duration,"bytes" to bytes.toInt())
+  }finally{retriever.release()}
+}
+class MayuricStudioModule:Module(){
+  override fun definition()=ModuleDefinition{
+    Name("MayuricStudio")
+    AsyncFunction("inspectSource"){account:String,handle:String->inspectStudioSource(requireNotNull(appContext.reactContext),account,handle)}
+    View(MayuricStudioPreview::class){
+      Prop("source"){view:MayuricStudioPreview,source:String->view.configure(source)}
+      OnViewDestroys{view:MayuricStudioPreview->view.stop()}
+    }
+  }
+}

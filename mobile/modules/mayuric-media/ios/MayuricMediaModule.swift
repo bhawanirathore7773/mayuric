@@ -591,3 +591,77 @@ public class MayuricMediaModule: Module {
     }
   }
 }
+
+
+ // Studio has a separate, non-destructive local player; it never deletes source
+ // clips on detach. The editor owns those files, including undo/redo references.
+public final class MayuricStudioPreview: ExpoView {
+  private let player=AVPlayer()
+  private let preview=AVPlayerLayer()
+  private let toggle=UIButton(type:.system)
+  private let message=UILabel()
+  private var boundary:Any?
+  private var generation=0
+  private var ready=false
+  public required init(appContext:AppContext?=nil){
+    super.init(appContext:appContext)
+    clipsToBounds=true;backgroundColor = .black;preview.player=player;preview.videoGravity = .resizeAspect
+    layer.addSublayer(preview)
+    toggle.setTitle("Play / pause",for:.normal);toggle.tintColor = .white;toggle.backgroundColor = .black
+    toggle.accessibilityLabel="Play or pause clip";toggle.isEnabled=false;toggle.addTarget(self,action:#selector(playPause),for:.touchUpInside);addSubview(toggle)
+    message.textColor = .white;message.textAlignment = .center;message.numberOfLines=2;addSubview(message)
+    NotificationCenter.default.addObserver(self,selector:#selector(background),name:UIApplication.didEnterBackgroundNotification,object:nil)
+  }
+  private var start=CMTime.zero
+  private var end=CMTime.zero
+  func configure(_ raw:String){
+    stop()
+    do{
+      guard raw.utf8.count<=512,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let account=json["account"] as? String,let handle=json["handle"] as? String,let from=json["startMs"] as? Int,let to=json["endMs"] as? Int,account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,handle.hasPrefix(account+"_"),from>=0,to>from,to<=120000 else{throw NativeRequestError.invalidRequest}
+      let url=try assetURL("source",handle)
+      let size=(try FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.intValue ?? 0
+      guard (1...24_000_000).contains(size) else{throw NativeRequestError.invalidRequest}
+      let asset=AVURLAsset(url:url),duration=CMTimeGetSeconds(asset.duration)
+      guard duration.isFinite,duration>0,Double(to)<=duration*1000+1 else{throw NativeRequestError.invalidRequest}
+      start=CMTime(value:Int64(from),timescale:1000);end=CMTime(value:Int64(to),timescale:1000)
+      let item=AVPlayerItem(asset:asset);item.forwardPlaybackEndTime=end
+      let ticket=generation;player.replaceCurrentItem(with:item);message.text="Loading clip…"
+      boundary=player.addBoundaryTimeObserver(forTimes:[NSValue(time:end)],queue:.main){[weak self] in self?.player.pause()}
+      player.seek(to:start,toleranceBefore:.zero,toleranceAfter:.zero){[weak self] ok in
+        DispatchQueue.main.async{guard let self=self,self.generation==ticket else{return};self.ready=ok;self.toggle.isEnabled=ok;self.message.text=ok ? nil:"Preview unavailable"}
+      }
+    }catch{message.text="Clip unavailable"}
+  }
+  @objc private func playPause(){
+    guard ready else{return}
+    if player.rate != 0{player.pause();return}
+    if CMTimeCompare(player.currentTime(),end)>=0 || CMTimeCompare(player.currentTime(),start)<0{
+      let ticket=generation
+      player.seek(to:start,toleranceBefore:.zero,toleranceAfter:.zero){[weak self] ok in DispatchQueue.main.async{if let self=self,ok,self.generation==ticket,self.ready{self.player.play()}}}
+    }else{player.play()}
+  }
+  @objc private func background(){stop()}
+  private func stop(){
+    generation+=1;ready=false;toggle.isEnabled=false;player.pause()
+    if let boundary=boundary{player.removeTimeObserver(boundary)};boundary=nil;player.replaceCurrentItem(with:nil);message.text=nil
+  }
+  public override func layoutSubviews(){super.layoutSubviews();preview.frame=bounds;toggle.frame=CGRect(x:8,y:max(0,bounds.height-48),width:140,height:44);message.frame=CGRect(x:12,y:bounds.height/2-30,width:max(0,bounds.width-24),height:60)}
+  public override func didMoveToWindow(){super.didMoveToWindow();if window==nil{stop()}}
+  deinit{NotificationCenter.default.removeObserver(self);stop()}
+}
+public class MayuricStudioModule:Module {
+  public func definition()->ModuleDefinition{
+    Name("MayuricStudio")
+    AsyncFunction("inspectSource") { (account:String,handle:String) throws -> [String:Any] in
+      guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,handle.hasPrefix(account+"_") else{throw NativeRequestError.invalidRequest}
+      let url=try assetURL("source",handle)
+      let size=(try FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.intValue ?? 0
+      let duration=CMTimeGetSeconds(AVURLAsset(url:url).duration)
+      guard duration.isFinite,duration>=0.25,duration<=120,(1...24_000_000).contains(size) else{throw NativeRequestError.invalidRequest}
+      return ["handle":handle,"durationMs":Int((duration*1000).rounded(.down)),"bytes":size]
+    }
+    View(MayuricStudioPreview.self){
+      Prop("source") { (view:MayuricStudioPreview,source:String) in view.configure(source) }
+    }
+  }
+}

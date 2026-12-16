@@ -5,12 +5,14 @@
   ],
   "apple": {
     "modules": [
-      "MayuricMediaModule"
+      "MayuricMediaModule",
+      "MayuricStudioModule"
     ]
   },
   "android": {
     "modules": [
-      "expo.modules.mayuricmedia.MayuricMediaModule"
+      "expo.modules.mayuricmedia.MayuricMediaModule",
+      "expo.modules.mayuricmedia.MayuricStudioModule"
     ]
   }
 }

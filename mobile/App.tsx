@@ -11,6 +11,7 @@ import { sessionVault } from './src/auth/vault';
 import { nativeTransport,discardNativeResponse,purgeNativeAssets } from './src/api/nativeTransport';
 import {Composer,Outbox} from './src/publish/Composer';
 import {GalleryComposer} from './src/gallery/GalleryComposer';
+import {ReelStudio} from './src/studio/ReelStudio';
 import {clearLocalRecovery} from './src/publish/local';
 import { FeedScreen } from './src/feed/FeedScreen';
 const environment = readEnvironment(process.env.EXPO_PUBLIC_API_ORIGIN);
@@ -19,6 +20,8 @@ function Shell() {
   const isDark=useColorScheme()==='dark', theme=isDark?dark:light;
   const [screen,setScreen]=useState<Screen>('Home');
   const [gallery,setGallery]=useState(false);
+  const [studio,setStudio]=useState(false);
+  const closeStudio=useCallback(()=>setStudio(false),[]);
   const [bridge,setBridge]=useState<MediaCapabilities|null>(null);
   const [checked,setChecked]=useState(false);
   const [account,setAccount]=useState<string|null>(null);
@@ -31,7 +34,7 @@ function Shell() {
   const [error,setError]=useState('');
   const [display,setDisplay]=useState('');
   const [ownUsername,setOwnUsername]=useState('');
-  const onSessionLost=useCallback(()=>{setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false);purgeNativeAssets('video')},[]);
+  const onSessionLost=useCallback(()=>{setStudio(false);setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false);purgeNativeAssets('video')},[]);
   const loadAccount=async(id:string)=>{const me=await session!.read('me');const profile=me.me as {name?:string;username?:string};setDisplay(profile?.name||'');setOwnUsername(profile?.username||'');setAccount(id)};
   const restore=async()=>{if(!session)return;setBusy(true);setError('');try{const id=await session.restore();if(id)await loadAccount(id);else setAccount(null);setAuthReady(true)}catch(e){setAccount(null);setError(e instanceof Error?e.message:'Session unavailable');setAuthReady(false)}finally{setBusy(false)}};
   useEffect(()=>{purgeNativeAssets('video');void restore()},[]);
@@ -52,12 +55,14 @@ function Shell() {
     {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
     <Text style={[styles.copy,{color:theme.muted}]}>Staging: {environment.origin}</Text>
   </ScrollView></SafeAreaView>;
+  if(studio&&session&&account)return <SafeAreaView style={[styles.shell,{backgroundColor:theme.bg}]}><StatusBar barStyle={isDark?'light-content':'dark-content'}/><ReelStudio key={account} session={session} account={account} origin={environment.origin!} theme={theme} onClose={closeStudio} onSessionLost={onSessionLost}/></SafeAreaView>;
   return <SafeAreaView style={[styles.shell,{backgroundColor:theme.bg}]}>
     <StatusBar barStyle={isDark?'light-content':'dark-content'}/>
     <View style={[styles.header,{borderBottomColor:theme.line}]}>
       <Text style={[styles.brand,{color:theme.text}]}>Mayuric</Text>
       {screen==='Create'&&account?<Action label={gallery?'Text / single photo':'Gallery'} theme={theme} onPress={()=>setGallery(v=>!v)}/>:<Action label="Settings" theme={theme} onPress={()=>setScreen('Settings')}/>}
     </View>
+    {screen==='Create'&&session&&account&&<View style={{paddingHorizontal:12,paddingTop:8}}><Action label="Reel Studio" theme={theme} onPress={()=>setStudio(true)}/></View>}
     {session&&account&&ownUsername&&(screen==='Home'||screen==='Profile')?<FeedScreen key={account+':'+screen} session={session} account={account} username={ownUsername} theme={theme} initialProfile={screen==='Profile'} origin={environment.origin!} onSessionLost={onSessionLost}/>:session&&account&&screen==='Create'?(gallery?<GalleryComposer key={account+':gallery'} session={session} origin={environment.origin!} account={account} theme={theme} onDone={()=>setScreen('Home')} onSessionLost={onSessionLost}/>:<Composer key={account} session={session} origin={environment.origin!} account={account} theme={theme} onDone={()=>setScreen('Home')} onSessionLost={onSessionLost}/>):<ScrollView contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>{screen}</Text>
       <Text style={[styles.copy,{color:theme.muted}]}>{screenCopy[screen]}</Text>
