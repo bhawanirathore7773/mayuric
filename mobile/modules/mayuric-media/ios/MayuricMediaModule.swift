@@ -5,16 +5,19 @@ import UIKit
 import UniformTypeIdentifiers
 import AVFoundation
 import AVKit
+import PhotosUI
+import Photos
+import ImageIO
 
 private final class NativeNoRedirect: NSObject, URLSessionTaskDelegate {
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 private enum NativeRequestError: Error { case invalidRequest, invalidResponse, tooLarge }
 private func assetURL(_ kind:String,_ handle:String) throws -> URL {
-  guard ["image","video"].contains(kind),handle.range(of:"^[1-9][0-9]{0,19}_[a-f0-9]{32}$",options:.regularExpression) != nil else { throw NativeRequestError.invalidRequest }
+  guard ["image","video","source"].contains(kind),handle.range(of:"^[1-9][0-9]{0,19}_[a-f0-9]{32}$",options:.regularExpression) != nil else { throw NativeRequestError.invalidRequest }
   let dir=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("mayuric-native-"+kind,isDirectory:true)
   try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-  return dir.appendingPathComponent(handle,isDirectory:false)
+  return dir.appendingPathComponent(kind=="source" ? handle+".mp4" : handle,isDirectory:false)
 }
 private func randomAssetKey() throws -> String {
   var bytes=[UInt8](repeating:0,count:16)
@@ -24,6 +27,106 @@ private func randomAssetKey() throws -> String {
 private func pruneAssets(_ kind:String,_ age:TimeInterval) {
   guard let sample=try? assetURL(kind,"1_"+String(repeating:"0",count:32)),let files=try? FileManager.default.contentsOfDirectory(at:sample.deletingLastPathComponent(),includingPropertiesForKeys:[.contentModificationDateKey,.isRegularFileKey]) else{return}
   for file in files { if let info=try? file.resourceValues(forKeys:[.contentModificationDateKey,.isRegularFileKey]),info.isRegularFile==true,age==0 || Date().timeIntervalSince(info.contentModificationDate ?? .distantPast)>age {try? FileManager.default.removeItem(at:file)} }
+}
+private func galleryPoster(_ kind:String,_ handle:String) throws -> Data {
+  let file=try assetURL(kind,handle)
+  let image:UIImage
+  if kind=="source"{
+    let asset=AVURLAsset(url:file);let duration=CMTimeGetSeconds(asset.duration)
+    guard duration.isFinite,duration>0,duration<=120 else{throw NativeRequestError.invalidRequest}
+    let generator=AVAssetImageGenerator(asset:asset);generator.appliesPreferredTrackTransform=true;generator.maximumSize=CGSize(width:320,height:320)
+    image=UIImage(cgImage:try generator.copyCGImage(at:.zero,actualTime:nil))
+  }else{
+    guard let src=CGImageSourceCreateWithURL(file as CFURL,nil),let info=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],let w=info[kCGImagePropertyPixelWidth] as? Int,let h=info[kCGImagePropertyPixelHeight] as? Int,w>0,h>0,w<=16000,h<=16000,w*h<=20_000_000,let cg=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:320,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary) else{throw NativeRequestError.invalidRequest}
+    image=UIImage(cgImage:cg)
+  }
+  guard let data=image.jpegData(compressionQuality:0.8),!data.isEmpty,data.count<=512000 else{throw NativeRequestError.tooLarge}
+  return data
+}
+private final class NativeGalleryPicker:NSObject,PHPickerViewControllerDelegate {
+  let account:String;let promise:Promise;let done:()->Void
+  init(_ account:String,_ promise:Promise,_ done:@escaping ()->Void){self.account=account;self.promise=promise;self.done=done}
+  func picker(_ picker:PHPickerViewController,didFinishPicking results:[PHPickerResult]){
+    picker.dismiss(animated:true)
+    guard !results.isEmpty else{promise.resolve([] as [[String:Any]]);done();return}
+    guard results.count<=5 else{promise.reject("GALLERY_FAILED","Choose at most five items");done();return}
+    var rows=[[String:Any]]();var files=[URL]();var total=0
+    func fail(){for file in files{try? FileManager.default.removeItem(at:file)};self.promise.reject("GALLERY_FAILED","Choose supported JPEG/PNG/WebP images or MP4 clips up to two minutes");self.done()}
+    func next(_ index:Int){
+      if index==results.count{self.promise.resolve(rows);self.done();return}
+      let provider=results[index].itemProvider
+      let movie=provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+      let types=movie ? [UTType.mpeg4Movie,UTType.movie] : [UTType.jpeg,UTType.png,UTType.webP,UTType.image]
+      guard let type=types.first(where:{provider.hasItemConformingToTypeIdentifier($0.identifier)}) else{fail();return}
+      provider.loadFileRepresentation(forTypeIdentifier:type.identifier){url,error in
+        guard let url=url,error==nil else{fail();return}
+        do{
+          let kind=movie ? "source":"image"
+          if movie&&url.pathExtension.lowercased() != "mp4" {throw NativeRequestError.invalidRequest}
+          if !movie && !["jpg","jpeg","png","webp"].contains(url.pathExtension.lowercased()){throw NativeRequestError.invalidRequest}
+          let limit=movie ? 24_000_000:5_000_000
+          let reader=try FileHandle(forReadingFrom:url);defer{try? reader.close()}
+          let data=try reader.read(upToCount:limit+1) ?? Data()
+          guard !data.isEmpty,data.count<=limit,total+data.count<=50_000_000 else{throw NativeRequestError.tooLarge}
+          let handle=self.account+"_"+(try randomAssetKey()),file=try assetURL(kind,handle);files.append(file)
+          try data.write(to:file,options:[.atomic,.completeFileProtection]);_=try galleryPoster(kind,handle)
+          total+=data.count;rows.append(["handle":handle,"kind":kind,"bytes":data.count]);next(index+1)
+        }catch{fail()}
+      }
+    }
+    pruneAssets("image",86400);pruneAssets("source",86400);next(0)
+  }
+}
+private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDelegate {
+  private let account:String
+  private let promise:Promise
+  private let session=AVCaptureSession()
+  private let output=AVCapturePhotoOutput()
+  private let queue=DispatchQueue(label:"mayuric.camera.capture")
+  private lazy var preview=AVCaptureVideoPreviewLayer(session:session)
+  private let shutter=UIButton(type:.system),cancel=UIButton(type:.system)
+  private var finished=false
+  init(_ account:String,_ promise:Promise){self.account=account;self.promise=promise;super.init(nibName:nil,bundle:nil);modalPresentationStyle = .fullScreen}
+  required init?(coder:NSCoder){fatalError("Programmatic camera only")}
+  override func viewDidLoad(){
+    super.viewDidLoad();view.backgroundColor = .black;preview.videoGravity = .resizeAspectFill;view.layer.addSublayer(preview)
+    shutter.setTitle("Take photo",for:.normal);cancel.setTitle("Cancel",for:.normal)
+    for button in [shutter,cancel]{button.backgroundColor = .black;button.tintColor = .white;view.addSubview(button)}
+    shutter.isEnabled=false;shutter.addTarget(self,action:#selector(takePhoto),for:.touchUpInside);cancel.addTarget(self,action:#selector(close),for:.touchUpInside)
+    NotificationCenter.default.addObserver(self,selector:#selector(close),name:UIApplication.didEnterBackgroundNotification,object:nil)
+    queue.async{[weak self] in
+      guard let self=self else{return}
+      do{
+        guard let device=AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back) else{throw NativeRequestError.invalidRequest}
+        let input=try AVCaptureDeviceInput(device:device)
+        self.session.beginConfiguration();self.session.sessionPreset = .photo
+        guard self.session.canAddInput(input),self.session.canAddOutput(self.output) else{self.session.commitConfiguration();throw NativeRequestError.invalidRequest}
+        self.session.addInput(input);self.session.addOutput(self.output);self.session.commitConfiguration();self.session.startRunning()
+        DispatchQueue.main.async{if !self.finished{self.shutter.isEnabled=true}}
+      }catch{DispatchQueue.main.async{self.complete(nil,"Camera unavailable")}}
+    }
+  }
+  override func viewDidLayoutSubviews(){super.viewDidLayoutSubviews();preview.frame=view.bounds;let y=view.bounds.height-view.safeAreaInsets.bottom-60;cancel.frame=CGRect(x:16,y:y,width:100,height:48);shutter.frame=CGRect(x:max(130,view.bounds.width-152),y:y,width:136,height:48)}
+  @objc private func takePhoto(){
+    if finished||!shutter.isEnabled{return};shutter.isEnabled=false
+    let settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg]);output.capturePhoto(with:settings,delegate:self)
+  }
+  func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?){
+    if error != nil{DispatchQueue.main.async{self.complete(nil,"Camera capture failed")};return}
+    guard let original=photo.fileDataRepresentation(),original.count<=40_000_000,let source=CGImageSourceCreateWithData(original as CFData,nil),let cg=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceThumbnailMaxPixelSize:1600,kCGImageSourceCreateThumbnailWithTransform:true] as CFDictionary),let data=UIImage(cgImage:cg).jpegData(compressionQuality:0.85),!data.isEmpty,data.count<=5_000_000 else{DispatchQueue.main.async{self.complete(nil,"Photo too large")};return}
+    DispatchQueue.main.async{
+      guard !self.finished else{return}
+      do{let handle=self.account+"_"+(try randomAssetKey());let file=try assetURL("image",handle);try data.write(to:file,options:[.atomic,.completeFileProtection]);self.complete(["handle":handle,"kind":"image","bytes":data.count],nil)}
+      catch{self.complete(nil,"Unable to save photo")}
+    }
+  }
+  @objc private func close(){complete(nil,nil)}
+  private func complete(_ value:[String:Any]?,_ error:String?){
+    guard !finished else{return};finished=true;shutter.isEnabled=false
+    NotificationCenter.default.removeObserver(self)
+    queue.async{[session] in if session.isRunning{session.stopRunning()}}
+    dismiss(animated:true){if let error=error{self.promise.reject("CAMERA_FAILED",error)}else{self.promise.resolve(value)}}
+  }
 }
 private final class NativeImagePicker: NSObject, UIDocumentPickerDelegate {
   let account:String;let promise:Promise
@@ -71,11 +174,12 @@ public final class MayuricVideoView: ExpoView {
 }
 public class MayuricMediaModule: Module {
   private var picker:NativeImagePicker?
+  private var galleryPicker:NativeGalleryPicker?
   public func definition() -> ModuleDefinition {
     Name("MayuricMedia")
     AsyncFunction("randomAttemptKey") { () throws -> String in try randomAssetKey() }
     AsyncFunction("releaseAsset") { (kind:String,handle:String) in if let file=try? assetURL(kind,handle){try? FileManager.default.removeItem(at:file)} }
-    AsyncFunction("purgeAssets") { (kind:String) in if ["image","video"].contains(kind){pruneAssets(kind,0)} }
+    AsyncFunction("purgeAssets") { (kind:String) in if ["image","video","source"].contains(kind){pruneAssets(kind,0)} }
     AsyncFunction("pickImage") { (account:String,promise:Promise) in
       guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil else {promise.reject("PICKER_FAILED","Invalid account");return}
       guard let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),var root=window.rootViewController else{promise.reject("PICKER_FAILED","Picker unavailable");return}
@@ -84,6 +188,34 @@ public class MayuricMediaModule: Module {
       let controller=UIDocumentPickerViewController(forOpeningContentTypes:[.jpeg,.png,.webP],asCopy:true)
       controller.delegate=delegate;controller.allowsMultipleSelection=false;root.present(controller,animated:true)
     }.runOnQueue(.main)
+    AsyncFunction("pickGallery") { (account:String,promise:Promise) in
+      guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,self.galleryPicker==nil else {promise.reject("PICKER_FAILED","Gallery unavailable");return}
+      guard let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),var root=window.rootViewController else{promise.reject("PICKER_FAILED","Gallery unavailable");return}
+      while let presented=root.presentedViewController{root=presented}
+      var config=PHPickerConfiguration(photoLibrary:.shared());config.filter = .any(of:[.images,.videos]);config.selectionLimit=5;config.selection = .ordered;config.preferredAssetRepresentationMode = .current
+      let delegate=NativeGalleryPicker(account,promise){[weak self] in DispatchQueue.main.async{self?.galleryPicker=nil}}
+      self.galleryPicker=delegate
+      let picker=PHPickerViewController(configuration:config);picker.delegate=delegate;root.present(picker,animated:true)
+    }.runOnQueue(.main)
+    AsyncFunction("capturePhoto") { (account:String,promise:Promise) in
+      guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,self.galleryPicker==nil else{promise.reject("CAMERA_FAILED","Camera unavailable");return}
+      func show(_ allowed:Bool){
+        guard allowed else{promise.reject("CAMERA_DENIED","Camera permission denied. Enable it in iOS Settings.");return}
+        guard let window=UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).flatMap({$0.windows}).first(where:{$0.isKeyWindow}),var root=window.rootViewController else{promise.reject("CAMERA_FAILED","Camera unavailable");return}
+        while let presented=root.presentedViewController{root=presented}
+        if root is NativePhotoCamera{promise.reject("CAMERA_FAILED","Camera already open");return}
+        root.present(NativePhotoCamera(account,promise),animated:true)
+      }
+      switch AVCaptureDevice.authorizationStatus(for:.video){
+      case .authorized:show(true)
+      case .notDetermined:AVCaptureDevice.requestAccess(for:.video){allowed in DispatchQueue.main.async{show(allowed)}}
+      default:show(false)
+      }
+    }.runOnQueue(.main)
+    AsyncFunction("galleryThumbnail") { (account:String,kind:String,handle:String) throws -> String in
+      guard ["image","source"].contains(kind),handle.hasPrefix(account+"_") else{throw NativeRequestError.invalidRequest}
+      return "data:image/jpeg;base64,"+(try galleryPoster(kind,handle)).base64EncodedString()
+    }
     View(MayuricVideoView.self) {
       Prop("handle") { (view:MayuricVideoView, handle:String) in view.load(handle) }
     }
@@ -98,7 +230,21 @@ public class MayuricMediaModule: Module {
       defer { session.finishTasksAndInvalidate() }
       var request = URLRequest(url: target); request.httpMethod = method
       for (key,value) in headers { request.setValue(value, forHTTPHeaderField: key) }
-      if method=="POST",URLComponents(url:target,resolvingAgainstBaseURL:false)?.queryItems?.contains(where:{$0.name=="a"&&$0.value=="p_up"})==true{
+      let action=URLComponents(url:target,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="a"})?.value
+      if method=="POST",let action=action,["p_chunk_put","p_chunk_finish"].contains(action){
+        guard let body=body,let input=try JSONSerialization.jsonObject(with:Data(body.utf8)) as? [String:Any],let handle=input["handle"] as? String,let token=input["token"] as? String,let account=headers["X-Mayuric-Account"],handle.hasPrefix(account+"_"),token.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil else{throw NativeRequestError.invalidRequest}
+        let file=try assetURL("source",handle),boundary="mayuric-"+(try randomAssetKey())
+        var multipart=Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n\(token)\r\n".utf8)
+        if action=="p_chunk_put"{
+          guard let offset=input["offset"] as? Int,let size=input["size"] as? Int,offset>=0,offset<24_000_000,size>0,size<=524288,offset+size<=24_000_000 else{throw NativeRequestError.invalidRequest}
+          let reader=try FileHandle(forReadingFrom:file);defer{try? reader.close()};try reader.seek(toOffset:UInt64(offset))
+          let data=try reader.read(upToCount:size) ?? Data();guard data.count==size else{throw NativeRequestError.invalidRequest}
+          multipart.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"offset\"\r\n\r\n\(offset)\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"chunk\"; filename=\"chunk.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8));multipart.append(data)
+        }else{
+          multipart.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"poster\"; filename=\"poster.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8));multipart.append(try galleryPoster("source",handle))
+        }
+        multipart.append(Data("\r\n--\(boundary)--\r\n".utf8));request.setValue("multipart/form-data; boundary="+boundary,forHTTPHeaderField:"Content-Type");request.httpBody=multipart
+      }else if method=="POST",action=="p_up"{
         guard let body=body,let input=try JSONSerialization.jsonObject(with:Data(body.utf8)) as? [String:String],let handle=input["handle"],let attempt=input["attempt"],let account=headers["X-Mayuric-Account"],handle.hasPrefix(account+"_"),attempt.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil else{throw NativeRequestError.invalidRequest}
         let file=try assetURL("image",handle);let reader=try FileHandle(forReadingFrom:file);defer{try? reader.close()}
         let image=try reader.read(upToCount:5_000_001) ?? Data();guard !image.isEmpty,image.count<=5_000_000 else{throw NativeRequestError.tooLarge}
@@ -129,7 +275,7 @@ public class MayuricMediaModule: Module {
       [
         "platform": "ios",
         "sdk": ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-        "galleryBackend": "PhotoKit / system Photos picker (planned)",
+        "galleryBackend": "PhotosUI system picker (selected-only access)",
         "editorBackend": "AVFoundation (planned)",
         "nativeBridge": true
       ]

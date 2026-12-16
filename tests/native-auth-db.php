@@ -69,3 +69,18 @@ fails(fn()=>mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'c
 fails(fn()=>mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'Text','audience'=>3,'token'=>'']),400,'unsupported audience denied');
 fails(fn()=>mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'Text','audience'=>1,'token'=>'../file']),400,'arbitrary stage token denied');
 fails(fn()=>mv_native_guard('p_up',$server,true),415,'native upload requires multipart');
+
+fails(fn()=>mv_native_guard('p_chunk_start',$server,true),403,'native chunks default disabled');
+fails(fn()=>mv_native_post_input('p_create',['client_key'=>str_repeat('b',32),'caption'=>'Test','audience'=>1,'tokens'=>str_repeat('a',32)]),403,'multi publish default disabled');
+define('MAYURIC_NATIVE_GALLERY',true);
+ok(mv_native_gallery_enabled(),'native gallery explicit opt in');
+mv_native_gallery_input('p_chunk_start',['token'=>str_repeat('a',32),'total'=>24000000]);
+fails(fn()=>mv_native_gallery_input('p_chunk_start',['token'=>str_repeat('a',32),'total'=>24000001]),413,'native video cap');
+fails(fn()=>mv_native_gallery_input('p_chunk_put',['token'=>str_repeat('a',32),'offset'=>'-1']),400,'negative chunk offset');
+fails(fn()=>mv_native_gallery_input('p_chunk_put',['token'=>str_repeat('a',32),'offset'=>'0','handle'=>'file']),400,'local handle never sent to PHP');
+fails(fn()=>mv_native_multi_tokens(str_repeat('a',32).','.str_repeat('a',32)),400,'duplicate media token');
+fails(fn()=>mv_native_multi_tokens('../private'),400,'invalid native media token');
+ok(count(mv_native_multi_tokens(str_repeat('a',32).','.str_repeat('b',32)))===2,'ordered native media tokens');
+mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'Mixed post','audience'=>1,'tokens'=>str_repeat('a',32).','.str_repeat('b',32)]);
+$_GET=['a'=>'p_chunk_status','token'=>str_repeat('a',32)];mv_native_guard('p_chunk_status',$server,false);
+$_GET['uid']='7';fails(fn()=>mv_native_guard('p_chunk_status',$server,false),400,'chunk query account override rejected');

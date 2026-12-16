@@ -23,6 +23,7 @@ define('POST_PRIVATE_DIR',dirname(__DIR__).'/private-'.basename(__DIR__).'/posts
 define('VOICE_PRIVATE_DIR',dirname(__DIR__).'/private-'.basename(__DIR__).'/voice');
 define('MAYURIC_NATIVE_AUTH',getenv('MV_NATIVE_ENABLED')==='YES');
 define('MAYURIC_NATIVE_POSTS',getenv('MV_NATIVE_POSTS_TEST')==='YES');
+define('MAYURIC_NATIVE_GALLERY',getenv('MV_NATIVE_POSTS_TEST')==='YES');
 PHP
   enabled=YES; [[ "$port" == 8767 ]] && enabled=NO
   posts=NO; [[ "$port" == 8768 ]] && posts=YES
@@ -38,4 +39,6 @@ if ! python3 tests/native-auth-http.py; then
 fi
 
 export MV_NATIVE_FIXTURE_DIR="$root/private-8768/posts"
+export MV_NATIVE_VIDEO_FIXTURE="$root/video.mp4"
+ffmpeg -hide_banner -loglevel error -f lavfi -i 'testsrc2=size=320x240:rate=24' -t 2 -c:v libx264 -pix_fmt yuv420p -movflags +faststart -y "$MV_NATIVE_VIDEO_FIXTURE"
 if ! python3 tests/native-posts-http.py; then tail -n 40 "$root/8768.log"; exit 1; fi

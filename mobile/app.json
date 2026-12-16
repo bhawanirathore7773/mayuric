@@ -8,7 +8,10 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "bundleIdentifier": "com.mayuric.mobile.dev",
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Mayuric uses your camera only when you choose to take a photo for a post."
+      }
     },
     "android": {
       "package": "com.mayuric.mobile.dev",

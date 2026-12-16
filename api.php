@@ -194,9 +194,9 @@ mv_auth_guard($a,$_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SER
 if($mvNativeRequest){
  define('MAYURIC_NATIVE_INTERNAL',true);require __DIR__.'/native_auth.php';
  mv_native_guard($a,$_SERVER,$post);
- $in=$post?($a==='p_up'?$_POST:mv_native_body()):[];
+ $in=$post?(in_array($a,['p_up','p_chunk_put','p_chunk_finish'],true)?$_POST:mv_native_body()):[];
  $uid=mv_native_dispatch($a,$in,$_SERVER);
- if($a==='p_create'){$in['media']=$in['token']!==''?[['token'=>$in['token'],'alt'=>'']]:[];unset($in['token']);}
+ if($a==='p_create'){if(isset($in['tokens'])){$in['media']=array_map(fn($token)=>['token'=>$token,'alt'=>''],mv_native_multi_tokens($in['tokens']));unset($in['tokens']);}else{$in['media']=$in['token']!==''?[['token'=>$in['token'],'alt'=>'']]:[];unset($in['token']);}}
 }else{
 // The chunk transport has one fixed upper bound; do not buffer an arbitrary JSON body.
 if($post&&$a==='s_upload_chunk'){

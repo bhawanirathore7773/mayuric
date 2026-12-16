@@ -6,8 +6,41 @@ const MV_NATIVE_LIFETIME=2592000;
 const MV_NATIVE_READS=['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status'];
 const MV_NATIVE_POST_READS=['profile','p_user','p_cmt_list','p_media','p_publish_status'];
 const MV_NATIVE_POST_WRITES=['p_react','p_cmt_add','follow','p_create','p_publish_cancel','p_up'];
+const MV_NATIVE_GALLERY_READS=['p_chunk_status'];
+const MV_NATIVE_GALLERY_WRITES=['p_chunk_start','p_chunk_put','p_chunk_finish','p_chunk_cancel'];
+function mv_native_gallery_enabled(){return mv_native_posts_enabled()&&defined('MAYURIC_NATIVE_GALLERY')&&MAYURIC_NATIVE_GALLERY===true;}
+function mv_native_key($v){return is_string($v)&&preg_match('/^[a-f0-9]{32}$/D',$v);}
+function mv_native_multi_tokens($v){
+ if(!is_string($v)||strlen($v)>164)err('Invalid native media tokens');
+ $tokens=$v===''?[]:explode(',',$v);
+ if(count($tokens)>5||count(array_unique($tokens))!==count($tokens))err('Invalid native media tokens');
+ foreach($tokens as $token)if(!mv_native_key($token))err('Invalid native media token');
+ return $tokens;
+}
+function mv_native_gallery_input($a,$in){
+ $keys=match($a){'p_chunk_start'=>['token','total'],'p_chunk_put'=>['token','offset'],'p_chunk_finish','p_chunk_cancel'=>['token'],default=>[]};
+ if(count($in)!==count($keys)||array_diff(array_keys($in),$keys)||array_diff($keys,array_keys($in))||!mv_native_key($in['token']??null))err('Invalid native upload input');
+ if($a==='p_chunk_start'&&(!is_int($in['total'])||$in['total']<1||$in['total']>24000000))err('Invalid video size',413);
+ if($a==='p_chunk_put'&&(!is_string($in['offset'])||!preg_match('/^(?:0|[1-9][0-9]{0,7})$/D',$in['offset'])||(int)$in['offset']>=24000000))err('Invalid upload offset');
+}
+function mv_native_multipart($a,$server,$post){
+ if(!$post)err('POST required',405);
+ if(!preg_match('~^multipart/form-data;\s*boundary=~i',(string)($server['CONTENT_TYPE']??'')))err('Multipart required',415);
+ $field=$a==='p_chunk_put'?'chunk':'poster';$max=$a==='p_chunk_put'?524288:512000;
+ $length=filter_var($server['CONTENT_LENGTH']??null,FILTER_VALIDATE_INT);
+ if(!$length||$length>$max+4096)err('Upload request too large',413);
+ if(array_keys($_FILES)!==[$field])err('Invalid upload file');
+ $file=$_FILES[$field];if(!is_array($file)||($file['error']??1)!==UPLOAD_ERR_OK||!is_string($file['tmp_name']??null)||!is_uploaded_file($file['tmp_name'])||filesize($file['tmp_name'])<1||filesize($file['tmp_name'])>$max)err('Invalid upload file',413);
+ if($a==='p_chunk_finish'&&(new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name'])!=='image/jpeg')err('Invalid poster',415);
+ mv_native_gallery_input($a,$_POST);
+}
 function mv_native_posts_enabled(){return defined('MAYURIC_NATIVE_POSTS')&&MAYURIC_NATIVE_POSTS===true;}
 function mv_native_post_input($a,$in){
+ if($a==='p_create'&&array_key_exists('tokens',$in)){
+  if(!mv_native_gallery_enabled())err('Native gallery unavailable',403);
+  if(count($in)!==4||array_diff(array_keys($in),['client_key','caption','audience','tokens'])||!mv_native_key($in['client_key']??null)||!is_string($in['caption']??null)||!mb_check_encoding($in['caption'],'UTF-8')||mb_strlen($in['caption'])>1000||!in_array($in['audience']??null,[0,1,2],true))err('Invalid native post');
+  if(!mv_native_multi_tokens($in['tokens'])&&trim($in['caption'])==='')err('Empty post');return;
+ }
  $keys=match($a){'p_react'=>['pk','emoji'],'p_cmt_add'=>['pk','body','client_key','parent'],'follow'=>['id','on'],'p_create'=>['client_key','caption','audience','token'],'p_publish_cancel'=>['client_key'],'p_up'=>['attempt'],default=>[]};
  if(count($in)!==count($keys)||array_diff(array_keys($in),$keys)||array_diff($keys,array_keys($in)))err('Invalid native action body');
  if($a==='p_up'){if(!is_string($in['attempt'])||!preg_match('/^[a-f0-9]{32}$/D',$in['attempt']))err('Invalid upload attempt');return;}
@@ -36,6 +69,17 @@ function mv_native_guard($a,$server,$post){
  if(!defined('MAYURIC_NATIVE_AUTH')||MAYURIC_NATIVE_AUTH!==true)err('Native authentication unavailable',503);
  if(!mv_auth_secure()||($server['HTTP_X_MAYURIC_NATIVE']??'')!=='1'||($server['HTTP_X_REQ']??'')!=='1'||isset($server['HTTP_COOKIE'])||isset($server['HTTP_ORIGIN'])||isset($server['HTTP_SEC_FETCH_SITE']))err('Native request denied',403);
  if(in_array($a,['m_login','m_signup','m_refresh','m_logout'],true)){if(!$post)err('POST required',405);if(isset($server['HTTP_AUTHORIZATION']))err('Unexpected authorization',400);if(!preg_match('~^application/json(?:\s*;|$)~i',(string)($server['CONTENT_TYPE']??'')))err('JSON required',415);return;}
+ if(mv_native_gallery_enabled()){
+  if($a==='p_chunk_status'){
+   if($post)err('GET required',405);
+   if(array_diff(array_keys($_GET),['a','token'])||!mv_native_key($_GET['token']??null))err('Invalid upload token');return;
+  }
+  if(in_array($a,['p_chunk_put','p_chunk_finish'],true)){mv_native_multipart($a,$server,$post);return;}
+  if(in_array($a,['p_chunk_start','p_chunk_cancel'],true)){
+   if(!$post)err('POST required',405);
+   if(!preg_match('~^application/json(?:\s*;|$)~i',(string)($server['CONTENT_TYPE']??'')))err('JSON required',415);return;
+  }
+ }
  if(mv_native_posts_enabled()){
   if($a==='p_up'){
    if(!$post)err('POST required',405);
@@ -157,6 +201,7 @@ function mv_native_dispatch($a,$in,$server){
  if(str_starts_with($a,'p_'))mv_native_account($server['HTTP_X_POSTS_ACCOUNT']??null,$uid);
  if($a==='m_feed_status')out(['enabled'=>mv_native_posts_enabled()]);
  if(in_array($a,MV_NATIVE_POST_WRITES,true))mv_native_post_input($a,$in);
+ if(in_array($a,MV_NATIVE_GALLERY_WRITES,true))mv_native_gallery_input($a,$in);
  if($a==='p_media')mv_native_account($_GET['account']??null,$uid);
  return $uid;
 }

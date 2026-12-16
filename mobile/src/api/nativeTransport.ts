@@ -2,8 +2,9 @@ import { requireOptionalNativeModule } from 'expo';
 import { normalizeOrigin } from '../config';
 import { ApiError } from './client';
 import type { NativeRequest } from '../auth/session';
+import {validAssets,type GalleryAsset} from '../gallery/model';
 type Reply={status:number;contentType:string;body:string};
-type Bridge={randomAttemptKey():Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
+type Bridge={randomAttemptKey():Promise<string>;pickGallery(account:string):Promise<unknown>;capturePhoto(account:string):Promise<unknown>;galleryThumbnail(account:string,kind:string,handle:string):Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
 export async function nativeAttemptKey(){
  const module=requireOptionalNativeModule<Bridge>('MayuricMedia');
  const key=await module?.randomAttemptKey();
@@ -14,9 +15,25 @@ export async function pickNativeImage(account:string){
  const module=requireOptionalNativeModule<Bridge>('MayuricMedia');if(!module?.pickImage)throw new Error('Install updated native development build');
  const handle=await module.pickImage(account);if(handle!==null&&(!/^[1-9]\d{0,19}_[a-f0-9]{32}$/.test(handle)||!handle.startsWith(account+'_')))throw new Error('Invalid image selection');return handle;
 }
-export function releaseNativeAsset(kind:'image'|'video',handle:string){void requireOptionalNativeModule<Bridge>('MayuricMedia')?.releaseAsset?.(kind,handle).catch(()=>{})}
-export function purgeNativeAssets(kind:'image'|'video'){void requireOptionalNativeModule<Bridge>('MayuricMedia')?.purgeAssets?.(kind).catch(()=>{})}
+export function releaseNativeAsset(kind:'image'|'video'|'source',handle:string){void requireOptionalNativeModule<Bridge>('MayuricMedia')?.releaseAsset?.(kind,handle).catch(()=>{})}
+export function purgeNativeAssets(kind:'image'|'video'|'source'){void requireOptionalNativeModule<Bridge>('MayuricMedia')?.purgeAssets?.(kind).catch(()=>{})}
 export function discardNativeResponse(data:Record<string,unknown>){if(typeof data.videoHandle==='string')releaseNativeAsset('video',data.videoHandle)}
+export async function pickNativeGallery(account:string):Promise<GalleryAsset[]>{
+ const bridge=requireOptionalNativeModule<Bridge>('MayuricMedia');if(!bridge?.pickGallery)throw Error('Install the updated development build');
+ const items=await bridge.pickGallery(account);
+ if(!validAssets(items,account))throw Error('Invalid selected media');
+ return items
+}
+export async function captureNativePhoto(account:string):Promise<GalleryAsset|null>{
+ const bridge=requireOptionalNativeModule<Bridge>('MayuricMedia');if(!bridge?.capturePhoto)throw Error('Install the updated development build');
+ const item=await bridge.capturePhoto(account);if(item===null)return null;
+ if(!validAssets([item],account))throw Error('Invalid captured image');return item as GalleryAsset
+}
+export async function nativeGalleryThumbnail(account:string,item:GalleryAsset){
+ const bridge=requireOptionalNativeModule<Bridge>('MayuricMedia');if(!bridge?.galleryThumbnail)throw Error('Install updated development build');
+ const uri=await bridge.galleryThumbnail(account,item.kind,item.handle);
+ if(typeof uri!=='string'||uri.length>700000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(uri))throw Error('Invalid thumbnail');return uri
+}
 export function nativeTransport(rawOrigin:string):NativeRequest{
  const origin=normalizeOrigin(rawOrigin);if(!origin)throw new Error('Configure staging API first');
  return async(action,method,params,body,headers)=>{

@@ -27,6 +27,22 @@ def call(action,body=None,headers=None,query="",multipart=None):
         assert "no-store" in res.getheader("Cache-Control",""),"cache policy"
         return res.status,json.loads(raw) if "application/json" in res.getheader("Content-Type","") else raw
     finally: conn.close()
+def chunk_form(action,token,data,headers,offset=None):
+    boundary='MayuricNativeChunkBoundary'
+    fields=f'--{boundary}\r\nContent-Disposition: form-data; name="token"\r\n\r\n{token}\r\n'
+    if offset is not None:
+        fields+=f'--{boundary}\r\nContent-Disposition: form-data; name="offset"\r\n\r\n{offset}\r\n'
+    field='chunk' if action=='p_chunk_put' else 'poster'
+    mime='application/octet-stream' if field=='chunk' else 'image/jpeg'
+    raw=(fields+f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{field}"\r\nContent-Type: {mime}\r\n\r\n').encode()+data+f'\r\n--{boundary}--\r\n'.encode()
+    conn=http.client.HTTPConnection("127.0.0.1",PORT,timeout=40)
+    try:
+        conn.request("POST","/api.php?a="+action,raw,{**BASE,**headers,"Content-Type":"multipart/form-data; boundary="+boundary})
+        res=conn.getresponse()
+        assert not res.getheader("Set-Cookie")
+        assert "no-store" in res.getheader("Cache-Control","")
+        return res.status,json.loads(res.read())
+    finally: conn.close()
 def auth(name):
     status,p=call("m_login",{"username":name,"password":"Disposable!123"})
     assert status==200,(name,status,p)
@@ -114,4 +130,44 @@ class PostsHTTP(unittest.TestCase):
         cancelled={"client_key":"7"*32,"caption":"Cancelled fixture","audience":1,"token":""}
         self.assertEqual(call("p_publish_cancel",{"client_key":cancelled["client_key"]},owner)[1]["state"],"cancelled")
         self.assertEqual(call("p_create",cancelled,owner)[0],409)
+        cfg=call("p_config",headers=owner)[1]
+        self.assertTrue(cfg["native_gallery"])
+        size=cfg["chunk_bytes"]
+        self.assertGreaterEqual(size,65536)
+        video_bytes=Path(os.environ["MV_NATIVE_VIDEO_FIXTURE"]).read_bytes()
+        token="8"*32
+        self.assertEqual(call("p_chunk_status",headers=owner,query="&token="+token)[0],404)
+        self.assertEqual(call("p_chunk_start",{"token":token,"total":len(video_bytes)},owner)[0],200)
+        self.assertEqual(call("p_chunk_start",{"token":token,"total":len(video_bytes)},outsider)[0],404)
+        self.assertEqual(call("p_chunk_status",headers=outsider,query="&token="+token)[0],404)
+        self.assertEqual(chunk_form("p_chunk_finish",token,image,owner)[0],409)
+        self.assertEqual(chunk_form("p_chunk_put",token,b"x",owner,1)[0],409)
+        first_chunk=video_bytes[:size]
+        self.assertEqual(chunk_form("p_chunk_put",token,first_chunk,owner,0)[1]["received"],len(first_chunk))
+        self.assertEqual(chunk_form("p_chunk_put",token,first_chunk,owner,0)[1]["received"],len(first_chunk))
+        different=bytes([first_chunk[0]^1])+first_chunk[1:]
+        self.assertEqual(chunk_form("p_chunk_put",token,different,owner,0)[0],409)
+        received=call("p_chunk_status",headers=owner,query="&token="+token)[1]["received"]
+        self.assertEqual(received,len(first_chunk))
+        while received<len(video_bytes):
+            status,ack=chunk_form("p_chunk_put",token,video_bytes[received:received+size],owner,received)
+            self.assertEqual(status,200);received=ack["received"]
+        self.assertEqual(chunk_form("p_chunk_finish",token,image,owner),(200,{"token":token}))
+        self.assertEqual(chunk_form("p_chunk_finish",token,image,owner),(200,{"token":token}))
+        self.assertTrue(call("p_chunk_status",headers=owner,query="&token="+token)[1]["completed"])
+        second_image="9"*32
+        self.assertEqual(call("p_up",headers=owner,multipart=(second_image,image))[0],200)
+        payload={"client_key":"a"*32,"caption":"Native mixed carousel","audience":1,"tokens":second_image+","+token}
+        self.assertEqual(call("p_create",{**payload,"tokens":token+","+token},owner)[0],400)
+        status,published=call("p_create",payload,owner)
+        self.assertEqual(status,200)
+        card=call("p_get",headers=owner,query="&pk="+published["pk"])[1]
+        self.assertEqual([int(x["kind"]) for x in card["media"]],[0,1])
+        self.assertEqual(call("p_create",payload,owner)[1]["pk"],published["pk"])
+        cancelled_token="b"*32
+        self.assertEqual(call("p_chunk_start",{"token":cancelled_token,"total":len(video_bytes)},owner)[0],200)
+        self.assertEqual(call("p_chunk_cancel",{"token":cancelled_token},outsider)[0],200)
+        self.assertEqual(call("p_chunk_status",headers=owner,query="&token="+cancelled_token)[0],200)
+        self.assertEqual(call("p_chunk_cancel",{"token":cancelled_token},owner)[0],200)
+        self.assertEqual(call("p_chunk_status",headers=owner,query="&token="+cancelled_token)[0],404)
 if __name__=="__main__": unittest.main(verbosity=2)

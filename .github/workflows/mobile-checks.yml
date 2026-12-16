@@ -63,7 +63,9 @@ jobs:
         working-directory: .
         env:
           MV_NATIVE_HTTP: DISPOSABLE_CI
-        run: bash tests/native-auth-http.sh
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          bash tests/native-auth-http.sh
   foundation:
     runs-on: ubuntu-latest
     timeout-minutes: 20

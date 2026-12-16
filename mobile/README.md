@@ -30,3 +30,9 @@ Native auth is OFF unless the operator explicitly sets `define('MAYURIC_NATIVE_A
 ### Native Home and Profile (Phase 3 candidate)
 
 Keep both native authentication and native Posts flags disabled in production pending acceptance. On disposable staging only, after CI/security review, enable MAYURIC_NATIVE_AUTH and MAYURIC_NATIVE_POSTS via private server configuration. Existing Posts readiness and feature flags still apply. Rebuild the development client for the new secure thumbnail and random-key bridge. Only thumbnail image transport is implemented; video playback and publishing remain future work. Do not deploy mobile source to public_html.
+
+### Phase 4 gallery candidate
+
+For disposable HTTPS staging only, the existing native auth and Posts flags plus `MAYURIC_NATIVE_GALLERY` must be enabled to expose multi-media publishing and video chunks. Choose Gallery on Create. No production flag changes, no deployment. Both OS pickers use selected-only access, not full media permissions. Native builds must be rebuilt. See PHASE4-GALLERY.md.
+
+Still photo capture uses CameraX/AVFoundation with an explicit camera permission prompt. No microphone or broad library access. Video recording and direct MediaStore/PhotoKit browsing are not yet implemented.

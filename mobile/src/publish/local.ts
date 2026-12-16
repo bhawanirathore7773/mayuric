@@ -1,8 +1,9 @@
 import * as SecureStore from 'expo-secure-store';
 import type {createSession} from '../auth/session';
+import {validGalleryDraft,type GalleryDraft} from '../gallery/model';
 import {parseBound,validateInteraction,validateDraft,sameInteraction,type Draft,type Interaction} from './recovery';
 const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
-const draftKey='mayuric.native.publish.v1',outboxKey='mayuric.native.outbox.v1';
+const draftKey='mayuric.native.publish.v1',outboxKey='mayuric.native.outbox.v1',galleryKey='mayuric.native.gallery.v1';
 type Session=ReturnType<typeof createSession>;
 let chain:Promise<unknown>=Promise.resolve();
 function serial<T>(fn:()=>Promise<T>){const result=chain.then(fn,fn);chain=result.catch(()=>{});return result}
@@ -33,4 +34,14 @@ export function submitInteraction(session:Session,origin:string,account:string,i
  });
 }
 export const clearOutbox=(session:Session,account:string)=>{const gen=ensure(session,account);return serial(async()=>{ensure(session,account,gen);await SecureStore.deleteItemAsync(outboxKey,options)})};
-export const clearLocalRecovery=()=>serial(async()=>{await SecureStore.deleteItemAsync(draftKey,options);await SecureStore.deleteItemAsync(outboxKey,options)});
+export const readGalleryDraft=(session:Session,origin:string,account:string)=>{
+ const gen=ensure(session,account);return serial(async()=>{ensure(session,account,gen);return read(galleryKey,origin,account,(x):x is GalleryDraft=>validGalleryDraft(x,account))})
+};
+export const writeGalleryDraft=(session:Session,origin:string,account:string,value:GalleryDraft)=>{
+ const gen=ensure(session,account);if(!validGalleryDraft(value,account))return Promise.reject(Error('Invalid gallery draft'));
+ return serial(async()=>{ensure(session,account,gen);const previous=await read(galleryKey,origin,account,(x):x is GalleryDraft=>validGalleryDraft(x,account));if(previous&&previous.key!==value.key)throw Error('A different gallery attempt is pending');await save(galleryKey,origin,account,value);ensure(session,account,gen)})
+};
+export const clearGalleryDraft=(session:Session,origin:string,account:string,expected:string)=>{
+ const gen=ensure(session,account);return serial(async()=>{ensure(session,account,gen);const old=await read(galleryKey,origin,account,(x):x is GalleryDraft=>validGalleryDraft(x,account));if(old?.key===expected)await SecureStore.deleteItemAsync(galleryKey,options)})
+};
+export const clearLocalRecovery=()=>serial(async()=>{await SecureStore.deleteItemAsync(draftKey,options);await SecureStore.deleteItemAsync(outboxKey,options);await SecureStore.deleteItemAsync(galleryKey,options)});
