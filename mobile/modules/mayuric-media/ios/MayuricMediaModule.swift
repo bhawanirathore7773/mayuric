@@ -311,50 +311,97 @@ private func libraryAsset(_ id:String) throws -> PHAsset {
   guard !id.isEmpty,id.count<=512,let asset=PHAsset.fetchAssets(withLocalIdentifiers:[id],options:nil).firstObject,[PHAssetMediaType.image,.video].contains(asset.mediaType) else{throw NativeRequestError.invalidRequest}
   return asset
 }
-private func importLibraryAssets(_ account:String,_ ids:[String],_ promise:Promise){
-  guard account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,(1...5).contains(ids.count),Set(ids).count==ids.count else{promise.reject("GALLERY_FAILED","Invalid selection");return}
-  var rows=[[String:Any]](),files=[URL](),total=0
-  func fail(){for file in files{try? FileManager.default.removeItem(at:file)};promise.reject("GALLERY_FAILED","Unable to import selection within media limits")}
-  func next(_ index:Int){
-    if index==ids.count{promise.resolve(rows);return}
+// All state transitions and Photos callbacks are serialized. Cancellation
+// stops pending Photos requests and exports and rolls back every owned file.
+private final class LibraryImportJob {
+  let account:String,operation:String,ids:[String],promise:Promise
+  private let queue=DispatchQueue(label:"mayuric.library.import")
+  private var rows=[[String:Any]](),files=[URL](),total=0
+  private var request:PHImageRequestID?
+  private var exporter:AVAssetExportSession?
+  private var timer:DispatchWorkItem?
+  private var observer:NSObjectProtocol?
+  private var finished=false
+  private let done:()->Void
+  init(_ account:String,_ operation:String,_ ids:[String],_ promise:Promise,_ done:@escaping ()->Void){
+    self.account=account;self.operation=operation;self.ids=ids;self.promise=promise;self.done=done
+  }
+  func start(){
+    observer=NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,object:nil,queue:nil){[weak self] _ in self?.cancel()}
+    queue.async{
+      let timeout=DispatchWorkItem{[weak self] in self?.fail()}
+      self.timer=timeout;self.queue.asyncAfter(deadline:.now()+180,execute:timeout);self.next(0)
+    }
+  }
+  func cancel(){queue.async{self.fail()}}
+  private func finish(){
+    timer?.cancel();timer=nil
+    if let observer=observer{NotificationCenter.default.removeObserver(observer)};observer=nil
+    done()
+  }
+  private func fail(){
+    guard !finished else{return};finished=true
+    if let request=request{PHImageManager.default().cancelImageRequest(request)};request=nil
+    exporter?.cancelExport();exporter=nil
+    for file in files{try? FileManager.default.removeItem(at:file)}
+    promise.reject("GALLERY_FAILED","Import cancelled or media unavailable within limits");finish()
+  }
+  private func next(_ index:Int){
+    guard !finished else{return}
+    if index==ids.count{
+      do{for id in ids{_=try libraryAsset(id)}}catch{fail();return}
+      finished=true;promise.resolve(rows);finish();return
+    }
     do{
-      let asset=try libraryAsset(ids[index]),movie=asset.mediaType == .video
+      let id=ids[index],asset=try libraryAsset(id),movie=asset.mediaType == .video
       let kind=movie ? "source":"image",handle=account+"_"+(try randomAssetKey()),file=try assetURL(kind,handle)
       files.append(file)
       func complete(){
         do{
-          try authorizedLibrary()
+          _=try libraryAsset(id)
           let size=(try FileManager.default.attributesOfItem(atPath:file.path)[.size] as? NSNumber)?.intValue ?? 0
-          guard size>0,size<=(movie ? 24_000_000:5_000_000),total+size<=50_000_000 else{throw NativeRequestError.tooLarge}
+          guard size>0,size<=(movie ? 24_000_000:5_000_000),self.total+size<=50_000_000 else{throw NativeRequestError.tooLarge}
           try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:file.path)
           _=try galleryPoster(kind,handle)
-          total+=size;rows.append(["handle":handle,"kind":kind,"bytes":size]);next(index+1)
-        }catch{fail()}
+          self.total+=size;self.rows.append(["handle":handle,"kind":kind,"bytes":size]);self.next(index+1)
+        }catch{self.fail()}
       }
       if movie{
         guard asset.duration>0,asset.duration<=120 else{throw NativeRequestError.invalidRequest}
         let options=PHVideoRequestOptions();options.isNetworkAccessAllowed=true;options.deliveryMode = .highQualityFormat
-        PHImageManager.default().requestAVAsset(forVideo:asset,options:options){source,_,_ in
-          guard let source=source,let exporter=AVAssetExportSession(asset:source,presetName:AVAssetExportPreset1280x720),exporter.supportedFileTypes.contains(.mp4) else{fail();return}
-          exporter.outputURL=file;exporter.outputFileType = .mp4;exporter.shouldOptimizeForNetworkUse=true;exporter.fileLengthLimit=24_000_000
-          exporter.exportAsynchronously{if exporter.status == .completed{complete()}else{fail()}}
+        request=PHImageManager.default().requestAVAsset(forVideo:asset,options:options){source,_,_ in
+          self.queue.async{
+            guard !self.finished else{return};self.request=nil
+            guard (try? libraryAsset(id)) != nil,let source=source,let export=AVAssetExportSession(asset:source,presetName:AVAssetExportPreset1280x720),export.supportedFileTypes.contains(.mp4) else{self.fail();return}
+            self.exporter=export;export.outputURL=file;export.outputFileType = .mp4;export.shouldOptimizeForNetworkUse=true;export.fileLengthLimit=24_000_000
+            export.exportAsynchronously{
+              self.queue.async{
+                self.exporter=nil
+                guard !self.finished else{try? FileManager.default.removeItem(at:file);return}
+                if export.status == .completed{complete()}else{self.fail()}
+              }
+            }
+          }
         }
       }else{
         let options=PHImageRequestOptions();options.isNetworkAccessAllowed=true;options.deliveryMode = .highQualityFormat;options.resizeMode = .exact
-        PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:1600,height:1600),contentMode:.aspectFit,options:options){image,info in
+        request=PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:1600,height:1600),contentMode:.aspectFit,options:options){image,info in
           if (info?[PHImageResultIsDegradedKey] as? Bool)==true{return}
-          guard let image=image,let data=image.jpegData(compressionQuality:0.85),data.count<=5_000_000 else{fail();return}
-          do{try data.write(to:file,options:[.atomic,.completeFileProtection]);complete()}catch{fail()}
+          self.queue.async{
+            guard !self.finished else{return};self.request=nil
+            guard (try? libraryAsset(id)) != nil,let image=image,let data=image.jpegData(compressionQuality:0.85),data.count<=5_000_000 else{self.fail();return}
+            do{try data.write(to:file,options:[.atomic,.completeFileProtection]);complete()}catch{self.fail()}
+          }
         }
       }
     }catch{fail()}
   }
-  next(0)
 }
 
 public class MayuricMediaModule: Module {
   private var picker:NativeImagePicker?
   private var galleryPicker:NativeGalleryPicker?
+  private var libraryImportJob:LibraryImportJob?
   public func definition() -> ModuleDefinition {
     Name("MayuricMedia")
     AsyncFunction("libraryPermission") { libraryAccess() }
@@ -393,7 +440,14 @@ public class MayuricMediaModule: Module {
         }
       }catch{promise.reject("THUMBNAIL_FAILED","Preview unavailable")}
     }
-    AsyncFunction("importLibrary") { (account:String,ids:[String],promise:Promise) in importLibraryAssets(account,ids,promise) }
+    AsyncFunction("importLibrary") { (account:String,operation:String,ids:[String],promise:Promise) in
+      guard UIApplication.shared.applicationState == .active,self.libraryImportJob==nil,account.range(of:"^[1-9][0-9]{0,19}$",options:.regularExpression) != nil,operation.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil,(1...5).contains(ids.count),Set(ids).count==ids.count else{promise.reject("GALLERY_FAILED","Invalid or busy import");return}
+      let job=LibraryImportJob(account,operation,ids,promise){[weak self] in DispatchQueue.main.async{if self?.libraryImportJob?.operation==operation{self?.libraryImportJob=nil}}}
+      self.libraryImportJob=job;job.start()
+    }.runOnQueue(.main)
+    AsyncFunction("cancelLibraryImport") { (account:String,operation:String) in
+      if let job=self.libraryImportJob,job.account==account,job.operation==operation{job.cancel()}
+    }.runOnQueue(.main)
     AsyncFunction("randomAttemptKey") { () throws -> String in try randomAssetKey() }
     AsyncFunction("releaseAsset") { (kind:String,handle:String) in if let file=try? assetURL(kind,handle){try? FileManager.default.removeItem(at:file)} }
     AsyncFunction("purgeAssets") { (kind:String) in if ["image","video","source"].contains(kind){pruneAssets(kind,0)} }

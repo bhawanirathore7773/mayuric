@@ -6,7 +6,7 @@ import { ApiError } from './client';
 import type { NativeRequest } from '../auth/session';
 import {validAssets,type GalleryAsset} from '../gallery/model';
 type Reply={status:number;contentType:string;body:string};
-type Bridge={libraryPermission():Promise<unknown>;requestLibraryPermission():Promise<unknown>;manageLimitedLibrary():Promise<void>;libraryAlbums():Promise<unknown>;libraryPage(album:string,offset:number,limit:number):Promise<unknown>;libraryPreview(id:string):Promise<string>;importLibrary(account:string,ids:string[]):Promise<unknown>;randomAttemptKey():Promise<string>;pickGallery(account:string):Promise<unknown>;capturePhoto(account:string):Promise<unknown>;captureVideo(account:string):Promise<unknown>;galleryThumbnail(account:string,kind:string,handle:string):Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
+type Bridge={libraryPermission():Promise<unknown>;requestLibraryPermission():Promise<unknown>;manageLimitedLibrary():Promise<void>;libraryAlbums():Promise<unknown>;libraryPage(album:string,offset:number,limit:number):Promise<unknown>;libraryPreview(id:string):Promise<string>;importLibrary(account:string,operation:string,ids:string[]):Promise<unknown>;cancelLibraryImport(account:string,operation:string):Promise<void>;randomAttemptKey():Promise<string>;pickGallery(account:string):Promise<unknown>;capturePhoto(account:string):Promise<unknown>;captureVideo(account:string):Promise<unknown>;galleryThumbnail(account:string,kind:string,handle:string):Promise<string>;pickImage(account:string):Promise<string|null>;releaseAsset(kind:string,handle:string):Promise<void>;purgeAssets(kind:string):Promise<void>;secureRequest(url:string,method:string,headers:Record<string,string>,body:string|null):Promise<Reply>};
 export async function nativeAttemptKey(){
  const module=requireOptionalNativeModule<Bridge>('MayuricMedia');
  const key=await module?.randomAttemptKey();
@@ -91,8 +91,9 @@ export async function getLibraryPreview(id:string){
  const uri=await libraryBridge().libraryPreview(id);
  if(typeof uri!=='string'||uri.length>700000||!/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(uri))throw Error('Invalid thumbnail');return uri;
 }
-export async function importLibrarySelection(account:string,ids:string[]){
- const assets=await libraryBridge().importLibrary(account,ids);
+export function cancelLibraryImport(account:string,operation:string){void requireOptionalNativeModule<Bridge>('MayuricMedia')?.cancelLibraryImport?.(account,operation).catch(()=>{})}
+export async function importLibrarySelection(account:string,operation:string,ids:string[]){
+ const assets=await libraryBridge().importLibrary(account,operation,ids);
  if(!validAssets(assets,account)||assets.length!==ids.length)throw Error('Invalid imported media');
  return assets;
 }

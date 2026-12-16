@@ -24,3 +24,6 @@ Status: implementation candidate on main; new native compilation and device acce
 - CI: npm test, TypeScript, Expo bundle/prebuild, Android assembleDebug, unsigned iOS simulator build, disposable HTTP/database and website browser regressions. Static source assertions complement but do not replace native runtime tests. No production deployment.
 
 References: https://developer.android.com/media/media3/transformer/getting-started ; https://developer.android.com/jetpack/androidx/releases/camera ; https://developer.apple.com/documentation/photokit .
+
+### Final audit follow-up
+- Operation-scoped native import cancellation is wired to gallery close, unmount and background; iOS also observes native background notifications and cancels Photos/export work, with a 180-second overall timeout. Android permits one active library import and polls cancellation during video conversion. Both revalidate the selected identifiers before returning a batch. Device interruption tests remain required.

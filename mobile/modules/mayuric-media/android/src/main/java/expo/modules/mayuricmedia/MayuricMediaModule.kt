@@ -122,7 +122,8 @@ private fun libraryUri(context:Context,id:String):Pair<Uri,String>{
 // Media3 exports supported MOV/MP4 inputs as H.264/AAC MP4. A bounded
 // worker waits for the main-looper transformer; the main thread never waits.
 @androidx.annotation.OptIn(UnstableApi::class)
-private fun convertLibraryVideo(context:Context,uri:Uri,file:File){
+private fun convertLibraryVideo(context:Context,uri:Uri,file:File,active:()->Boolean){
+  require(active())
   check(Looper.myLooper()!=Looper.getMainLooper())
   val meta=MediaMetadataRetriever()
   try{meta.setDataSource(context,uri);val duration=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0
@@ -135,7 +136,7 @@ private fun convertLibraryVideo(context:Context,uri:Uri,file:File){
   val cancelled=AtomicBoolean(false);val success=AtomicBoolean(false)
   val current=AtomicReference<Transformer?>(null)
   main.post{
-    if(cancelled.get()){done.countDown();return@post}
+    if(cancelled.get()||!active()){done.countDown();return@post}
     try{
       val transformer=Transformer.Builder(context)
         .setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
@@ -152,17 +153,19 @@ private fun convertLibraryVideo(context:Context,uri:Uri,file:File){
     val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(120)
     while(System.nanoTime()<deadline){
       if(done.await(200,TimeUnit.MILLISECONDS)){complete=true;break}
-      if(file.length()>24_000_000L||libraryAccess(context)=="denied")break
+      if(!active()||file.length()>24_000_000L||libraryAccess(context)=="denied")break
     }
-    require(complete&&success.get()&&file.length() in 1L..24_000_000L)
+    require(active()&&complete&&success.get()&&file.length() in 1L..24_000_000L)
   }finally{
     if(!complete||!success.get()){cancelled.set(true);main.post{current.get()?.cancel();file.delete()}}
   }
 }
-private fun libraryImport(context:Context,account:String,ids:List<String>):List<Map<String,Any>>{
+private fun libraryImport(context:Context,account:String,ids:List<String>,active:()->Boolean):List<Map<String,Any>>{
+  require(active())
   require(Regex("[1-9][0-9]{0,19}").matches(account)&&ids.size in 1..5&&ids.distinct().size==ids.size)
   val made=mutableListOf<File>();var aggregate=0L
-  try{return ids.map{id->
+  try{val rows=ids.map{id->
+    require(active())
     val (uri,kind)=libraryUri(context,id);val handle=account+"_"+randomKey();val file=assetFile(context,kind,handle);made.add(file)
     if(kind=="image"&&Build.VERSION.SDK_INT>=28){
       val bitmap=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver,uri)){decoder,info,_->
@@ -173,20 +176,22 @@ private fun libraryImport(context:Context,account:String,ids:List<String>):List<
     }else if(kind=="source"){
       val mime=context.contentResolver.getType(uri)?:throw IllegalArgumentException("Video unavailable")
       require(mime in setOf("video/mp4","video/quicktime"))
-      convertLibraryVideo(context,uri,file)
+      convertLibraryVideo(context,uri,file,active)
     }else{
       val allowed=setOf("image/jpeg","image/png","image/webp")
       require(context.contentResolver.getType(uri) in allowed)
       val max=if(kind=="source")24_000_000 else 5_000_000
       requireNotNull(context.contentResolver.openInputStream(uri)).use{src->file.outputStream().use{dst->
         val buffer=ByteArray(65536);var count=0
-        while(true){val n=src.read(buffer);if(n<0)break;count+=n;require(count<=max);dst.write(buffer,0,n)}
+        while(true){require(active());val n=src.read(buffer);if(n<0)break;count+=n;require(count<=max);dst.write(buffer,0,n)}
       }}
     }
     val size=file.length();require(size in 1L..(if(kind=="source")24_000_000L else 5_000_000L))
-    aggregate+=size;require(aggregate<=50_000_000);libraryUri(context,id);galleryPoster(context,kind,handle)
+    aggregate+=size;require(active()&&aggregate<=50_000_000);libraryUri(context,id);galleryPoster(context,kind,handle)
     mapOf("handle" to handle,"kind" to kind,"bytes" to size.toInt())
-  }}catch(e:Exception){made.forEach{it.delete()};throw e}
+  }
+    require(active());ids.forEach{libraryUri(context,it)};return rows
+  }catch(e:Exception){made.forEach{it.delete()};throw e}
 }
 
 class MayuricMediaModule : Module() {
@@ -194,6 +199,8 @@ class MayuricMediaModule : Module() {
   private var picker: Pair<String,Promise>? = null
   private var galleryPicker: Pair<String,Promise>? = null
   private var cameraPicker: Pair<String,Promise>? = null
+  private data class LibraryJob(val account:String,val operation:String,val cancelled:AtomicBoolean=AtomicBoolean(false))
+  private val libraryJob=AtomicReference<LibraryJob?>(null)
   private fun prune(kind:String,age:Long) {
     File(ctx.cacheDir,"mayuric-native-"+kind).listFiles()?.forEach { if(it.isFile && System.currentTimeMillis()-it.lastModified()>age)it.delete() }
   }
@@ -232,9 +239,24 @@ class MayuricMediaModule : Module() {
       }
       requireNotNull(bitmap);try{libraryUri(ctx,id);"data:image/jpeg;base64,"+Base64.encodeToString(jpegPreview(bitmap),Base64.NO_WRAP)}finally{bitmap.recycle()}
     }
-    AsyncFunction("importLibrary") { account:String,ids:List<String>,promise:Promise ->
-      // Do not block the Expo function queue while hardware encoding runs.
-      Thread{try{promise.resolve(libraryImport(ctx,account,ids))}catch(e:Exception){promise.reject("GALLERY_FAILED","Unable to import selection within media limits",e)}}.start()
+    AsyncFunction("importLibrary") { account:String,operation:String,ids:List<String>,promise:Promise ->
+      require(Regex("[1-9][0-9]{0,19}").matches(account)&&Regex("[a-f0-9]{32}").matches(operation))
+      val job=LibraryJob(account,operation)
+      if(!libraryJob.compareAndSet(null,job)){promise.reject("GALLERY_FAILED","Import already running",null);return@AsyncFunction}
+      val context=ctx.applicationContext
+      Thread{
+        try{
+          val rows=libraryImport(context,account,ids){!job.cancelled.get()}
+          if(job.cancelled.get()){
+            rows.forEach{assetFile(context,it["kind"] as String,it["handle"] as String).delete()}
+            promise.reject("GALLERY_FAILED","Import cancelled",null)
+          }else promise.resolve(rows)
+        }catch(e:Exception){promise.reject("GALLERY_FAILED","Unable to import selection within media limits",e)}
+        finally{libraryJob.compareAndSet(job,null)}
+      }.start()
+    }
+    AsyncFunction("cancelLibraryImport") { account:String,operation:String ->
+      libraryJob.get()?.let{if(it.account==account&&it.operation==operation)it.cancelled.set(true)};Unit
     }
     AsyncFunction("randomAttemptKey") { randomKey() }
     AsyncFunction("releaseAsset") { kind:String, handle:String -> assetFile(ctx,kind,handle).delete(); Unit }

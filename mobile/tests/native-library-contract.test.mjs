@@ -16,3 +16,5 @@ test('native import paths enforce duration/size/selection and rollback constrain
 test('background clears gallery state and stale import results are released',()=>{
  assert.match(ui,/AppState\.addEventListener/);assert.match(ui,/generation\.current\+\+/);assert.match(ui,/setSelected\(\[\]\)/);assert.match(ui,/releaseNativeAsset\(item\.kind,item\.handle\)/);
 });
+
+test('native import cancellation is operation scoped and revalidates each selected asset',()=>{assert.match(ios,/class LibraryImportJob/);assert.match(ios,/cancelImageRequest/);assert.match(ios,/exporter\?\.cancelExport/);assert.match(ios,/for id in ids\{_=try libraryAsset\(id\)\}/);assert.match(android,/libraryJob\.compareAndSet\(null,job\)/);assert.match(android,/ids\.forEach\{libraryUri\(context,it\)\}/);assert.match(ui,/cancelLibraryImport\(account,operation\.current\)/)});
