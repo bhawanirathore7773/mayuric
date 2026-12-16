@@ -4,6 +4,16 @@ if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if(getenv('MV_E2E_CONFIRM')!=='DISPOSABLE_CI'||getenv('CI')!=='true')throw new RuntimeException('CI only');
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
 
+if(($argv[1]??'')==='navigation-accounts'){
+ $suffix=$argv[2]??'';if(!preg_match('/^[a-f0-9]{10}$/D',$suffix))throw new RuntimeException('Invalid navigation fixture');
+ $db->beginTransaction();
+ try{
+  $insert=$db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)');$ids=[];
+  foreach(['nav_a_','nav_b_'] as $prefix){$name=$prefix.$suffix;$insert->execute([$name,$name,password_hash('Disposable!123',PASSWORD_DEFAULT)]);$ids[]=(int)$db->lastInsertId();}
+  $db->prepare('INSERT INTO follows(follower_id,followee_id,status) VALUES(?,?,1)')->execute($ids);
+  $db->commit();
+ }catch(Throwable $e){$db->rollBack();throw $e;}exit;
+}
 if(($argv[1]??'')==='test-rate-boundary'){
  // Cases run sequentially on a disposable database. Remove only shared fixture
  // read/login/create/render buckets BETWEEN tests; never change a production limit or reset mid-case.

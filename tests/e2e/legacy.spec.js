@@ -173,9 +173,9 @@ test('legacy HTTP: group membership, photo access and direct/group call signalin
   await call(b.c,'call_start',{data:{to:a.id,offer:'blocked'},status:403});
  }finally{await Promise.all([a.c.close(),b.c.close(),x.c.close()])}
 });
-test('browser navigation: legacy chat and profile routes coexist with Posts and push-only PWA',async({page,browser})=>{
+test('browser navigation: legacy chat and profile routes coexist with Posts and push-only PWA',async({page})=>{
  const suffix=key().slice(0,10),owner='nav_a_'+suffix,peer='nav_b_'+suffix;
- const seed=await browser.newContext({baseURL:base});try{await call(seed,'signup',{data:{username:peer,name:peer,password}});await call(seed,'logout',{data:{}});await call(seed,'signup',{data:{username:owner,name:owner,password}});const other=await json(seed,'profile',{params:{u:peer}});await call(seed,'follow',{data:{id:Number(other.id),on:true}});await call(seed,'logout',{data:{}});}finally{await seed.close()}
+ require('node:child_process').execFileSync('php',[require('node:path').join(__dirname,'fixture.php'),'navigation-accounts',suffix]);
  const ctx=page.context();await ctx.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  await page.goto('/#/home');
  await page.locator('[name=username]').fill(owner);await page.locator('[name=password]').fill(password);
