@@ -173,15 +173,18 @@ test('legacy HTTP: group membership, photo access and direct/group call signalin
   await call(b.c,'call_start',{data:{to:a.id,offer:'blocked'},status:403});
  }finally{await Promise.all([a.c.close(),b.c.close(),x.c.close()])}
 });
-test('browser navigation: legacy chat and profile routes coexist with Posts and push-only PWA',async({page})=>{
+test('browser navigation: legacy chat and profile routes coexist with Posts and push-only PWA',async({page,browser})=>{
+ const suffix=key().slice(0,10),owner='nav_a_'+suffix,peer='nav_b_'+suffix;
+ const seed=await browser.newContext({baseURL:base});try{await call(seed,'signup',{data:{username:peer,name:peer,password}});await call(seed,'logout',{data:{}});await call(seed,'signup',{data:{username:owner,name:owner,password}});const other=await json(seed,'profile',{params:{u:peer}});await call(seed,'follow',{data:{id:Number(other.id),on:true}});await call(seed,'logout',{data:{}});}finally{await seed.close()}
  const ctx=page.context();await ctx.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  await page.goto('/#/home');
- await page.locator('[name=username]').fill('e2e_owner');await page.locator('[name=password]').fill(password);
+ await page.locator('[name=username]').fill(owner);await page.locator('[name=password]').fill(password);
  await page.getByRole('button',{name:'Log in',exact:true}).click();await expect(page.locator('.mp-home')).toBeVisible();
  const manifest=await (await ctx.request.get('/manifest.json')).json();expect(manifest.display).toBe('standalone');expect(manifest.start_url).toBe('./#/home');
  const sw=await page.evaluate(async()=>{const r=await navigator.serviceWorker.ready;return {scope:r.scope,script:r.active.scriptURL}});
  expect(sw.scope).toBe(base+'/');expect(sw.script).toContain('/sw.js');
- const {tk}=await json(ctx,'thread',{params:{u:'e2e_follower'}});
+ const {tk}=await json(ctx,'thread',{params:{u:peer}});
+ expect((await json(ctx,'messages',{params:{t:tk}})).peer.username).toBe(peer);
  await page.goto('/#/chat/'+tk);await expect(page.locator('#pane .ch')).toBeVisible();
  const input=page.getByRole('textbox',{name:'Message',exact:true});await expect(input).toBeVisible();
  const text='Browser DM '+key();
@@ -193,7 +196,7 @@ test('browser navigation: legacy chat and profile routes coexist with Posts and 
  await expect.poll(async()=> (await json(ctx,'g_open',{params:{gk:group.gk}})).msgs.some(m=>m.body===gtext)).toBe(true);
  await page.goto('/#/me');await expect(page.getByRole('link',{name:'Edit profile'})).toBeVisible();
  await page.goto('/#/search');await expect(page.locator('#si')).toBeVisible();
- await page.locator('#si').fill('e2e_follower');await expect(page.locator('#sr a[href="#/u/e2e_follower"]')).toBeVisible();
+ await page.locator('#si').fill(peer);await expect(page.locator('#sr a[href="#/u/'+peer+'"]')).toBeVisible();
  await page.goto('/#/home');await expect(page.locator('.mp-top-alerts')).toBeVisible();
  await page.locator('.mp-top-alerts').click();await expect(page).toHaveURL(/#\/alerts$/);await expect(page.locator('#nav a[href="#/alerts"]')).toHaveCount(0);
  const story=await json(ctx,'s_post',{multipart:{kind:'txt',text:'Browser Story fixture'}});

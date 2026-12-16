@@ -8,10 +8,12 @@ import { getMediaCapabilities, type MediaCapabilities } from './modules/mayuric-
 
 import { createSession } from './src/auth/session';
 import { sessionVault } from './src/auth/vault';
-import { nativeTransport } from './src/api/nativeTransport';
+import { nativeTransport,discardNativeResponse,purgeNativeAssets } from './src/api/nativeTransport';
+import {Composer,Outbox} from './src/publish/Composer';
+import {clearLocalRecovery} from './src/publish/local';
 import { FeedScreen } from './src/feed/FeedScreen';
 const environment = readEnvironment(process.env.EXPO_PUBLIC_API_ORIGIN);
-const session = environment.origin ? createSession(environment.origin,sessionVault,nativeTransport(environment.origin)) : null;
+const session = environment.origin ? createSession(environment.origin,sessionVault,nativeTransport(environment.origin),discardNativeResponse) : null;
 function Shell() {
   const isDark=useColorScheme()==='dark', theme=isDark?dark:light;
   const [screen,setScreen]=useState<Screen>('Home');
@@ -27,12 +29,12 @@ function Shell() {
   const [error,setError]=useState('');
   const [display,setDisplay]=useState('');
   const [ownUsername,setOwnUsername]=useState('');
-  const onSessionLost=useCallback(()=>{setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false)},[]);
+  const onSessionLost=useCallback(()=>{setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false);purgeNativeAssets('video')},[]);
   const loadAccount=async(id:string)=>{const me=await session!.read('me');const profile=me.me as {name?:string;username?:string};setDisplay(profile?.name||'');setOwnUsername(profile?.username||'');setAccount(id)};
   const restore=async()=>{if(!session)return;setBusy(true);setError('');try{const id=await session.restore();if(id)await loadAccount(id);else setAccount(null);setAuthReady(true)}catch(e){setAccount(null);setError(e instanceof Error?e.message:'Session unavailable');setAuthReady(false)}finally{setBusy(false)}};
-  useEffect(()=>{void restore()},[]);
+  useEffect(()=>{purgeNativeAssets('video');void restore()},[]);
   const submit=async()=>{if(!session||busy)return;setBusy(true);setError('');try{const id=await session.authenticate(signup,username,password,name);setPassword('');await loadAccount(id);setScreen('Home')}catch(e){setPassword('');setError(e instanceof Error?e.message:'Authentication failed');if(session.snapshot())setAuthReady(false)}finally{setBusy(false)}};
-  const logout=async()=>{if(!session||busy)return;setBusy(true);setError('');setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false);try{await session.logout();setAccount(null);setDisplay('');setPassword('');setUsername('');setName('');setScreen('Home');setAuthReady(true)}catch(e){setError(e instanceof Error?e.message:'Logout failed. Retry online.')}finally{setBusy(false)}};
+  const logout=async()=>{if(!session||busy)return;setBusy(true);setError('');setAccount(null);setDisplay('');setOwnUsername('');setAuthReady(false);try{const [revocation,cleanup]=await Promise.allSettled([session.logout(),clearLocalRecovery()]);purgeNativeAssets('image');purgeNativeAssets('video');if(revocation.status==='rejected')throw revocation.reason;if(cleanup.status==='rejected')throw cleanup.reason;setAccount(null);setDisplay('');setPassword('');setUsername('');setName('');setScreen('Home');setAuthReady(true)}catch(e){setError(e instanceof Error?e.message:'Logout failed. Retry online.')}finally{setBusy(false)}};
   const inputStyle=[styles.input,{color:theme.text,borderColor:theme.line,backgroundColor:theme.surface}];
   useEffect(()=>{let active=true;getMediaCapabilities().then(value=>{if(active)setBridge(value)}).catch(()=>{}).finally(()=>{if(active)setChecked(true)});return()=>{active=false};},[]);
   useEffect(()=>{const subscription=BackHandler.addEventListener('hardwareBackPress',()=>{if(screen==='Home')return false;setScreen('Home');return true});return()=>subscription.remove()},[screen]);
@@ -54,7 +56,7 @@ function Shell() {
       <Text style={[styles.brand,{color:theme.text}]}>Mayuric</Text>
       <Action label="Settings" theme={theme} onPress={()=>setScreen('Settings')}/>
     </View>
-    {session&&account&&ownUsername&&(screen==='Home'||screen==='Profile')?<FeedScreen key={account+':'+screen} session={session} account={account} username={ownUsername} theme={theme} initialProfile={screen==='Profile'} onSessionLost={onSessionLost}/>:<ScrollView contentContainerStyle={styles.content}>
+    {session&&account&&ownUsername&&(screen==='Home'||screen==='Profile')?<FeedScreen key={account+':'+screen} session={session} account={account} username={ownUsername} theme={theme} initialProfile={screen==='Profile'} origin={environment.origin!} onSessionLost={onSessionLost}/>:session&&account&&screen==='Create'?<Composer key={account} session={session} origin={environment.origin!} account={account} theme={theme} onDone={()=>setScreen('Home')} onSessionLost={onSessionLost}/>:<ScrollView contentContainerStyle={styles.content}>
       <Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>{screen}</Text>
       <Text style={[styles.copy,{color:theme.muted}]}>{screenCopy[screen]}</Text>
       <View style={[styles.panel,{backgroundColor:theme.surface,borderColor:theme.line}]}>
@@ -65,6 +67,7 @@ function Shell() {
         <Text style={[styles.copy,{color:theme.text}]}>Native bridge: {checked ? bridge ? bridge.platform+' · '+bridge.sdk : 'Unavailable — install a development build' : 'Checking…'}</Text>
         {bridge && <><Text style={[styles.copy,{color:theme.muted}]}>{bridge.galleryBackend}</Text><Text style={[styles.copy,{color:theme.muted}]}>{bridge.editorBackend}</Text></>}
       </View>
+      {session&&account&&screen==='Settings'&&<Outbox session={session} origin={environment.origin!} account={account} theme={theme} onSessionLost={onSessionLost}/>}
       {screen==='Home' && <View style={styles.links}>{(['Stories','Chat','Calls'] as const).map(item=><Action key={item} label={item} theme={theme} onPress={()=>setScreen(item)}/>)}</View>}
     </ScrollView>}
     <View accessibilityRole="tablist" style={[styles.tabs,{backgroundColor:theme.surface,borderTopColor:theme.line}]}>

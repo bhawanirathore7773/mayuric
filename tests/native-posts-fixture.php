@@ -13,3 +13,6 @@ for($i=0;$i<14;$i++){$pk='Native'.sprintf('%05d',$i);$now=time()-$i-2;$post->exe
 $id=$db->query("SELECT id FROM mv_posts WHERE pk='Native00000'")->fetchColumn();
 $file=str_repeat('a',32).'.jpg';$image=imagecreatetruecolor(24,24);imagejpeg($image,$dir.'/'.$file);imagedestroy($image);
 $db->prepare('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,0,?,?,?,?,?,?)')->execute([$id,$file,$file,$file,24,24,'Fixture']);
+
+// Byte-authorization fixture only, not a decodable MP4 or device playback test.
+$videoId=$db->query("SELECT id FROM mv_posts WHERE pk='Native00001'")->fetchColumn();$video=str_repeat('b',32).'.mp4';file_put_contents($dir.'/'.$video,'native-video-authorization-fixture');$db->prepare('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,0,1,?,?,?,?,?,?)')->execute([$videoId,$video,$file,$file,24,24,'Video authorization fixture']);

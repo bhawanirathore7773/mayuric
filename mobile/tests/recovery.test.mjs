@@ -1,0 +1,8 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {validateDraft,validateInteraction,parseBound,publishPayload,receipt,sameInteraction} from '../src/publish/recovery.ts';
+const account='42',origin='https://staging.example.com',key='a'.repeat(32),attempt='b'.repeat(32);
+const draft={clientKey:key,caption:'hello',audience:1,handle:'42_'+key,attempt,staged:false};
+test('draft owner and origin are exact and token stays stable',()=>{assert(validateDraft(draft,account));assert(!validateDraft(draft,'43'));const raw=JSON.stringify({account,origin,value:draft});assert.deepEqual(parseBound(raw,origin,account,v=>validateDraft(v,account)),draft);assert.equal(parseBound(raw,'https://other.example.com',account,v=>validateDraft(v,account)),null);assert.equal(publishPayload(draft).token,attempt);assert.deepEqual(publishPayload({...draft,staged:true}),publishPayload(draft))});
+test('only explicit desired-state interactions and stable comment keys',()=>{const x={action:'follow',body:{id:43,on:false}};assert(validateInteraction(x));assert(!validateInteraction({action:'follow',body:{id:43}}));assert(!validateInteraction({action:'password',body:{}}));assert(sameInteraction(x,{action:'follow',body:{on:false,id:43}}));assert(!sameInteraction(x,{action:'follow',body:{id:43,on:true}}));assert(validateInteraction({action:'p_cmt_add',body:{pk:'AbCd1234567',body:'x',client_key:key,parent:'9007199254740993'}}))});
+test('receipt recovery never treats cancellation or committed removal as new attempt',()=>{assert.equal(receipt({committed:true,pk:'AbCd1234567',state:'removed'}).done,true);assert.equal(receipt({committed:false,pk:null,state:'cancelled'}).state,'cancelled');assert.throws(()=>receipt({committed:true,pk:null,state:'published'}))});

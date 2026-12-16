@@ -9,7 +9,7 @@ function pair(x:Record<string,unknown>):TokenPair{
  if(!id(x.account_id)||typeof x.access_token!=='string'||!/^a\.[a-f0-9]{64}$/.test(x.access_token)||typeof x.refresh_token!=='string'||!/^r\.[a-f0-9]{64}$/.test(x.refresh_token)||typeof x.expires_in!=='number'||!Number.isInteger(x.expires_in)||x.expires_in<1||x.expires_in>900)throw new Error('Invalid authentication response');
  return x as TokenPair;
 }
-export function createSession(rawOrigin:string, vault:Vault, request:NativeRequest){
+export function createSession(rawOrigin:string, vault:Vault, request:NativeRequest,discard?:(value:Record<string,unknown>)=>void){
  const origin=normalizeOrigin(rawOrigin);if(!origin)throw new Error('Configure staging API first');
  let current:TokenPair|null=null, generation=0, expiresAt=0, logoutPending=false, serial:Promise<unknown>=Promise.resolve();
  const enqueue=<T>(fn:()=>Promise<T>):Promise<T>=>{const work=serial.then(fn,fn);serial=work.catch(()=>{});return work};
@@ -26,9 +26,9 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
   catch(e){if(e instanceof ApiError&&e.status===401)await clear();throw e}
  }
  const snapshot=()=>current&&!logoutPending?{id:current.account_id,generation}:null;
- const reads=new Set(['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status','profile','p_user','p_cmt_list','p_media']);
- const writes=new Set(['p_react','p_cmt_add','follow']);
- const keys:Record<string,string[]>={p_feed:['cursor'],p_reels:['cursor'],p_get:['pk'],p_reel_get:['pk'],p_reel_data_export:['section','cursor'],profile:['u'],p_user:['u','kind','cursor'],p_cmt_list:['pk','parent','before'],p_media:['pk','pos','v','account']};
+ const reads=new Set(['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status','profile','p_user','p_cmt_list','p_media','p_publish_status']);
+ const writes=new Set(['p_react','p_cmt_add','follow','p_up','p_create','p_publish_cancel']);
+ const keys:Record<string,string[]>={p_feed:['cursor'],p_reels:['cursor'],p_get:['pk'],p_reel_get:['pk'],p_reel_data_export:['section','cursor'],profile:['u'],p_user:['u','kind','cursor'],p_cmt_list:['pk','parent','before'],p_media:['pk','pos','v','account'],p_publish_status:['client_key']};
  return {
   snapshot,
   restore:()=>enqueue(async()=>{if(current)return current.account_id;const saved=await vault.read(origin);return saved?rotate(saved):null}),
@@ -51,7 +51,7 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
    if(snapshot()?.generation!==account.generation||signal?.aborted)throw new ApiError(409,'Request no longer current');
    const call=()=>request(action,body?'POST':'GET',params,body,{...headers(account.id),...(action.startsWith('p_')?{'X-Posts-Account':account.id}:{}),Authorization:'Bearer '+current!.access_token});
    let data:Record<string,unknown>;try{data=await call()}catch(e){if(body||!(e instanceof ApiError)||e.status!==401||signal?.aborted)throw e;await renew();if(snapshot()?.generation!==account.generation||signal?.aborted)throw new ApiError(409,'Request no longer current');data=await call()}
-   if(signal?.aborted||snapshot()?.generation!==account.generation)throw new ApiError(409,'Request no longer current');
+   if(signal?.aborted||snapshot()?.generation!==account.generation){discard?.(data);throw new ApiError(409,'Request no longer current');}
    if(action==='me'&&String((data.me as {id?:unknown}|null)?.id)!==account.id){await clear();throw new ApiError(409,'Account changed')}
    return data;
   })}

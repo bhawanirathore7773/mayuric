@@ -2081,11 +2081,12 @@ function p_media($uid) {
     $variant=$quality!=='original';
     if($variant&&($v!=='feed'||$pos!==0||!p_reel_variants_enabled()||(!$reel&&!p_reels_enabled())))err("This post isn't available",404);
     $m=q(p_media_lookup_sql($uid,$reel,$variant),[$pk,$pos])->fetch();
-    if(!$m)err("This post isn't available",404);
+    if(!$m||defined('MAYURIC_NATIVE_INTERNAL')&&$v==='feed'&&(int)$m['kind']!==1)err("This post isn't available",404);
     $name=$m[['feed'=>'file','thumb'=>'thumb','full'=>'fullfile'][$v]];$path=p_path($name);
     if($variant&&((int)$m['kind']!==1||!($path=p_reel_variant_available($name,$quality))))err("This post isn't available",404);
     $f=@fopen($path,'rb');if(!$f)err("This post isn't available",404);
     $stat=fstat($f);$len=$stat['size']??0;if($len<1||($stat['mode']&0170000)!==0100000){fclose($f);err("This post isn't available",404);}
+    if(defined('MAYURIC_NATIVE_INTERNAL')&&$v==='feed'&&($len>24000000||pathinfo($name,PATHINFO_EXTENSION)!=='mp4')){fclose($f);err('Native video unavailable',413);}
     // Authorization, rendition selection and file validation precede ALL
     // cache validators, including 304 and conditional ranges.
     $ttl=0;$etag=null;
@@ -2459,6 +2460,7 @@ function posts_action($a,$in,$post) {
    $source=null;$sourceKey=$in['remix_source']??'';if($sourceKey!==''){if(!p_reels_enabled())err('Reels are temporarily unavailable',503);if(count($slides)!==1||$opts||$publish>time()+5)err('A response remix requires one video and immediate publishing');$source=p_remix_source($sourceKey,$uid);if(!q('SELECT 1 FROM mv_posts p WHERE p.id=?'.p_reel_filter(),[$source['id']])->fetchColumn())err('Reel unavailable',404);}
    $pk=p_pk();q('INSERT INTO mv_posts(pk,user_id,client_key,caption,audience,comments_mode,hide_likes,`sensitive`,vibe,place,created,publish_at,expires) VALUES(?,?,?,?,?,?,?,?,?,?,UNIX_TIMESTAMP(),?,?)',[$pk,$uid,$key,$caption,$aud,$cm,!empty($in['hide_likes'])?1:0,!empty($in['sensitive'])?1:0,$vibe,$place,$publish,$expires]);$id=$db->lastInsertId();
    foreach(array_values($slides) as $pos=>$sl){if(!is_array($sl))err('Invalid slide');$tok=p_key($sl['token']??'');$alt=p_text($sl['alt']??'',300);$note=p_media_note($sl);$m=q('SELECT kind,file,thumb,fullfile,w,h FROM mv_post_stage WHERE token=? AND user_id=? AND created>UNIX_TIMESTAMP()-86400 FOR UPDATE',[$tok,$uid])->fetch();if(!$m)err('Upload expired or unavailable',409);
+     if(defined('MAYURIC_NATIVE_INTERNAL')&&(int)$m['kind']!==0)err('Native video publishing not enabled',403);
      if($source&&(int)$m['kind']!==1)err('A response remix requires a video');q('INSERT INTO mv_post_media(post_id,pos,kind,file,thumb,fullfile,w,h,alt) VALUES(?,?,?,?,?,?,?,?,?)',array_merge([$id,$pos],array_values($m),[$alt]));$mediaId=$db->lastInsertId();p_media_note_save($mediaId,$note,$uid);if($pos===0&&count($slides)===1&&(int)$m['kind']===1){p_reel_publish_limit($uid,$id);if(!p_reel_meta_store($id,$m['file'],(int)$m['w'],(int)$m['h']))throw new RuntimeException('Reel metadata unavailable');}q('DELETE FROM mv_post_stage WHERE token=?',[$tok]);}
    foreach($opts as $pos=>$label)q('INSERT INTO mv_post_options(post_id,pos,label,ends) VALUES(?,?,?,?)',[$id,$pos,$label,$publish+$days*86400]);
    if($source)q('INSERT INTO mv_post_quotes VALUES(?,?,UNIX_TIMESTAMP())',[$id,$source['id']]);p_tags($id,$caption);p_set_music($id,$in);p_set_remix($id,$in);p_audio_store($id,$in,true);p_audio_attach($id,$in,$uid);$targets=p_caption_mentions($id,$pk,$caption,$uid);if($source){$to=(int)$source['user_id'];if($to!=$uid&&q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND '.p_vis($to),[$id])->fetchColumn()&&p_notify($to,'pquote',$pk))array_unshift($targets,$to);}q('INSERT INTO mv_post_publish_attempts VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,$key,$pk]);q('DELETE FROM mv_post_drafts WHERE user_id=? AND client_key=?',[$uid,$key]);$db->commit();p_push_many($targets,['pk'=>$pk,'state'=>$publish>time()?'scheduled':'published']);

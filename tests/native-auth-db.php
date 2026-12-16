@@ -63,3 +63,9 @@ mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key
 fails(fn()=>mv_native_post_input('p_cmt_add',['pk'=>'AbCd1234567','body'=>'test','client_key'=>str_repeat('a',32),'parent'=>'-1']),400,'invalid nested comment parent');
 
 $z=mv_native_login(['username'=>'cleanup_test','name'=>'Cleanup','password'=>'password123'],true);$zu=(int)$z['account_id'];$live=mv_native_login(['username'=>'cleanup_test','password'=>'password123'],false);q('UPDATE mv_native_sessions SET exp=UNIX_TIMESTAMP()-1 WHERE access_h=?',[mv_native_hash($z['access_token'],'a')]);$dry=mv_native_cleanup(25,false);ok($dry['dry_run']&&$dry['candidates']>=1&&$dry['removed']===0,'native cleanup dry run');$applied=mv_native_cleanup(25,true);ok($applied['removed']>=1,'expired native session cleanup');ok(mv_native_access('Bearer '.$live['access_token'],(string)$zu)===$zu,'cleanup preserves live session');
+
+mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'Text','audience'=>1,'token'=>'']);
+fails(fn()=>mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'','audience'=>1,'token'=>'']),400,'empty post denied');
+fails(fn()=>mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'Text','audience'=>3,'token'=>'']),400,'unsupported audience denied');
+fails(fn()=>mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'Text','audience'=>1,'token'=>'../file']),400,'arbitrary stage token denied');
+fails(fn()=>mv_native_guard('p_up',$server,true),415,'native upload requires multipart');
