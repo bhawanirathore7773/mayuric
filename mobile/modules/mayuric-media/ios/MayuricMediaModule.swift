@@ -108,7 +108,7 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
   }
   override func viewDidLayoutSubviews(){super.viewDidLayoutSubviews();preview.frame=view.bounds;let y=view.bounds.height-view.safeAreaInsets.bottom-60;cancel.frame=CGRect(x:16,y:y,width:100,height:48);shutter.frame=CGRect(x:max(130,view.bounds.width-152),y:y,width:136,height:48)}
   @objc private func takePhoto(){
-    if finished||!shutter.isEnabled{return};shutter.isEnabled=false
+    if finished || !shutter.isEnabled{return};shutter.isEnabled=false
     let settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg]);output.capturePhoto(with:settings,delegate:self)
   }
   func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?){

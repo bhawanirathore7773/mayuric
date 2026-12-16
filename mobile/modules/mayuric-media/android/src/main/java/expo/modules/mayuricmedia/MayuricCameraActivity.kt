@@ -42,7 +42,7 @@ class MayuricCameraActivity : ComponentActivity() {
     if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera()
     else requestPermissions(arrayOf(Manifest.permission.CAMERA),34822)
   }
-  override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray){
+  override fun onRequestPermissionsResult(code:Int,permissions:Array<String>,results:IntArray){
     super.onRequestPermissionsResult(code,permissions,results)
     if(code==34822){if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED)startCamera() else fail(true)}
   }
