@@ -9,15 +9,17 @@ import {LibraryBrowser} from '../gallery/LibraryBrowser';
 import type {GalleryAsset} from '../gallery/model';
 import {inspectSource,retainStudioSource,releaseStudioSource,reconcileStudioSources} from './native';
 import {Timeline,TrimHandles} from './Timeline';
+import {OverlayCanvas,OverlayEditor} from './OverlayEditor';
+import {createLayer,updateLayer,moveLayer,deleteLayer,type Layer} from './overlays';
 import {previewDescriptor,locateTimeline,timelineSegments} from './timeline';
 import {addSources,canRetain,duration,edit,emptyProject,history,moveClip,redo,removeClip,retainedSources,splitClip,trimClip,undo,type History,type Project,type Source} from './model';
 
 type Props={session:ReturnType<typeof createSession>;account:string;origin:string;theme:Theme;onClose:()=>void;onSessionLost:()=>void};
 type Progress={ticket:number;positionMs:number;playing:boolean;ended:boolean};
-type PreviewProps={source:string;style?:ViewStyle;onProgress:(event:NativeSyntheticEvent<Progress>)=>void};
+type PreviewProps={source:string;editingPaused:boolean;style?:ViewStyle;onProgress:(event:NativeSyntheticEvent<Progress>)=>void};
 let nativeView:React.ComponentType<PreviewProps>|null=null;
-function Preview({source,onProgress}:{source:string;onProgress:PreviewProps['onProgress']}){
- try{if(!nativeView)nativeView=requireNativeView<PreviewProps>('MayuricStudio');const Player=nativeView;return <Player source={source} onProgress={onProgress} style={styles.preview}/>}
+function Preview({source,onProgress,editingPaused}:{source:string;onProgress:PreviewProps['onProgress'];editingPaused:boolean}){
+ try{if(!nativeView)nativeView=requireNativeView<PreviewProps>('MayuricStudio');const Player=nativeView;return <Player source={source} editingPaused={editingPaused} onProgress={onProgress} style={styles.preview}/>}
  catch{return <Text style={{color:'#fff'}}>Rebuild the native development client to preview clips.</Text>}
 }
 const message=(e:unknown)=>e instanceof Error?e.message:'Studio operation failed';
@@ -28,13 +30,20 @@ function Button({label,theme,onPress,disabled=false}:{label:string;theme:Theme;o
 export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:Props){
  const [h,setH]=useState<History>(()=>history()),[selected,setSelected]=useState<number|null>(null),[foreground,setForeground]=useState(AppState.currentState==='active'),[busy,setBusy]=useState(true),[browse,setBrowse]=useState(false),[error,setError]=useState(''),[start,setStart]=useState('0'),[end,setEnd]=useState('0'),[split,setSplit]=useState('0');
  const [position,setPosition]=useState(0),[command,setCommand]=useState({positionMs:0,ticket:0}),[interacting,setInteracting]=useState(false),[ended,setEnded]=useState(false);
+ const [layerId,setLayerId]=useState<number|null>(null),[overlayEditing,setOverlayEditing]=useState(false);
+ const overlayEditingRef=useRef(false);
  const positionRef=useRef(0),ticket=useRef(0),foregroundRef=useRef(AppState.currentState==='active');
  const state=useRef(h),mounted=useRef(true),locked=useRef(true),saving=useRef(false),saved=useRef(new Set<string>()),owned=useRef(new Map<string,Source>()),initialGeneration=useRef(session.snapshot()?.generation);
  const validSession=()=>{const current=session.snapshot();return !!current&&current.id===account&&current.generation===initialGeneration.current};
  function cleanup(keep:Set<string>){for(const handle of owned.current.keys())if(!keep.has(handle)){void releaseStudioSource(account,handle).catch(()=>{});owned.current.delete(handle)}}
  function seek(ms:number){const target=Math.max(0,Math.min(duration(state.current.present),Math.round(ms)));positionRef.current=target;setPosition(target);setEnded(false);setInteracting(false);setCommand({positionMs:target,ticket:++ticket.current})}
  function pauseInteraction(){setInteracting(true)}
- function progress(event:NativeSyntheticEvent<Progress>){const value=event.nativeEvent;if(value.ticket!==ticket.current||!foregroundRef.current||interacting||!validSession()||!Number.isFinite(value.positionMs))return;const ms=Math.max(0,Math.min(duration(state.current.present),Math.round(value.positionMs)));positionRef.current=ms;setPosition(ms);setEnded(value.ended===true);if(value.playing){const at=locateTimeline(state.current.present,ms);if(at)setSelected(at.id)}}
+ function overlayStart(){overlayEditingRef.current=true;setOverlayEditing(true)}
+ function overlayEnd(){overlayEditingRef.current=false;setOverlayEditing(false)}
+ function overlayChange(fn:(p:Project)=>Project){if(locked.current||!validSession())return;try{const next=fn(state.current.present),updated=edit(state.current,next);state.current=updated;setH(updated);setError('')}catch(e){failure(e)}}
+ function selectLayer(id:number,seekToLayer=true){const layer=state.current.present.layers?.find(l=>l.id===id);if(!layer)return;setLayerId(id);if(seekToLayer&&(positionRef.current<layer.startMs||positionRef.current>=layer.endMs))seek(layer.startMs)}
+ function addLayer(kind:Layer['kind'],text:string){overlayChange(p=>{const next=createLayer(p,kind,text,positionRef.current);const layer=next.layers?.at(-1);if(layer){setLayerId(layer.id);seek(layer.startMs)}return next})}
+ function progress(event:NativeSyntheticEvent<Progress>){const value=event.nativeEvent;if(value.ticket!==ticket.current||!foregroundRef.current||interacting||overlayEditingRef.current||!validSession()||!Number.isFinite(value.positionMs))return;const ms=Math.max(0,Math.min(duration(state.current.present),Math.round(value.positionMs)));positionRef.current=ms;setPosition(ms);setEnded(value.ended===true);if(value.playing){const at=locateTimeline(state.current.present,ms);if(at)setSelected(at.id)}}
  function commit(next:History){
   state.current=next;setH(next);seek(positionRef.current);const keep=retainedSources(next);for(const handle of saved.current)keep.add(handle);cleanup(keep);
  }
@@ -51,7 +60,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    if(checks.some(v=>!v)){setError('Some saved media is no longer available. Discard the draft before starting a new one.');commit(history(project));return}
    commit(history(project));setSelected(project.clips[0]?.id??null);
   }).catch(failure).finally(()=>{locked.current=false;if(mounted.current)setBusy(false)});
-  const sub=AppState.addEventListener('change',s=>{foregroundRef.current=s==='active';setForeground(s==='active');if(s==='active'&&mounted.current)seek(positionRef.current)});
+  const sub=AppState.addEventListener('change',s=>{foregroundRef.current=s==='active';setForeground(s==='active');if(s!=='active')overlayEnd();if(s==='active'&&mounted.current)seek(positionRef.current)});
   const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(!locked.current)onClose();return true});
   return()=>{mounted.current=false;sub.remove();back.remove();if(!saving.current)cleanup(saved.current)};
  },[account,origin,session,onClose]);
@@ -98,7 +107,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  return <View style={[styles.root,{backgroundColor:theme.bg}]}>
   <View style={styles.top}><Button theme={theme} label="Close" disabled={busy} onPress={onClose}/><Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>Reel Studio</Text><Button theme={theme} label="Save draft" disabled={busy||!p.clips.length} onPress={()=>{void persist()}}/></View>
   <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-   <View style={styles.stage}>{clip&&foreground&&!interacting&&!busy?<Preview source={previewDescriptor(p,account,command.positionMs,command.ticket)} onProgress={progress}/>:<Text style={{color:'#fff'}}>{clip?'Preview paused':'Add your first video clip'}</Text>}</View>
+   <View style={styles.stage}>{clip&&foreground&&!interacting&&!busy?<Preview source={previewDescriptor(p,account,command.positionMs,command.ticket)} onProgress={progress} editingPaused={overlayEditing}/>:<Text style={{color:'#fff'}}>{clip?'Preview paused':'Add your first video clip'}</Text>}<OverlayCanvas project={p} position={position} selected={layerId} active={foreground&&!!clip&&!busy} disabled={busy||interacting} onSelect={id=>selectLayer(id,false)} onStart={overlayStart} onEnd={overlayEnd} onTransform={(id,value)=>overlayChange(project=>updateLayer(project,id,value))}/></View>
    {ended&&<Button theme={theme} label="Replay from beginning" onPress={()=>seek(0)}/>}
    <Timeline project={p} account={account} theme={theme} selected={clip?.id??null} position={position} active={foreground&&!busy} onInteractionStart={pauseInteraction} onSeek={ms=>{const at=locateTimeline(p,ms);if(at)setSelected(at.id);seek(ms)}} onSelect={(id,ms)=>{setSelected(id);seek(ms)}}/>
    <View style={styles.row}><Button theme={theme} label="Browse gallery" disabled={busy} onPress={()=>setBrowse(true)}/><Button theme={theme} label="System picker" disabled={busy} onPress={()=>{void choose()}}/><Button theme={theme} label="Record clip" disabled={busy} onPress={()=>{void choose(true)}}/></View>
@@ -107,10 +116,11 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    <TrimHandles project={p} clip={clip} theme={theme} disabled={busy} onInteractionStart={pauseInteraction} onInteractionCancel={()=>seek(positionRef.current)} onTrim={(from,to)=>{change(()=>edit(state.current,trimClip(state.current.present,clip.id,from,to,account)));setInteracting(false)}}/>
    <View style={styles.row}>{([['Start',start,setStart],['End',end,setEnd],['Split at',split,setSplit]] as const).map(([label,value,set])=><View key={label} style={{flex:1,minWidth:80}}><Text style={{color:theme.muted}}>{label}</Text><TextInput accessibilityLabel={label+' seconds'} keyboardType="decimal-pad" editable={!busy} value={value} maxLength={8} onChangeText={set} style={[styles.input,{color:theme.text,borderColor:theme.line}]}/></View>)}</View>
    <View style={styles.row}><Button theme={theme} label="Apply trim" disabled={busy} onPress={()=>change(()=>edit(state.current,trimClip(state.current.present,clip.id,ms(start),ms(end),account)))}/><Button theme={theme} label="Split" disabled={busy} onPress={()=>change(()=>edit(state.current,splitClip(state.current.present,clip.id,ms(split),account)))}/><Button theme={theme} label="Move left" disabled={busy} onPress={()=>change(()=>edit(state.current,moveClip(state.current.present,clip.id,-1)))}/><Button theme={theme} label="Move right" disabled={busy} onPress={()=>change(()=>edit(state.current,moveClip(state.current.present,clip.id,1)))}/><Button theme={theme} label="Remove clip" disabled={busy} onPress={()=>change(()=>edit(state.current,removeClip(state.current.present,clip.id)))}/></View></>}
+   <OverlayEditor project={p} theme={theme} selected={layerId} disabled={busy} onSelect={selectLayer} onAdd={addLayer} onUpdate={(id,patch)=>overlayChange(project=>updateLayer(project,id,patch))} onMove={(id,delta)=>overlayChange(project=>moveLayer(project,id,delta))} onDelete={id=>{overlayChange(project=>deleteLayer(project,id));setLayerId(null)}}/>
    <Button theme={theme} label="Discard entire draft" disabled={busy} onPress={()=>{void persist(true)}}/>
    {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
    <Text style={{color:theme.muted}}>Local editing only. No upload or export. Save draft retains source media and editing metadata in private device storage. Unsaved changes are discarded when closed.</Text>
   </ScrollView>
  </View>
 }
-const styles=StyleSheet.create({root:{flex:1},top:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',padding:12,gap:6},title:{fontSize:18,fontWeight:'700'},content:{padding:12,gap:12},stage:{height:330,backgroundColor:'#000',alignItems:'center',justifyContent:'center'},preview:{width:'100%',height:'100%'},row:{flexDirection:'row',flexWrap:'wrap',gap:8},button:{borderWidth:1,borderRadius:8,minHeight:44,padding:9,justifyContent:'center'},clip:{borderWidth:2,borderRadius:8,padding:8,minHeight:60},input:{minHeight:44,borderWidth:1,borderRadius:8,padding:8}});
+const styles=StyleSheet.create({root:{flex:1},top:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',padding:12,gap:6},title:{fontSize:18,fontWeight:'700'},content:{padding:12,gap:12},stage:{width:'100%',maxWidth:360,aspectRatio:9/16,alignSelf:'center',overflow:'hidden',backgroundColor:'#000',alignItems:'center',justifyContent:'center'},preview:{width:'100%',height:'100%'},row:{flexDirection:'row',flexWrap:'wrap',gap:8},button:{borderWidth:1,borderRadius:8,minHeight:44,padding:9,justifyContent:'center'},clip:{borderWidth:2,borderRadius:8,padding:8,minHeight:60},input:{minHeight:44,borderWidth:1,borderRadius:8,padding:8}});

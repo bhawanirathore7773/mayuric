@@ -509,7 +509,7 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
   private val label=android.widget.TextView(context).apply{setTextColor(android.graphics.Color.WHITE);gravity=android.view.Gravity.CENTER}
   private var player:androidx.media3.exoplayer.ExoPlayer?=null
   private val handler=Handler(Looper.getMainLooper())
-  private var offsets=emptyList<Long>();private var total=0L;private var ticket=0
+  private var offsets=emptyList<Long>();private var total=0L;private var ticket=0;private var editingPaused=false
   private val onProgress by EventDispatcher()
   private val ticker=object:Runnable{override fun run(){
     val p=player?:return
@@ -544,9 +544,10 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
       instance.addListener(object:androidx.media3.common.Player.Listener{
         override fun onPlayerError(error:androidx.media3.common.PlaybackException){if(player===instance){stop();label.text="Timeline unavailable"}}
       })
-      instance.setMediaItems(media,index,target-starts[index]);instance.playWhenReady=false;instance.prepare();handler.post(ticker)
+      instance.setMediaItems(media,index,target-starts[index]);instance.playWhenReady=false;instance.prepare();playerView.useController=!editingPaused;handler.post(ticker)
     }catch(_:Exception){stop();label.text="Timeline unavailable"}
   }
+  fun setEditingPaused(value:Boolean){editingPaused=value;if(value){player?.pause();playerView.hideController()};playerView.useController=!value}
   fun stop(){handler.removeCallbacks(ticker);playerView.player=null;player?.release();player=null;offsets=emptyList();label.text=""}
   override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE)player?.pause()}
   override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
@@ -563,6 +564,7 @@ class MayuricStudioModule:Module(){
     View(MayuricStudioPreview::class){
       Events("onProgress")
       Prop("source"){view:MayuricStudioPreview,source:String->view.configure(source)}
+      Prop("editingPaused"){view:MayuricStudioPreview,value:Boolean->view.setEditingPaused(value)}
       OnViewDestroys{view:MayuricStudioPreview->view.stop()}
     }
   }

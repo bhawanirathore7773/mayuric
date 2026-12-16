@@ -663,7 +663,7 @@ public final class MayuricStudioPreview: ExpoView {
   private var endObserver:NSObjectProtocol?
   private var offsets=[ObjectIdentifier:Int]()
   private var total=0, ticket=0
-  private var ready=false,ended=false
+  private var ready=false,ended=false,editingPaused=false
   let onProgress=EventDispatcher()
   public required init(appContext:AppContext?=nil){
     super.init(appContext:appContext)
@@ -709,11 +709,12 @@ public final class MayuricStudioPreview: ExpoView {
       }
       message.text="Loading timeline…"
       player.seek(to:CMTime(value:Int64(target-starts[index]),timescale:1000),toleranceBefore:.zero,toleranceAfter:.zero){[weak self] ok in
-        DispatchQueue.main.async{guard let self=self,self.ticket==commandTicket,!self.offsets.isEmpty else{return};self.ready=ok;self.toggle.isEnabled=ok;self.message.text=ok ? nil:"Preview unavailable";self.report(target)}
+        DispatchQueue.main.async{guard let self=self,self.ticket==commandTicket,!self.offsets.isEmpty else{return};self.ready=ok;self.toggle.isEnabled=ok && !self.editingPaused;self.message.text=ok ? nil:"Preview unavailable";self.report(target)}
       }
     }catch{stop();message.text="Timeline unavailable"}
   }
-  @objc private func playPause(){guard ready,!ended else{return};if player.rate==0{player.play()}else{player.pause()}}
+  func setEditingPaused(_ value:Bool){editingPaused=value;if value{player.pause()};toggle.isEnabled=ready && !value && !ended}
+  @objc private func playPause(){guard ready,!ended,!editingPaused else{return};if player.rate==0{player.play()}else{player.pause()}}
   @objc private func background(){stop()}
   private func stop(){
     ready=false;ended=false;toggle.isEnabled=false;player.pause()
@@ -736,6 +737,7 @@ public class MayuricStudioModule:Module {
     View(MayuricStudioPreview.self){
       Events("onProgress")
       Prop("source") { (view:MayuricStudioPreview,source:String) in view.configure(source) }
+      Prop("editingPaused") { (view:MayuricStudioPreview,value:Bool) in view.setEditingPaused(value) }
     }
   }
 }
