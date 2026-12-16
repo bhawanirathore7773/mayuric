@@ -900,6 +900,7 @@ private final class StudioExportJob {
   private var files=[URL](),parts=[URL](),index=0
   private var clips=[[String:Any]](),layers=[StudioExportLayer](),effects:StudioEffects?,mix=[String:Any](),total=0,expected=0,cover=0,offset=0
   private var stageProgress=0
+  private var outputLimit:Int=100_000_000
   private let canvas=CGRect(x:0,y:0,width:720,height:1280)
   func matches(_ a:String,_ h:String)->Bool{return promise != nil && a==account && h==handle}
   func progress(_ a:String,_ h:String)->Int{
@@ -911,6 +912,7 @@ private final class StudioExportJob {
     do{
       guard raw.utf8.count<=16000,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let a=json["account"] as? String,let h=json["handle"] as? String,let c=json["clips"] as? [[String:Any]],(1...12).contains(c.count),let d=json["durationMs"] as? Int,let e=json["outputMs"] as? Int,(250...120000).contains(d),(125...240000).contains(e),let list=json["layers"] as? [[String:Any]],list.count<=8,let m=json["audio"] as? [String:Any] else{throw NativeRequestError.invalidRequest}
       let fx=try StudioEffects(json["effects"] as? [String:Any]);guard abs(Double(e)-Double(d)/Double(fx.speed))<=1 else{throw NativeRequestError.invalidRequest}
+      let mode=json["mode"] as? String ?? "local";guard ["local","publish"].contains(mode),mode != "publish" || e<=120000 else{throw NativeRequestError.invalidRequest};outputLimit=mode=="publish" ? 24_000_000:100_000_000
       var sum=0
       for clip in c{
         guard let source=clip["handle"] as? String,let from=clip["startMs"] as? Int,let to=clip["endMs"] as? Int,from>=0,to<=120000,to-from>=250 else{throw NativeRequestError.invalidRequest}
@@ -1002,7 +1004,8 @@ private final class StudioExportJob {
   }
   private func encode(_ composition:AVComposition,_ output:URL,video:AVVideoComposition?,audio:AVAudioMix?,done:@escaping ()->Void)throws{
     guard let task=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetHighestQuality),task.supportedFileTypes.contains(.mp4) else{throw NativeRequestError.invalidRequest}
-    task.outputURL=output;task.outputFileType = .mp4;task.videoComposition=video;task.audioMix=audio;task.shouldOptimizeForNetworkUse=true;session=task
+    task.outputURL=output;task.outputFileType = .mp4;task.videoComposition=video;task.audioMix=audio;task.shouldOptimizeForNetworkUse=true
+    if index==clips.count && outputLimit==24_000_000{task.fileLengthLimit=Int64(21_000_000)};session=task
     task.exportAsynchronously{[weak self] in DispatchQueue.main.async{
       guard let self=self,self.session===task,self.promise != nil else{return}
       guard task.status == .completed else{self.fail("Native MP4 encoding failed");return}
@@ -1012,8 +1015,8 @@ private final class StudioExportJob {
   private func complete(_ output:URL){
     do{
       let asset=AVURLAsset(url:output),seconds=CMTimeGetSeconds(asset.duration),bytes=(try FileManager.default.attributesOfItem(atPath:output.path)[.size] as? NSNumber)?.intValue ?? 0
-      guard let track=asset.tracks(withMediaType:.video).first,seconds.isFinite,bytes>0,bytes<=100_000_000,abs(seconds*1000-Double(expected))<=max(500,Double(expected)*0.015),Int(abs(track.naturalSize.width))==720,Int(abs(track.naturalSize.height))==1280,let description=track.formatDescriptions.first else{throw NativeRequestError.invalidRequest}
-      let format=description as! CMFormatDescription;guard CMFormatDescriptionGetMediaSubType(format)==kCMVideoCodecType_H264 else{throw NativeRequestError.invalidRequest}
+      guard let track=asset.tracks(withMediaType:.video).first,seconds.isFinite,bytes>0,bytes<=outputLimit,(outputLimit != 24_000_000 || seconds<=120),abs(seconds*1000-Double(expected))<=max(500,Double(expected)*0.015),Int(abs(track.naturalSize.width))==720,Int(abs(track.naturalSize.height))==1280,let description=track.formatDescriptions.first else{throw NativeRequestError.invalidRequest}
+      let format=description as! CMFormatDescription;guard CMFormatDescriptionGetMediaSubType(format)==kCMVideoCodecType_H264,asset.tracks(withMediaType:.audio).allSatisfy({track in track.formatDescriptions.allSatisfy{CMFormatDescriptionGetMediaSubType($0 as! CMFormatDescription)==kAudioFormatMPEG4AAC}}) else{throw NativeRequestError.invalidRequest}
       let generator=AVAssetImageGenerator(asset:asset);generator.appliesPreferredTrackTransform=true;generator.maximumSize=CGSize(width:360,height:640)
       let position=min(max(0,seconds-0.05),Double(cover)/1000/Double(effects?.speed ?? 1))
       let frame=try generator.copyCGImage(at:CMTime(seconds:position,preferredTimescale:1000),actualTime:nil)
@@ -1041,7 +1044,7 @@ public final class MayuricStudioPreview: ExpoView {
   private var clock:Any?
   private var endObserver:NSObjectProtocol?
   private var offsets=[ObjectIdentifier:Int]()
-  private var total=0, ticket=0
+  private var total=0, ticket=0, configuration=0
   private var ready=false,ended=false,editingPaused=false
   private var playbackSpeed:Float=1
   let onProgress=EventDispatcher()
@@ -1056,11 +1059,11 @@ public final class MayuricStudioPreview: ExpoView {
   }
   private func report(_ position:Int,_ finished:Bool=false){onProgress(["ticket":ticket,"positionMs":min(total,max(0,position)),"playing":player.rate != 0,"ended":finished])}
   func configure(_ raw:String){
-    stop()
+    stop();let generation=configuration
     do{
       guard raw.utf8.count<=4096,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let account=json["account"] as? String,let clips=json["clips"] as? [[String:Any]],(1...12).contains(clips.count),let seek=json["positionMs"] as? Int,let command=json["ticket"] as? Int,command>=0 else{throw NativeRequestError.invalidRequest}
       ticket=command
-      let effects=try StudioEffects(json["effects"] as? [String:Any]);playbackSpeed=effects.speed
+      let effects=try StudioEffects(json["effects"] as? [String:Any]);playbackSpeed=effects.speed;player.defaultRate=playbackSpeed
       let mix=json["audio"] as? [String:Any],originalVolume=mix?["originalVolume"] as? Int ?? 100,originalMuted=mix?["originalMuted"] as? Bool ?? false
       let tracks=mix?["tracks"] as? [[String:Any]] ?? []
       guard (0...100).contains(originalVolume),tracks.count<=3 else{throw NativeRequestError.invalidRequest}
@@ -1105,14 +1108,14 @@ public final class MayuricStudioPreview: ExpoView {
         guard player.canInsert(item,after:nil) else{throw NativeRequestError.invalidRequest};player.insert(item,after:nil)
       }
       let commandTicket=ticket
-      endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:items.last,queue:.main){[weak self] _ in guard let self=self,self.ticket==commandTicket else{return};self.ended=true;self.player.pause();self.report(self.total,true)}
+      endObserver=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:items.last,queue:.main){[weak self] _ in guard let self=self,self.ticket==commandTicket,self.configuration==generation else{return};self.ended=true;self.player.pause();self.report(self.total,true)}
       clock=player.addPeriodicTimeObserver(forInterval:CMTime(value:100,timescale:1000),queue:.main){[weak self] time in
         guard let self=self,let item=self.player.currentItem,let offset=self.offsets[ObjectIdentifier(item)],!self.ended else{return}
         let seconds=CMTimeGetSeconds(time);if seconds.isFinite{self.report(offset+Int(seconds*1000))}
       }
       message.text="Loading timeline…"
       player.seek(to:CMTime(value:Int64(target-starts[index]),timescale:1000),toleranceBefore:.zero,toleranceAfter:.zero){[weak self] ok in
-        DispatchQueue.main.async{guard let self=self,self.ticket==commandTicket,!self.offsets.isEmpty else{return};self.ready=ok;self.toggle.isEnabled=ok && !self.editingPaused;self.message.text=ok ? nil:"Preview unavailable";self.report(target)}
+        DispatchQueue.main.async{guard let self=self,self.ticket==commandTicket,self.configuration==generation,!self.offsets.isEmpty else{return};self.ready=ok;self.toggle.isEnabled=ok && !self.editingPaused;self.message.text=ok ? nil:"Preview unavailable";self.report(target)}
       }
     }catch{stop();message.text="Timeline unavailable"}
   }
@@ -1120,7 +1123,7 @@ public final class MayuricStudioPreview: ExpoView {
   @objc private func playPause(){guard ready,!ended,!editingPaused else{return};if player.rate==0{player.playImmediately(atRate:playbackSpeed)}else{player.pause()}}
   @objc private func background(){stop()}
   private func stop(){
-    ready=false;ended=false;toggle.isEnabled=false;player.pause()
+    configuration+=1;ready=false;ended=false;toggle.isEnabled=false;player.pause()
     if let clock=clock{player.removeTimeObserver(clock)};clock=nil
     if let endObserver=endObserver{NotificationCenter.default.removeObserver(endObserver)};endObserver=nil
     player.removeAllItems();offsets.removeAll();message.text=nil

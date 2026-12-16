@@ -8,12 +8,12 @@ export async function publishReel(session:UploadSession,d:ReelPublishDraft,inspe
  check(signal);
  // Resolve a lost commit response before touching local files or configuration.
  const before=receipt(await session.read('p_publish_status',{client_key:d.key},signal));check(signal);
- if(before.done)return before.pk;
+ if(before.done){progress(100,'Already published');return before.pk}
  if(before.state==='cancelled')throw Error('Attempt cancelled. Clear it before starting another.');
  const cfg=await session.read('p_config',{},signal);check(signal);
  if(cfg.enabled!==true||cfg.native_gallery!==true||cfg.reels!==true)throw Error('Native Reel publishing disabled on this server');
  const chunkSize=cfg.chunk_bytes;
- if(typeof chunkSize!=='number'||typeof cfg.video_bytes!=='number'||d.media.bytes>cfg.video_bytes||typeof cfg.video_seconds!=='number'||d.media.durationMs>cfg.video_seconds*1000)throw Error('Rendered video exceeds server limits');
+ if(typeof chunkSize!=='number'||typeof cfg.video_bytes!=='number'||!Number.isSafeInteger(cfg.video_bytes)||cfg.video_bytes<=0||d.media.bytes>cfg.video_bytes||typeof cfg.video_seconds!=='number'||!Number.isSafeInteger(cfg.video_seconds)||cfg.video_seconds<=0||d.media.durationMs>cfg.video_seconds*1000)throw Error('Rendered video exceeds server limits');
  chunkPlan(0,d.media.bytes,chunkSize);
  let status:Record<string,unknown>;
  try{status=await session.read('p_chunk_status',{token:d.token},signal)}
@@ -21,7 +21,7 @@ export async function publishReel(session:UploadSession,d:ReelPublishDraft,inspe
  check(signal);let state=validateUploadStatus(status,d.media.bytes,chunkSize);
  progress(Math.floor(state.offset/d.media.bytes*90),'Uploading video');
  if(!state.staged){
-  if(!sameMedia(await inspect(),d.media))throw Error('Saved media changed');
+  if(!sameMedia(await inspect(),d.media))throw Error('Saved media changed');check(signal);
   while(!state.complete){
    check(signal);const result=await session.write('p_chunk_put',{token:d.token,handle:d.media.handle,offset:state.offset,size:state.size,studio:true},signal);
    const next=chunkPlan(result.received,d.media.bytes,chunkSize);
@@ -35,7 +35,7 @@ export async function publishReel(session:UploadSession,d:ReelPublishDraft,inspe
  check(signal);progress(96,'Publishing Reel');
  await session.write('p_create',publishPayload(d),signal);
  check(signal);const final=receipt(await session.read('p_publish_status',{client_key:d.key},signal));check(signal);
- if(!final.done)throw Error('Publish unconfirmed; resume the same attempt');
+ if(!final.done||final.state==='cancelled')throw Error('Publish unconfirmed; resume the same attempt');
  progress(100,'Published');return final.pk;
 }
 export async function cancelReel(session:UploadSession,d:ReelPublishDraft,signal?:AbortSignal){

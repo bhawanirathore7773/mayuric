@@ -19,3 +19,5 @@ Pure project/descriptor/validation regression tests and source contracts are inc
 - verify output contains expected media tracks, no partial successful outputs, and original sources/drafts remain intact.
 
 Known constraints: preview and render use native platform fonts and effects; pixel parity is not yet certified. Android Media3 version-specific mixer/encoder support and iOS AVAssetExportSession codec choice require device validation. Very short or unsupported clips may fail native validation; no fallback silently drops edits. The iOS pipeline uses intermediate transcodes. Exported output is not yet exposed to the uploader or public photo gallery. Phase 5.7 will integrate durable publish/recovery and upload constraints. PWA and PHP remain unchanged.
+
+Phase 5.8: optional upload-ready mode targets 21 MB and requires <=24 MB/120 s final output. iOS requests a final AVAssetExportSession fileLengthLimit; Android requests duration-budgeted H.264 bitrate and 128 kbps AAC. This is best-effort encoding with strict validation, not a guarantee of successful compression on every device. High-quality local mode retains original limits. See PHASE5-ACCEPTANCE.md.

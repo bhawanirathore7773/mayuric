@@ -1,6 +1,6 @@
 import {requireOptionalNativeModule} from 'expo';
 import {validSource,type Source,type Project} from './model';
-import {exportDescriptor,validExportResult,validExportProgress,type ExportResult} from './export';
+import {exportDescriptor,validExportResult,validExportProgress,type ExportResult,type ExportMode} from './export';
 import {outputDuration} from './effects';
 import {validPublishMedia,publishableExport,type PublishMedia} from './publishModel';
 import {validAudioSource,type AudioSource,type MusicId} from './audio';
@@ -16,8 +16,10 @@ export async function retainStudioSource(account:string,handle:string){await bri
 export async function releaseStudioSource(account:string,handle:string){await bridge().releaseSource(account,handle)}
 export async function reconcileStudioSources(account:string,handles:string[]){await bridge().reconcileSources(account,handles)}
 export async function purgeStudioSources(){const module=requireOptionalNativeModule<Bridge>('MayuricStudio');if(module?.reconcileSources)await module.reconcileSources('1',[])}
+let thumbnailQueue:Promise<unknown>=Promise.resolve();
 export async function frameThumbnails(account:string,handle:string,times:number[]):Promise<string[]>{
- const value=await bridge().frameThumbnails(account,handle,times);
+ const task=thumbnailQueue.then(()=>bridge().frameThumbnails(account,handle,times));thumbnailQueue=task.catch(()=>{});
+ const value=await task;
  if(!Array.isArray(value)||value.length!==times.length||!value.every(v=>typeof v==='string'&&(v===''||v.length<=134000&&/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(v))))throw Error('Invalid frame response');
  return value;
 }
@@ -34,7 +36,7 @@ export async function reconcileAudioFiles(account:string,handles:string[]){await
 export async function purgeAudioFiles(){const module=requireOptionalNativeModule<Bridge>('MayuricStudio');if(module?.reconcileAudio)await module.reconcileAudio('1',[])}
 
 function exportBridge(){const module=bridge();if(!module.exportStudio)throw Error('Rebuild the native development client for export');return module}
-export async function exportStudio(p:Project,account:string,handle:string):Promise<ExportResult>{const value=await exportBridge().exportStudio(exportDescriptor(p,account,handle));if(!validExportResult(value,account,handle,outputDuration(p))){await releaseExport(account,handle).catch(()=>{});throw Error('Export output did not pass validation')}return value}
+export async function exportStudio(p:Project,account:string,handle:string,mode:ExportMode='local'):Promise<ExportResult>{const value=await exportBridge().exportStudio(exportDescriptor(p,account,handle,mode));if(!validExportResult(value,account,handle,outputDuration(p),mode)){await releaseExport(account,handle).catch(()=>{});throw Error('Export output did not pass validation')}return value}
 export async function exportProgress(account:string,handle:string){const value=await exportBridge().exportProgress(account,handle);return validExportProgress(value)?value:0}
 export async function cancelExport(account:string,handle:string){await exportBridge().cancelExport(account,handle)}
 export async function releaseExport(account:string,handle:string){await exportBridge().releaseExport(account,handle)}

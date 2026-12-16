@@ -15,7 +15,7 @@ import {AudioEditor} from './AudioEditor';
 import {EffectsEditor} from './EffectsEditor';
 import {coverAt,updateEffects} from './effects';
 import {exportStudio,exportProgress,cancelExport,releaseExport} from './native';
-import type {ExportResult} from './export';
+import type {ExportResult,ExportMode} from './export';
 import {ReelPublisher} from './ReelPublisher';
 import {addAudio,editAudio,originalAudio,removeAudio,retainedAudio,type AudioSource,type MusicId} from './audio';
 import {createMusic,inspectAudio,microphonePermission,startVoice,stopVoice,cancelVoice,releaseAudio,reconcileAudioFiles} from './native';
@@ -43,7 +43,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  const overlayEditingRef=useRef(false);
  const [exporting,setExporting]=useState(false),[exportPercent,setExportPercent]=useState(0),[rendered,setRendered]=useState<ExportResult|null>(null);
  const [publishOpen,setPublishOpen]=useState(false),publishOpenRef=useRef(false);
- function openPublisher(){publishOpenRef.current=true;setPublishOpen(true)}
+ function openPublisher(){if(locked.current||!validSession())return;publishOpenRef.current=true;setPublishOpen(true)}
  function closePublisher(){publishOpenRef.current=false;setPublishOpen(false)}
  const exportJob=useRef<string|null>(null),exportResult=useRef<ExportResult|null>(null),exportTimer=useRef<ReturnType<typeof setInterval>|null>(null);
  const [recording,setRecording]=useState(false),voice=useRef<{handle:string;position:number}|null>(null),voiceStarting=useRef(false),audioSaved=useRef(new Set<string>()),audioOwned=useRef(new Set<string>());
@@ -119,8 +119,11 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    if(!discard)for(const source of project.sources){const actual=await inspectSource(account,source.handle);if(actual.bytes!==source.bytes||actual.durationMs!==source.durationMs)throw Error('Source changed or unavailable')}
    if(!discard)for(const track of project.audio?.tracks??[])await inspectAudio(account,track);
    await writeStudioDraft(session,origin,account,project);
-   audioSaved.current=new Set(project.audio?.tracks.map(t=>t.handle)??[]);await reconcileAudioFiles(account,[...audioSaved.current]);cleanupAudio(audioSaved.current);
-   saved.current=new Set(project.sources.map(s=>s.handle));await reconcileStudioSources(account,[...saved.current]);cleanup(saved.current);
+   // Both retained sets must change before either cleanup can fail.
+   audioSaved.current=new Set(project.audio?.tracks.map(t=>t.handle)??[]);saved.current=new Set(project.sources.map(s=>s.handle));
+   if(!validSession())throw Error('Account changed');
+   await reconcileAudioFiles(account,[...audioSaved.current]);cleanupAudio(audioSaved.current);
+   if(!validSession())throw Error('Account changed');await reconcileStudioSources(account,[...saved.current]);cleanup(saved.current);
    if(mounted.current)onClose();
   }catch(e){failure(e)}
   finally{saving.current=false;locked.current=false;if(!mounted.current){cleanup(saved.current);cleanupAudio(audioSaved.current)}else setBusy(false)}
@@ -166,7 +169,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  function invalidateExport(){const previous=exportResult.current;exportResult.current=null;if(previous)void releaseExport(account,previous.handle).catch(()=>{});if(mounted.current)setRendered(null)}
  function stopExportTimer(){if(exportTimer.current!==null){clearInterval(exportTimer.current);exportTimer.current=null}}
  async function cancelRendering(){const handle=exportJob.current;if(!handle)return;try{await cancelExport(account,handle)}catch{}}
- async function renderVideo(){
+ async function renderVideo(mode:ExportMode='publish'){
   if(locked.current||!validSession()||!foregroundRef.current)return;
   locked.current=true;setBusy(true);setExporting(true);setExportPercent(0);setError('');invalidateExport();
   let handle:string|undefined;
@@ -175,7 +178,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    if(!mounted.current||!validSession()||!foregroundRef.current)throw Error('Export cancelled');
    exportJob.current=handle;const current=handle;
    exportTimer.current=setInterval(()=>{void exportProgress(account,current).then(value=>{if(mounted.current&&exportJob.current===current)setExportPercent(old=>Math.max(old,value))}).catch(()=>{})},350);
-   const result=await exportStudio(state.current.present,account,handle);
+   const result=await exportStudio(state.current.present,account,handle,mode);
    if(!mounted.current||!validSession()||!foregroundRef.current){await releaseExport(account,handle);throw Error('Export cancelled')}
    exportResult.current=result;setRendered(result);setExportPercent(100);
   }catch(e){if(handle)void releaseExport(account,handle).catch(()=>{});failure(e)}
@@ -190,7 +193,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
   <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
    <View style={styles.stage}>{clip&&foreground&&!interacting&&!busy?<Preview source={previewDescriptor(p,account,command.positionMs,command.ticket)} onProgress={progress} editingPaused={overlayEditing}/>:<Text style={{color:'#fff'}}>{clip?'Preview paused':'Add your first video clip'}</Text>}<OverlayCanvas project={p} position={position} selected={layerId} active={foreground&&!!clip&&!busy} disabled={busy||interacting} onSelect={id=>selectLayer(id,false)} onStart={overlayStart} onEnd={overlayEnd} onTransform={(id,value)=>overlayChange(project=>updateLayer(project,id,value))}/></View>
    {ended&&<Button theme={theme} label="Replay from beginning" onPress={()=>seek(0)}/>}
-   <Timeline project={p} account={account} theme={theme} selected={clip?.id??null} position={position} active={foreground&&!busy} onInteractionStart={pauseInteraction} onSeek={ms=>{const at=locateTimeline(p,ms);if(at)setSelected(at.id);seek(ms)}} onSelect={(id,ms)=>{setSelected(id);seek(ms)}}/>
+   <Timeline project={p} account={account} theme={theme} selected={clip?.id??null} position={position} active={foreground&&!busy} disabled={busy} onInteractionStart={pauseInteraction} onSeek={ms=>{const at=locateTimeline(p,ms);if(at)setSelected(at.id);seek(ms)}} onSelect={(id,ms)=>{setSelected(id);seek(ms)}}/>
    <View style={styles.row}><Button theme={theme} label="Browse gallery" disabled={busy} onPress={()=>setBrowse(true)}/><Button theme={theme} label="System picker" disabled={busy} onPress={()=>{void choose()}}/><Button theme={theme} label="Record clip" disabled={busy} onPress={()=>{void choose(true)}}/></View>
    <View style={styles.row}><Button theme={theme} label="Undo" disabled={busy||!h.past.length} onPress={()=>change(()=>undo(state.current))}/><Button theme={theme} label="Redo" disabled={busy||!h.future.length} onPress={()=>change(()=>redo(state.current))}/></View>
    {clip&&<><Text style={{color:theme.text,fontWeight:'700'}}>Trim / split selected clip (seconds from source start)</Text>
@@ -201,7 +204,8 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    <AudioEditor project={p} position={position} theme={theme} disabled={busy} recording={recording} onMusic={id=>{void music(id)}} onStart={()=>{void beginRecording()}} onStop={()=>{void finishRecording()}} onCancel={()=>{void cancelRecording()}} onOriginal={(v,m)=>change(()=>edit(state.current,originalAudio(state.current.present,account,v,m)))} onEdit={(handle,patch)=>change(()=>edit(state.current,editAudio(state.current.present,account,handle,patch)))} onRemove={handle=>change(()=>edit(state.current,removeAudio(state.current.present,handle)))} onSeek={seek}/>
    <OverlayEditor project={p} theme={theme} selected={layerId} disabled={busy} onSelect={selectLayer} onAdd={addLayer} onUpdate={(id,patch)=>overlayChange(project=>updateLayer(project,id,patch))} onMove={(id,delta)=>overlayChange(project=>moveLayer(project,id,delta))} onDelete={id=>{overlayChange(project=>deleteLayer(project,id));setLayerId(null)}}/>
    <Text accessibilityRole="header" style={{color:theme.text,fontWeight:'700'}}>Local MP4 export</Text>
-   {exporting?<><Text accessibilityRole="progressbar" accessibilityValue={{min:0,max:100,now:exportPercent}} style={{color:theme.text}}>Exporting · {exportPercent}%</Text><View style={{height:6,backgroundColor:theme.line,borderRadius:4}}><View style={{height:6,width:`${exportPercent}%` as const,backgroundColor:theme.accent,borderRadius:4}}/></View><Button theme={theme} label="Cancel export" onPress={()=>{void cancelRendering()}}/></>:<Button theme={theme} label="Render MP4 locally" disabled={busy||!p.clips.length} onPress={()=>{void renderVideo()}}/>}
+   {exporting?<><Text accessibilityRole="progressbar" accessibilityValue={{min:0,max:100,now:exportPercent}} style={{color:theme.text}}>Exporting · {exportPercent}%</Text><View style={{height:6,backgroundColor:theme.line,borderRadius:4}}><View style={{height:6,width:`${exportPercent}%` as const,backgroundColor:theme.accent,borderRadius:4}}/></View><Button theme={theme} label="Cancel export" onPress={()=>{void cancelRendering()}}/></>:<Button theme={theme} label="Render upload-ready MP4 (24 MB limit)" disabled={busy||!p.clips.length} onPress={()=>{void renderVideo('publish')}}/>}
+   {!exporting&&<Button theme={theme} label="Render high-quality local MP4" disabled={busy||!p.clips.length} onPress={()=>{void renderVideo('local')}}/>}
    {rendered&&<><Image accessibilityLabel="Rendered Reel cover" source={{uri:rendered.cover}} style={{width:108,height:192,borderRadius:8}} resizeMode="contain"/><Text style={{color:theme.text}}>Validated MP4 · {rendered.width}×{rendered.height} · {(rendered.durationMs/1000).toFixed(2)}s · {(rendered.bytes/1000000).toFixed(2)} MB</Text><Button theme={theme} label="Delete rendered output" disabled={busy} onPress={invalidateExport}/></>}
    <Button theme={theme} label={rendered?'Continue to Reel publishing':'Recover pending Reel publishing'} disabled={busy} onPress={openPublisher}/>
    <Button theme={theme} label="Discard entire draft" disabled={busy} onPress={()=>{void persist(true)}}/>

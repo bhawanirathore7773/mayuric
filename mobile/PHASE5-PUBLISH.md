@@ -11,3 +11,5 @@ The small SecureStore recovery record binds origin, account, immutable caption/a
 
 ## Verification
 Mock pipeline tests cover scope, limits, new chunks, offset recovery, lost commit response, already-staged recovery, disabled flags, digest mismatch, pause and cancel ordering. Source tests verify integration. Real-device/QA tests still required: actual native render and upload, app termination/restart, expired server token, storage failure, account switch, offline pause, token refresh, private audience visibility, poster parity, server idempotency under concurrent retry, server feature flags and quota. SecureStore platform limits remain explicit errors. If server commit succeeds but local clearing fails, receipt-first retry avoids duplicates. Uncertain network requests may complete server-side; pause never promises rollback. No claim of deployment or production certification.
+
+Phase 5.8: upload-ready rendering is now exposed in Studio; server limits are validated as positive safe integers. Explicit high-quality local output remains available. All physical-device and staging acceptance gates are tracked in PHASE5-ACCEPTANCE.md.

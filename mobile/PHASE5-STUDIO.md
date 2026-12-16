@@ -40,3 +40,6 @@ Run all native and website CI. On real devices test video-only/mixed selection, 
 
 ## Phase 5.7 — native publishing candidate
 See PHASE5-PUBLISH.md for immutable durable upload bundles, receipt-first retry, caption/audience and cancellation. Existing native server limits are 24 MB and 120 seconds. No deployment.
+
+## Phase 5.8 — verification and hardening
+See PHASE5-ACCEPTANCE.md. Upload-ready and local quality render modes, busy-state and decoder controls, A/V seek and stale callback hardening, failure-tolerant logout cleanup, server-limit validation, and additional regression coverage. Physical-device and CI gates remain outstanding.

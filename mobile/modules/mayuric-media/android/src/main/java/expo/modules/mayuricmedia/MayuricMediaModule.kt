@@ -647,9 +647,9 @@ private class StudioAudioTrack(val player:android.media.MediaPlayer,val start:Lo
       val active=!muted&&volume>0&&position>=start&&position<start+end-begin
       if(!active||!playing){if(player.isPlaying)player.pause();return}
       val target=(begin+position-start).toInt()
-      if(kotlin.math.abs(player.currentPosition-target)>180&&!seeking){seeking=true;if(Build.VERSION.SDK_INT>=26)player.seekTo(target.toLong(),android.media.MediaPlayer.SEEK_CLOSEST) else player.seekTo(target)}
+      if(kotlin.math.abs(player.currentPosition-target)>180&&!seeking){if(player.isPlaying)player.pause();seeking=true;if(Build.VERSION.SDK_INT>=26)player.seekTo(target.toLong(),android.media.MediaPlayer.SEEK_CLOSEST) else player.seekTo(target)}
       if(!seeking&&!player.isPlaying){if(Build.VERSION.SDK_INT>=23)player.playbackParams=android.media.PlaybackParams().setSpeed(speed).setPitch(1f);player.start()}
-    }catch(_:Exception){}
+    }catch(_:Exception){seeking=false;try{if(player.isPlaying)player.pause()}catch(_:Exception){}}
   }
   fun close(){try{player.release()}catch(_:Exception){}}
 }
@@ -858,6 +858,8 @@ private class StudioExportJob{
       val clips=json.getJSONArray("clips");val total=json.getLong("durationMs");val expected=json.getLong("outputMs")
       require(clips.length() in 1..12&&total in 250L..120000L&&expected in 125L..240000L)
       val effects=StudioEffects.parse(json.optJSONObject("effects"));require(kotlin.math.abs(expected-total/effects.speed)<=1f)
+      val mode=json.optString("mode","local");require(mode in listOf("local","publish")&&(mode!="publish"||expected<=120000L));val limit=if(mode=="publish")24_000_000L else 100_000_000L
+      val bitrate=(21_000_000L*8000/expected-192000).coerceIn(600000L,6000000L).toInt()
       val cover=json.getJSONObject("effects").getLong("coverMs");require(cover in 0 until total)
       val layers=json.getJSONArray("layers");require(layers.length()<=8)
       val overlays=(0 until layers.length()).map{ExportOverlay.parse(layers.getJSONObject(it),total)}
@@ -908,21 +910,24 @@ private class StudioExportJob{
       val file=studioExportFile(context,a,h);require(!file.exists())
       (studioExportDirectory(context).listFiles()?:throw IllegalStateException("Storage unavailable")).forEach{require(it.delete())}
       account=a;handle=h;promise=reply;output=file;owner=lifecycle;lifecycle.lifecycle.addObserver(observer)
-      val task=Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).setPortraitEncodingEnabled(true)
-        .addListener(object:Transformer.Listener{
-          override fun onCompleted(composition:Composition,exportResult:ExportResult){if(matches(a,h))complete(file,expected,cover,effects.speed)}
+      val builder=Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).setPortraitEncodingEnabled(true)
+      if(mode=="publish")builder.setEncoderFactory(androidx.media3.transformer.DefaultEncoderFactory.Builder(context)
+        .setRequestedVideoEncoderSettings(androidx.media3.transformer.VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+        .setRequestedAudioEncoderSettings(androidx.media3.transformer.AudioEncoderSettings.Builder().setBitrate(128000).build()).setEnableFallback(true).build())
+      val task=builder.addListener(object:Transformer.Listener{
+          override fun onCompleted(composition:Composition,exportResult:ExportResult){if(matches(a,h))complete(file,expected,cover,effects.speed,limit)}
           override fun onError(composition:Composition,exportResult:ExportResult,exportException:ExportException){if(matches(a,h))fail("Native MP4 encoding failed")}
         }).build()
       transformer=task;val started=android.os.SystemClock.elapsedRealtime()
-      val monitor=object:Runnable{override fun run(){if(!matches(a,h))return;if(file.length()>100_000_000L||android.os.SystemClock.elapsedRealtime()-started>600000L){cancel();return};main.postDelayed(this,500)}}
+      val monitor=object:Runnable{override fun run(){if(!matches(a,h))return;if(file.length()>limit||android.os.SystemClock.elapsedRealtime()-started>600000L){cancel();return};main.postDelayed(this,500)}}
       watchdog=monitor;main.postDelayed(monitor,500);task.start(composition,file.absolutePath)
     }catch(_:Exception){if(promise===reply)fail("Invalid export or unsupported media")else reply.reject("EXPORT_FAILED","Invalid export or unsupported media",null)}
   }
-  private fun complete(file:File,expected:Long,cover:Long,speed:Float){
+  private fun complete(file:File,expected:Long,cover:Long,speed:Float,limit:Long){
     try{
-      val bytes=file.length();require(bytes in 1L..100_000_000L)
+      val bytes=file.length();require(bytes in 1L..limit)
       val extractor=android.media.MediaExtractor()
-      try{extractor.setDataSource(file.absolutePath);require((0 until extractor.trackCount).any{extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)=="video/avc"})}finally{extractor.release()}
+      try{extractor.setDataSource(file.absolutePath);val mimes=(0 until extractor.trackCount).map{extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)};require(mimes.contains("video/avc")&&mimes.filter{it?.startsWith("audio/")==true}.all{it=="audio/mp4a-latm"})}finally{extractor.release()}
       val retriever=MediaMetadataRetriever()
       val result=try{
         retriever.setDataSource(file.absolutePath)
@@ -931,7 +936,7 @@ private class StudioExportJob{
         val h=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?:0
         val rotation=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?:0
         val width=if(rotation%180!=0)h else w;val height=if(rotation%180!=0)w else h
-        require(width==720&&height==1280&&duration>0&&kotlin.math.abs(duration-expected)<=maxOf(500.0,expected*.015))
+        require(width==720&&height==1280&&duration>0&&(limit!=24_000_000L||duration<=120000L)&&kotlin.math.abs(duration-expected)<=maxOf(500.0,expected*.015))
         val time=minOf(maxOf(0L,duration-50),(cover/speed).toLong())*1000
         val bitmap=if(Build.VERSION.SDK_INT>=27)retriever.getScaledFrameAtTime(time,MediaMetadataRetriever.OPTION_CLOSEST,360,640) else retriever.getFrameAtTime(time,MediaMetadataRetriever.OPTION_CLOSEST)
         requireNotNull(bitmap)
