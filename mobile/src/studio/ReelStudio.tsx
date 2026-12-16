@@ -133,7 +133,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    const at=positionRef.current,maxMs=duration(state.current.present)-at;if(maxMs<250)throw Error('Choose an earlier playhead');
    await microphonePermission();
    if(!mounted.current||!validSession()||!foregroundRef.current)throw Error('Recording cancelled');
-   const handle=await nativeAttemptKey();if(!mounted.current||!validSession()||!foregroundRef.current)throw Error('Recording cancelled');
+   const handle=account+'_'+await nativeAttemptKey();if(!mounted.current||!validSession()||!foregroundRef.current)throw Error('Recording cancelled');
    voice.current={handle,position:at};await startVoice(account,handle,maxMs);
    if(voice.current?.handle!==handle||!mounted.current||!validSession()||!foregroundRef.current){await cancelVoice(account,handle);throw Error('Recording cancelled')}
    setRecording(true);

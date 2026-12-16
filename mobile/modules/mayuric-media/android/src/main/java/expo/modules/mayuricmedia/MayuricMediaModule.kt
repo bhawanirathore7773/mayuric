@@ -558,7 +558,7 @@ private class StudioVoice{
   private val main=Handler(Looper.getMainLooper())
   private var recorder:android.media.MediaRecorder?=null
   private var file:File?=null
-  private var account="",handle=""
+  private var account="";private var handle=""
   private var timeout:Runnable?=null
   private var owner:androidx.lifecycle.LifecycleOwner?=null
   private val observer=object:androidx.lifecycle.DefaultLifecycleObserver{
