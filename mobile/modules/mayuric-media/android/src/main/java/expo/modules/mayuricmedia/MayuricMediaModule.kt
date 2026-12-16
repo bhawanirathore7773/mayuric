@@ -388,13 +388,17 @@ class MayuricMediaModule : Module() {
       if(method=="POST"&&action in setOf("p_chunk_put","p_chunk_finish")){
         val input=JSONObject(requireNotNull(body));val handle=input.getString("handle");val token=input.getString("token")
         require(handle.startsWith(headers["X-Mayuric-Account"]+"_")&&Regex("[a-f0-9]{32}").matches(token))
-        val file=assetFile(ctx,"source",handle);require(file.isFile&&file.length() in 1L..24_000_000L)
+        val isStudio=input.optBoolean("studio",false);val account=requireNotNull(headers["X-Mayuric-Account"])
+        val file=if(isStudio)publishFile(ctx,account,handle,false) else assetFile(ctx,"source",handle);require(file.isFile&&file.length() in 1L..24_000_000L)
         val multipart=MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("token",token)
         if(action=="p_chunk_put"){
           val offset=input.getLong("offset");val size=input.getInt("size");require(offset>=0&&offset<file.length()&&size in 1..524288&&offset+size<=file.length())
           val bytes=ByteArray(size);RandomAccessFile(file,"r").use{it.seek(offset);it.readFully(bytes)}
           multipart.addFormDataPart("offset",offset.toString()).addFormDataPart("chunk","chunk.bin",bytes.toRequestBody("application/octet-stream".toMediaType()))
-        }else multipart.addFormDataPart("poster","poster.jpg",galleryPoster(ctx,"source",handle).toRequestBody("image/jpeg".toMediaType()))
+        }else{
+          val poster=if(isStudio){val cover=publishFile(ctx,account,handle,true);require(cover.isFile&&cover.length() in 1L..512000L);cover.readBytes()}else galleryPoster(ctx,"source",handle)
+          require(poster.isNotEmpty()&&poster.size<=512000);multipart.addFormDataPart("poster","poster.jpg",poster.toRequestBody("image/jpeg".toMediaType()))
+        }
         builder.removeHeader("Content-Type");builder.post(multipart.build())
       }else if (method == "POST" && action=="p_up") {
         val input=JSONObject(requireNotNull(body))
@@ -728,6 +732,60 @@ private fun studioExportDirectory(context:Context):File=File(context.cacheDir,"m
 private fun studioExportFile(context:Context,account:String,handle:String):File{
   studioHandle(account,handle);return File(studioExportDirectory(context),handle+".mp4")
 }
+
+private val publishMediaLock=Any()
+private fun publishMediaRoot(context:Context):File=File(context.noBackupFilesDir,"mayuric-reel-publish-v1").also{require(it.isDirectory||it.mkdirs())}
+private fun publishMediaDirectory(context:Context,account:String,handle:String):File{studioHandle(account,handle);return File(publishMediaRoot(context),handle)}
+private fun publishFile(context:Context,account:String,handle:String,cover:Boolean):File=File(publishMediaDirectory(context,account,handle),if(cover)"cover.jpg" else "video.mp4")
+private fun publishDigest(file:File):String{
+  val hash=java.security.MessageDigest.getInstance("SHA-256")
+  file.inputStream().use{input->val buffer=ByteArray(65536);while(true){val n=input.read(buffer);if(n<0)break;hash.update(buffer,0,n)}}
+  return hash.digest().joinToString(""){String.format(java.util.Locale.ROOT,"%02x",it.toInt() and 255)}
+}
+private fun inspectPublishMedia(context:Context,account:String,handle:String):Map<String,Any>{
+  val video=publishFile(context,account,handle,false);val cover=publishFile(context,account,handle,true)
+  require(video.isFile&&video.length() in 1L..24_000_000L&&cover.isFile&&cover.length() in 1L..512000L)
+  val extractor=android.media.MediaExtractor()
+  try{extractor.setDataSource(video.absolutePath);require((0 until extractor.trackCount).any{extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)=="video/avc"})}finally{extractor.release()}
+  val meta=MediaMetadataRetriever()
+  val duration=try{
+    meta.setDataSource(video.absolutePath)
+    val ms=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+    val w=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?:0
+    val h=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?:0
+    val rotation=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?:0
+    require(ms in 125L..120000L&&(if(rotation%180!=0)h else w)==720&&(if(rotation%180!=0)w else h)==1280);ms
+  }finally{meta.release()}
+  val options=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeFile(cover.absolutePath,options)
+  require(options.outMimeType=="image/jpeg"&&options.outWidth in 1..1280&&options.outHeight in 1..1280)
+  return mapOf("handle" to handle,"bytes" to video.length().toInt(),"durationMs" to duration,"sha256" to publishDigest(video),"coverSha256" to publishDigest(cover))
+}
+private fun preparePublishMedia(context:Context,account:String,handle:String,cover:String):Map<String,Any> = synchronized(publishMediaLock){
+  val source=studioExportFile(context,account,handle);val root=publishMediaRoot(context);val destination=publishMediaDirectory(context,account,handle)
+  if(destination.isDirectory)return@synchronized inspectPublishMedia(context,account,handle)
+  val prefix="data:image/jpeg;base64,"
+  require(source.isFile&&source.length() in 1L..24_000_000L&&cover.startsWith(prefix)&&cover.length<=682700)
+  val data=Base64.decode(cover.substring(prefix.length),Base64.NO_WRAP);require(data.size in 1..512000)
+  val files=root.listFiles()?:throw IllegalStateException("Storage unavailable")
+  files.filter{it.name.endsWith(".tmp")}.forEach{require(it.deleteRecursively())}
+  require(root.listFiles()?.isEmpty()==true)
+  val temp=File(root,handle+".tmp");require(temp.mkdir())
+  try{
+    val movie=File(temp,"video.mp4")
+    source.inputStream().use{input->java.io.FileOutputStream(movie).use{out->input.copyTo(out);out.fd.sync()}}
+    require(movie.length()==source.length())
+    java.io.FileOutputStream(File(temp,"cover.jpg")).use{out->out.write(data);out.fd.sync()}
+    require(temp.renameTo(destination));inspectPublishMedia(context,account,handle)
+  }catch(e:Exception){destination.deleteRecursively();throw e}
+  finally{temp.deleteRecursively()}
+}
+private fun releasePublishMedia(context:Context,account:String,handle:String)=synchronized(publishMediaLock){
+  val dir=publishMediaDirectory(context,account,handle);require(!dir.exists()||dir.deleteRecursively());Unit
+}
+private fun purgePublishMedia(context:Context)=synchronized(publishMediaLock){
+  (publishMediaRoot(context).listFiles()?:throw IllegalStateException("Storage unavailable")).forEach{require(it.deleteRecursively())}
+}
+
 private data class ExportOverlay(val start:Long,val end:Long,val text:String,val sticker:Boolean,val font:String,val color:Int,val background:Int,val x:Float,val y:Float,val scale:Float,val rotation:Float){
   companion object{
     fun parse(raw:JSONObject,total:Long):ExportOverlay{
@@ -899,6 +957,10 @@ class MayuricStudioModule:Module(){
   private val ctx:Context get()=requireNotNull(appContext.reactContext)
   override fun definition()=ModuleDefinition{
     Name("MayuricStudio")
+    AsyncFunction("preparePublishMedia"){account:String,handle:String,cover:String->preparePublishMedia(ctx,account,handle,cover)}
+    AsyncFunction("inspectPublishMedia"){account:String,handle:String->inspectPublishMedia(ctx,account,handle)}
+    AsyncFunction("releasePublishMedia"){account:String,handle:String->releasePublishMedia(ctx,account,handle)}
+    AsyncFunction("purgePublishMedia"){purgePublishMedia(ctx)}
     AsyncFunction("exportStudio"){raw:String,promise:Promise->exporter.start(ctx,appContext.currentActivity,raw,promise)}.runOnQueue(Queues.MAIN)
     AsyncFunction("exportProgress"){account:String,handle:String->exporter.progress(account,handle)}.runOnQueue(Queues.MAIN)
     AsyncFunction("cancelExport"){account:String,handle:String->if(exporter.matches(account,handle))exporter.cancel();Unit}.runOnQueue(Queues.MAIN)

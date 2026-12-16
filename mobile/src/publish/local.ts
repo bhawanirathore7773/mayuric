@@ -2,10 +2,11 @@ import * as SecureStore from 'expo-secure-store';
 import type {createSession} from '../auth/session';
 import {validGalleryDraft,type GalleryDraft} from '../gallery/model';
 import {validProject,type Project} from '../studio/model';
-import {purgeStudioSources,purgeAudioFiles,purgeExports} from '../studio/native';
+import {purgeStudioSources,purgeAudioFiles,purgeExports,purgePublishMedia} from '../studio/native';
+import {validReelPublishDraft,sameDraft,type ReelPublishDraft} from '../studio/publishModel';
 import {parseBound,validateInteraction,validateDraft,sameInteraction,type Draft,type Interaction} from './recovery';
 const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
-const draftKey='mayuric.native.publish.v1',outboxKey='mayuric.native.outbox.v1',galleryKey='mayuric.native.gallery.v1',studioKey='mayuric.native.studio.v1';
+const draftKey='mayuric.native.publish.v1',outboxKey='mayuric.native.outbox.v1',galleryKey='mayuric.native.gallery.v1',studioKey='mayuric.native.studio.v1',reelKey='mayuric.native.reel.publish.v1';
 type Session=ReturnType<typeof createSession>;
 let chain:Promise<unknown>=Promise.resolve();
 function serial<T>(fn:()=>Promise<T>){const result=chain.then(fn,fn);chain=result.catch(()=>{});return result}
@@ -48,4 +49,7 @@ export const clearGalleryDraft=(session:Session,origin:string,account:string,exp
 };
 export const readStudioDraft=(session:Session,origin:string,account:string)=>{const gen=ensure(session,account);return serial(async()=>{ensure(session,account,gen);const value=await read(studioKey,origin,account,(x):x is Project=>validProject(x,account));ensure(session,account,gen);return value})};
 export const writeStudioDraft=(session:Session,origin:string,account:string,value:Project)=>{const gen=ensure(session,account);if(!validProject(value,account))return Promise.reject(Error('Invalid studio draft'));return serial(async()=>{ensure(session,account,gen);if(value.clips.length)await save(studioKey,origin,account,value);else await SecureStore.deleteItemAsync(studioKey,options);ensure(session,account,gen)})};
-export const clearLocalRecovery=()=>serial(async()=>{await SecureStore.deleteItemAsync(draftKey,options);await SecureStore.deleteItemAsync(outboxKey,options);await SecureStore.deleteItemAsync(galleryKey,options);await SecureStore.deleteItemAsync(studioKey,options);await purgeStudioSources();await purgeAudioFiles();await purgeExports()});
+export const readReelPublishDraft=(session:Session,origin:string,account:string)=>{const gen=ensure(session,account);return serial(async()=>{ensure(session,account,gen);const value=await read(reelKey,origin,account,(v):v is ReelPublishDraft=>validReelPublishDraft(v,account));ensure(session,account,gen);return value})};
+export const writeReelPublishDraft=(session:Session,origin:string,account:string,value:ReelPublishDraft)=>{const gen=ensure(session,account);if(!validReelPublishDraft(value,account))return Promise.reject(Error('Invalid Reel publish draft'));return serial(async()=>{ensure(session,account,gen);const old=await read(reelKey,origin,account,(v):v is ReelPublishDraft=>validReelPublishDraft(v,account));if(old&&!sameDraft(old,value))throw Error('A different Reel attempt is pending');if(!old)await save(reelKey,origin,account,value);ensure(session,account,gen)})};
+export const clearReelPublishDraft=(session:Session,origin:string,account:string,expected:string)=>{const gen=ensure(session,account);return serial(async()=>{ensure(session,account,gen);const old=await read(reelKey,origin,account,(v):v is ReelPublishDraft=>validReelPublishDraft(v,account));if(old?.key===expected)await SecureStore.deleteItemAsync(reelKey,options);ensure(session,account,gen)})};
+export const clearLocalRecovery=()=>serial(async()=>{await SecureStore.deleteItemAsync(draftKey,options);await SecureStore.deleteItemAsync(outboxKey,options);await SecureStore.deleteItemAsync(galleryKey,options);await SecureStore.deleteItemAsync(studioKey,options);await purgeStudioSources();await purgeAudioFiles();await SecureStore.deleteItemAsync(reelKey,options);await purgeExports();await purgePublishMedia()});

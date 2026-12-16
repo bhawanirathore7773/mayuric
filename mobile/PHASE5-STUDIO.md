@@ -37,3 +37,6 @@ Run all native and website CI. On real devices test video-only/mixed selection, 
 
 ## Phase 5.6 — native export candidate
 - Local MP4 export from immutable validated project descriptor; account-bound opaque job handle, one in-flight job, native progress polling, cancellation, bounded duration/size, local cover JPEG and validated H.264 portrait output. Editing invalidates previously rendered output; close/logout removes temporary output. No publishing/network changes. See PHASE5-EXPORT.md for implementation and acceptance limits.
+
+## Phase 5.7 — native publishing candidate
+See PHASE5-PUBLISH.md for immutable durable upload bundles, receipt-first retry, caption/audience and cancellation. Existing native server limits are 24 MB and 120 seconds. No deployment.

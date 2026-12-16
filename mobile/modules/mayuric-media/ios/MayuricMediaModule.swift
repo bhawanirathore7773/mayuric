@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import CoreImage
+import CryptoKit
 import Foundation
 import Security
 import UIKit
@@ -543,15 +544,19 @@ public class MayuricMediaModule: Module {
       let action=URLComponents(url:target,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="a"})?.value
       if method=="POST",let action=action,["p_chunk_put","p_chunk_finish"].contains(action){
         guard let body=body,let input=try JSONSerialization.jsonObject(with:Data(body.utf8)) as? [String:Any],let handle=input["handle"] as? String,let token=input["token"] as? String,let account=headers["X-Mayuric-Account"],handle.hasPrefix(account+"_"),token.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil else{throw NativeRequestError.invalidRequest}
-        let file=try assetURL("source",handle),boundary="mayuric-"+(try randomAssetKey())
+        let isStudio=input["studio"] as? Bool == true
+        let file=isStudio ? try publishFile(account,handle,false) : try assetURL("source",handle),boundary="mayuric-"+(try randomAssetKey())
+        let length=(try FileManager.default.attributesOfItem(atPath:file.path)[.size] as? NSNumber)?.intValue ?? 0
+        guard (1...24_000_000).contains(length) else{throw NativeRequestError.invalidRequest}
         var multipart=Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n\(token)\r\n".utf8)
         if action=="p_chunk_put"{
-          guard let offset=input["offset"] as? Int,let size=input["size"] as? Int,offset>=0,offset<24_000_000,size>0,size<=524288,offset+size<=24_000_000 else{throw NativeRequestError.invalidRequest}
+          guard let offset=input["offset"] as? Int,let size=input["size"] as? Int,offset>=0,offset<24_000_000,size>0,size<=524288,offset+size<=length else{throw NativeRequestError.invalidRequest}
           let reader=try FileHandle(forReadingFrom:file);defer{try? reader.close()};try reader.seek(toOffset:UInt64(offset))
           let data=try reader.read(upToCount:size) ?? Data();guard data.count==size else{throw NativeRequestError.invalidRequest}
           multipart.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"offset\"\r\n\r\n\(offset)\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"chunk\"; filename=\"chunk.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8));multipart.append(data)
         }else{
-          multipart.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"poster\"; filename=\"poster.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8));multipart.append(try galleryPoster("source",handle))
+          multipart.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"poster\"; filename=\"poster.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8));let poster=isStudio ? try Data(contentsOf:publishFile(account,handle,true)) : try galleryPoster("source",handle)
+          guard !poster.isEmpty,poster.count<=512000 else{throw NativeRequestError.invalidRequest};multipart.append(poster)
         }
         multipart.append(Data("\r\n--\(boundary)--\r\n".utf8));request.setValue("multipart/form-data; boundary="+boundary,forHTTPHeaderField:"Content-Type");request.httpBody=multipart
       }else if method=="POST",action=="p_up"{
@@ -801,6 +806,68 @@ private func studioExportDirectory()throws -> URL{
   var values=URLResourceValues();values.isExcludedFromBackup=true;try dir.setResourceValues(values);return dir
 }
 private func studioExportFile(_ account:String,_ handle:String)throws -> URL{try studioHandle(account,handle);return try studioExportDirectory().appendingPathComponent(handle+".mp4")}
+
+private let publishMediaLock=NSLock()
+private func publishMediaRoot()throws -> URL{
+  var dir=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("mayuric-reel-publish-v1",isDirectory:true)
+  try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.complete])
+  var values=URLResourceValues();values.isExcludedFromBackup=true;try dir.setResourceValues(values);return dir
+}
+private func publishMediaDirectory(_ account:String,_ handle:String)throws -> URL{
+  try studioHandle(account,handle);return try publishMediaRoot().appendingPathComponent(handle,isDirectory:true)
+}
+private func publishFile(_ account:String,_ handle:String,_ cover:Bool)throws -> URL{
+  return try publishMediaDirectory(account,handle).appendingPathComponent(cover ? "cover.jpg":"video.mp4")
+}
+private func publishDigest(_ file:URL)throws -> String{
+  let reader=try FileHandle(forReadingFrom:file);defer{try? reader.close()}
+  var hash=SHA256()
+  while let bytes=try reader.read(upToCount:65536),!bytes.isEmpty{hash.update(data:bytes)}
+  return hash.finalize().map{String(format:"%02x",$0)}.joined()
+}
+private func publishInspect(_ account:String,_ handle:String)throws -> [String:Any]{
+  let video=try publishFile(account,handle,false),cover=try publishFile(account,handle,true)
+  let bytes=(try FileManager.default.attributesOfItem(atPath:video.path)[.size] as? NSNumber)?.intValue ?? 0
+  let coverBytes=(try FileManager.default.attributesOfItem(atPath:cover.path)[.size] as? NSNumber)?.intValue ?? 0
+  guard (1...24_000_000).contains(bytes),(1...512000).contains(coverBytes) else{throw NativeRequestError.invalidRequest}
+  let asset=AVURLAsset(url:video),seconds=CMTimeGetSeconds(asset.duration)
+  guard seconds.isFinite,seconds>=0.125,seconds<=120,let track=asset.tracks(withMediaType:.video).first,let description=track.formatDescriptions.first else{throw NativeRequestError.invalidRequest}
+  let transformed=track.naturalSize.applying(track.preferredTransform)
+  guard Int(abs(transformed.width).rounded())==720,Int(abs(transformed.height).rounded())==1280,CMFormatDescriptionGetMediaSubType(description as! CMFormatDescription)==kCMVideoCodecType_H264 else{throw NativeRequestError.invalidRequest}
+  let data=try Data(contentsOf:cover);guard data.starts(with:[0xff,0xd8,0xff]),let image=UIImage(data:data),image.size.width>0,image.size.height>0,image.size.width<=1280,image.size.height<=1280 else{throw NativeRequestError.invalidRequest}
+  return ["handle":handle,"bytes":bytes,"durationMs":Int((seconds*1000).rounded()),"sha256":try publishDigest(video),"coverSha256":try publishDigest(cover)]
+}
+private func publishPrepare(_ account:String,_ handle:String,_ cover:String)throws -> [String:Any]{
+  publishMediaLock.lock();defer{publishMediaLock.unlock()}
+  let source=try studioExportFile(account,handle),directory=try publishMediaDirectory(account,handle),root=try publishMediaRoot()
+  if FileManager.default.fileExists(atPath:directory.path){return try publishInspect(account,handle)}
+  let prefix="data:image/jpeg;base64,"
+  guard cover.hasPrefix(prefix),cover.utf8.count<=682700,let data=Data(base64Encoded:String(cover.dropFirst(prefix.count))),data.count<=512000,data.starts(with:[0xff,0xd8,0xff]) else{throw NativeRequestError.invalidRequest}
+  let bytes=(try FileManager.default.attributesOfItem(atPath:source.path)[.size] as? NSNumber)?.intValue ?? 0
+  guard (1...24_000_000).contains(bytes) else{throw NativeRequestError.tooLarge}
+  // Never replace an outstanding immutable upload bundle.
+  for child in try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil) where child.lastPathComponent.hasSuffix(".tmp"){try FileManager.default.removeItem(at:child)}
+  guard try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).isEmpty else{throw NativeRequestError.invalidRequest}
+  let temp=root.appendingPathComponent(handle+".tmp",isDirectory:true)
+  defer{try? FileManager.default.removeItem(at:temp)}
+  do{
+    try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:false,attributes:[.protectionKey:FileProtectionType.complete])
+    let movie=temp.appendingPathComponent("video.mp4")
+    try FileManager.default.copyItem(at:source,to:movie);try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:movie.path)
+    try data.write(to:temp.appendingPathComponent("cover.jpg"),options:[.atomic,.completeFileProtection])
+    try FileManager.default.moveItem(at:temp,to:directory)
+    return try publishInspect(account,handle)
+  }catch{try? FileManager.default.removeItem(at:directory);throw error}
+}
+private func publishRelease(_ account:String,_ handle:String)throws{
+  publishMediaLock.lock();defer{publishMediaLock.unlock()}
+  let dir=try publishMediaDirectory(account,handle);if FileManager.default.fileExists(atPath:dir.path){try FileManager.default.removeItem(at:dir)}
+}
+private func publishPurge()throws{
+  publishMediaLock.lock();defer{publishMediaLock.unlock()}
+  for file in try FileManager.default.contentsOfDirectory(at:publishMediaRoot(),includingPropertiesForKeys:nil){try FileManager.default.removeItem(at:file)}
+}
+
 private struct StudioExportLayer {
   let start:Int,end:Int,image:CIImage
   init(_ raw:[String:Any])throws{
@@ -1067,6 +1134,10 @@ public class MayuricStudioModule:Module {
   private let exporter=StudioExportJob()
   public func definition()->ModuleDefinition{
     Name("MayuricStudio")
+    AsyncFunction("preparePublishMedia") { (account:String,handle:String,cover:String) in try publishPrepare(account,handle,cover) }
+    AsyncFunction("inspectPublishMedia") { (account:String,handle:String) in try publishInspect(account,handle) }
+    AsyncFunction("releasePublishMedia") { (account:String,handle:String) in try publishRelease(account,handle) }
+    AsyncFunction("purgePublishMedia") { try publishPurge() }
     AsyncFunction("exportStudio") { (raw:String,promise:Promise) in self.exporter.start(raw,promise) }.runOnQueue(.main)
     AsyncFunction("exportProgress") { (account:String,handle:String) in self.exporter.progress(account,handle) }.runOnQueue(.main)
     AsyncFunction("cancelExport") { (account:String,handle:String) in if self.exporter.matches(account,handle){self.exporter.cancel()} }.runOnQueue(.main)

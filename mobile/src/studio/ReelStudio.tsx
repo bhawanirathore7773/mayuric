@@ -16,6 +16,7 @@ import {EffectsEditor} from './EffectsEditor';
 import {coverAt,updateEffects} from './effects';
 import {exportStudio,exportProgress,cancelExport,releaseExport} from './native';
 import type {ExportResult} from './export';
+import {ReelPublisher} from './ReelPublisher';
 import {addAudio,editAudio,originalAudio,removeAudio,retainedAudio,type AudioSource,type MusicId} from './audio';
 import {createMusic,inspectAudio,microphonePermission,startVoice,stopVoice,cancelVoice,releaseAudio,reconcileAudioFiles} from './native';
 import {nativeAttemptKey} from '../api/nativeTransport';
@@ -41,6 +42,9 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  const [layerId,setLayerId]=useState<number|null>(null),[overlayEditing,setOverlayEditing]=useState(false);
  const overlayEditingRef=useRef(false);
  const [exporting,setExporting]=useState(false),[exportPercent,setExportPercent]=useState(0),[rendered,setRendered]=useState<ExportResult|null>(null);
+ const [publishOpen,setPublishOpen]=useState(false),publishOpenRef=useRef(false);
+ function openPublisher(){publishOpenRef.current=true;setPublishOpen(true)}
+ function closePublisher(){publishOpenRef.current=false;setPublishOpen(false)}
  const exportJob=useRef<string|null>(null),exportResult=useRef<ExportResult|null>(null),exportTimer=useRef<ReturnType<typeof setInterval>|null>(null);
  const [recording,setRecording]=useState(false),voice=useRef<{handle:string;position:number}|null>(null),voiceStarting=useRef(false),audioSaved=useRef(new Set<string>()),audioOwned=useRef(new Set<string>());
  const positionRef=useRef(0),ticket=useRef(0),foregroundRef=useRef(AppState.currentState==='active');
@@ -78,7 +82,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    commit(history(project));setSelected(project.clips[0]?.id??null);
   }).catch(failure).finally(()=>{locked.current=false;if(mounted.current)setBusy(false)});
   const sub=AppState.addEventListener('change',s=>{foregroundRef.current=s==='active';setForeground(s==='active');if(s!=='active'){overlayEnd();if(voice.current)void cancelRecording();if(exportJob.current)void cancelRendering()}if(s==='active'&&mounted.current)seek(positionRef.current)});
-  const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(!locked.current)onClose();return true});
+  const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(!locked.current&&!publishOpenRef.current)onClose();return true});
   return()=>{mounted.current=false;sub.remove();back.remove();if(exportJob.current)void cancelRendering();invalidateExport();if(voice.current)void cancelRecording();if(!saving.current){cleanup(saved.current);cleanupAudio(audioSaved.current)}};
  },[account,origin,session,onClose]);
  const p=h.present,clip=p.clips.find(c=>c.id===selected)??p.clips[0];
@@ -179,6 +183,7 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  }
 
  function ms(value:string){if(!/^\d{1,3}(\.\d{1,3})?$/.test(value.trim()))throw Error('Enter seconds, e.g. 1.25');return Math.round(Number(value)*1000)}
+ if(publishOpen)return <ReelPublisher session={session} origin={origin} account={account} theme={theme} rendered={rendered} onClose={closePublisher} onSessionLost={onSessionLost} onPublished={invalidateExport}/>;
  if(browse)return <LibraryBrowser account={account} theme={theme} onCancel={()=>setBrowse(false)} onSelected={assets=>{void acceptLibrary(assets)}}/>;
  return <View style={[styles.root,{backgroundColor:theme.bg}]}>
   <View style={styles.top}><Button theme={theme} label="Close" disabled={busy} onPress={onClose}/><Text accessibilityRole="header" style={[styles.title,{color:theme.text}]}>Reel Studio</Text><Button theme={theme} label="Save draft" disabled={busy||!p.clips.length} onPress={()=>{void persist()}}/></View>
@@ -198,9 +203,10 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    <Text accessibilityRole="header" style={{color:theme.text,fontWeight:'700'}}>Local MP4 export</Text>
    {exporting?<><Text accessibilityRole="progressbar" accessibilityValue={{min:0,max:100,now:exportPercent}} style={{color:theme.text}}>Exporting · {exportPercent}%</Text><View style={{height:6,backgroundColor:theme.line,borderRadius:4}}><View style={{height:6,width:`${exportPercent}%` as const,backgroundColor:theme.accent,borderRadius:4}}/></View><Button theme={theme} label="Cancel export" onPress={()=>{void cancelRendering()}}/></>:<Button theme={theme} label="Render MP4 locally" disabled={busy||!p.clips.length} onPress={()=>{void renderVideo()}}/>}
    {rendered&&<><Image accessibilityLabel="Rendered Reel cover" source={{uri:rendered.cover}} style={{width:108,height:192,borderRadius:8}} resizeMode="contain"/><Text style={{color:theme.text}}>Validated MP4 · {rendered.width}×{rendered.height} · {(rendered.durationMs/1000).toFixed(2)}s · {(rendered.bytes/1000000).toFixed(2)} MB</Text><Button theme={theme} label="Delete rendered output" disabled={busy} onPress={invalidateExport}/></>}
+   <Button theme={theme} label={rendered?'Continue to Reel publishing':'Recover pending Reel publishing'} disabled={busy} onPress={openPublisher}/>
    <Button theme={theme} label="Discard entire draft" disabled={busy} onPress={()=>{void persist(true)}}/>
    {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
-   <Text style={{color:theme.muted}}>Local editing and MP4 export only. No upload or publishing. Save draft retains source media and editing metadata in private device storage. Unsaved changes are discarded when closed.</Text>
+   <Text style={{color:theme.muted}}>Editing and MP4 export are local; publishing requires a separate explicit confirmation. Save draft retains source media and editing metadata in private device storage. Unsaved changes are discarded when closed.</Text>
   </ScrollView>
  </View>
 }
