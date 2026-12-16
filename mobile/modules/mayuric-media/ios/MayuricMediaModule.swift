@@ -84,14 +84,23 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
   private let output=AVCapturePhotoOutput()
   private let queue=DispatchQueue(label:"mayuric.camera.capture")
   private lazy var preview=AVCaptureVideoPreviewLayer(session:session)
-  private let shutter=UIButton(type:.system),cancel=UIButton(type:.system)
+  private let shutter=UIButton(type:.system),cancel=UIButton(type:.system),flip=UIButton(type:.system),flashButton=UIButton(type:.system)
+  private var input:AVCaptureDeviceInput?
+  private var flash=false
   private var finished=false
   init(_ account:String,_ promise:Promise){self.account=account;self.promise=promise;super.init(nibName:nil,bundle:nil);modalPresentationStyle = .fullScreen}
   required init?(coder:NSCoder){fatalError("Programmatic camera only")}
   override func viewDidLoad(){
     super.viewDidLoad();view.backgroundColor = .black;preview.videoGravity = .resizeAspectFill;view.layer.addSublayer(preview)
     shutter.setTitle("Take photo",for:.normal);cancel.setTitle("Cancel",for:.normal)
-    for button in [shutter,cancel]{button.backgroundColor = .black;button.tintColor = .white;view.addSubview(button)}
+    flip.setTitle("Flip",for:.normal);flip.accessibilityLabel="Switch camera"
+    flashButton.setTitle("Flash off",for:.normal)
+    for button in [shutter,cancel,flip,flashButton]{button.backgroundColor = .black;button.tintColor = .white;view.addSubview(button)}
+    flip.isEnabled=false;flashButton.isEnabled=false
+    flip.addTarget(self,action:#selector(switchCamera),for:.touchUpInside)
+    flashButton.addTarget(self,action:#selector(toggleFlash),for:.touchUpInside)
+    let tap=UITapGestureRecognizer(target:self,action:#selector(focus(_:)));tap.cancelsTouchesInView=false;view.addGestureRecognizer(tap)
+    view.addGestureRecognizer(UIPinchGestureRecognizer(target:self,action:#selector(zoom(_:))))
     shutter.isEnabled=false;shutter.addTarget(self,action:#selector(takePhoto),for:.touchUpInside);cancel.addTarget(self,action:#selector(close),for:.touchUpInside)
     NotificationCenter.default.addObserver(self,selector:#selector(close),name:UIApplication.didEnterBackgroundNotification,object:nil)
     queue.async{[weak self] in
@@ -101,15 +110,65 @@ private final class NativePhotoCamera:UIViewController,AVCapturePhotoCaptureDele
         let input=try AVCaptureDeviceInput(device:device)
         self.session.beginConfiguration();self.session.sessionPreset = .photo
         guard self.session.canAddInput(input),self.session.canAddOutput(self.output) else{self.session.commitConfiguration();throw NativeRequestError.invalidRequest}
-        self.session.addInput(input);self.session.addOutput(self.output);self.session.commitConfiguration();self.session.startRunning()
-        DispatchQueue.main.async{if !self.finished{self.shutter.isEnabled=true}}
+        self.session.addInput(input);self.input=input;self.session.addOutput(self.output);self.session.commitConfiguration();self.session.startRunning()
+        DispatchQueue.main.async{self.updateControls(device)}
       }catch{DispatchQueue.main.async{self.complete(nil,"Camera unavailable")}}
     }
   }
-  override func viewDidLayoutSubviews(){super.viewDidLayoutSubviews();preview.frame=view.bounds;let y=view.bounds.height-view.safeAreaInsets.bottom-60;cancel.frame=CGRect(x:16,y:y,width:100,height:48);shutter.frame=CGRect(x:max(130,view.bounds.width-152),y:y,width:136,height:48)}
+  override func viewDidLayoutSubviews(){super.viewDidLayoutSubviews();preview.frame=view.bounds;let y=view.bounds.height-view.safeAreaInsets.bottom-60;cancel.frame=CGRect(x:16,y:y,width:100,height:48);shutter.frame=CGRect(x:max(130,view.bounds.width-152),y:y,width:136,height:48);let top=view.safeAreaInsets.top+12;flip.frame=CGRect(x:16,y:top,width:100,height:44);flashButton.frame=CGRect(x:view.bounds.width-136,y:top,width:120,height:44)}
+  private func updateControls(_ device:AVCaptureDevice){
+    guard !finished else{return}
+    shutter.isEnabled=true;flash=false;flashButton.setTitle("Flash off",for:.normal);flashButton.isEnabled=device.hasFlash
+    let other:AVCaptureDevice.Position=device.position == .back ? .front : .back
+    flip.isEnabled=AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:other) != nil
+  }
+  @objc private func switchCamera(){
+    guard !finished,shutter.isEnabled else{return}
+    shutter.isEnabled=false;flip.isEnabled=false;flashButton.isEnabled=false
+    queue.async{[weak self] in
+      guard let self=self,let old=self.input else{return}
+      let position:AVCaptureDevice.Position=old.device.position == .back ? .front : .back
+      guard let device=AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:position),let replacement=try? AVCaptureDeviceInput(device:device) else{DispatchQueue.main.async{self.updateControls(old.device)};return}
+      self.session.beginConfiguration();self.session.removeInput(old)
+      if self.session.canAddInput(replacement){self.session.addInput(replacement);self.input=replacement}
+      else if self.session.canAddInput(old){self.session.addInput(old)}
+      self.session.commitConfiguration()
+      DispatchQueue.main.async{self.updateControls(self.input?.device ?? old.device)}
+    }
+  }
+  @objc private func toggleFlash(){guard !finished,shutter.isEnabled,flashButton.isEnabled else{return};flash.toggle();flashButton.setTitle(flash ? "Flash on":"Flash off",for:.normal)}
+  @objc private func focus(_ recognizer:UITapGestureRecognizer){
+    guard !finished,shutter.isEnabled,recognizer.state == .ended else{return}
+    let location=recognizer.location(in:view)
+    guard ![shutter,cancel,flip,flashButton].contains(where:{$0.frame.contains(location)}) else{return}
+    let point=preview.captureDevicePointConverted(fromLayerPoint:location)
+    queue.async{[weak self] in
+      guard let device=self?.input?.device else{return}
+      do{try device.lockForConfiguration();defer{device.unlockForConfiguration()}
+        if device.isFocusPointOfInterestSupported && device.isFocusModeSupported(.autoFocus){device.focusPointOfInterest=point;device.focusMode = .autoFocus}
+        if device.isExposurePointOfInterestSupported && device.isExposureModeSupported(.continuousAutoExposure){device.exposurePointOfInterest=point;device.exposureMode = .continuousAutoExposure}
+      }catch{}
+    }
+  }
+  @objc private func zoom(_ recognizer:UIPinchGestureRecognizer){
+    guard !finished,shutter.isEnabled,recognizer.state == .changed else{return}
+    let scale=recognizer.scale;recognizer.scale=1
+    queue.async{[weak self] in
+      guard let device=self?.input?.device else{return}
+      do{try device.lockForConfiguration();defer{device.unlockForConfiguration()}
+        device.videoZoomFactor=min(device.maxAvailableVideoZoomFactor,max(device.minAvailableVideoZoomFactor,device.videoZoomFactor*scale))
+      }catch{}
+    }
+  }
   @objc private func takePhoto(){
-    if finished || !shutter.isEnabled{return};shutter.isEnabled=false
-    let settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg]);output.capturePhoto(with:settings,delegate:self)
+    if finished || !shutter.isEnabled{return};shutter.isEnabled=false;flip.isEnabled=false;flashButton.isEnabled=false
+    let useFlash=flash
+    queue.async{[weak self] in
+      guard let self=self else{return}
+      let settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg])
+      if useFlash,self.input?.device.isFlashAvailable==true{settings.flashMode = .on}
+      self.output.capturePhoto(with:settings,delegate:self)
+    }
   }
   func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?){
     if error != nil{DispatchQueue.main.async{self.complete(nil,"Camera capture failed")};return}

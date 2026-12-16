@@ -7,6 +7,11 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.util.Size
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import androidx.camera.core.Camera
+import androidx.camera.core.FocusMeteringAction
+import java.util.concurrent.TimeUnit
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -26,6 +31,12 @@ class MayuricCameraActivity : ComponentActivity() {
   private lateinit var preview:PreviewView
   private lateinit var shutter:Button
   private var capture:ImageCapture?=null
+  private var camera:Camera?=null
+  private var facing=CameraSelector.LENS_FACING_BACK
+  private var flash=false
+  private var started=false
+  private lateinit var switchCamera:Button
+  private lateinit var flashButton:Button
   private var provider:ProcessCameraProvider?=null
   private var target:File?=null
   private var handedOff=false
@@ -38,7 +49,32 @@ class MayuricCameraActivity : ComponentActivity() {
     val controls=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;setPadding(16,16,16,24)}
     val cancel=Button(this).apply{text="Cancel";setOnClickListener{finish()}}
     shutter=Button(this).apply{text="Take photo";isEnabled=false;setOnClickListener{takePhoto()}}
+    switchCamera=Button(this).apply{text="Flip";isEnabled=false;contentDescription="Switch camera";setOnClickListener{
+      if(target==null){val next=if(facing==CameraSelector.LENS_FACING_BACK)CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+        val p=provider
+        if(p!=null && p.hasCamera(CameraSelector.Builder().requireLensFacing(next).build())){facing=next;flash=false;bindCamera(p)}}}}
+    flashButton=Button(this).apply{text="Flash off";isEnabled=false;setOnClickListener{
+      if(target==null && camera?.cameraInfo?.hasFlashUnit()==true){flash=!flash;capture?.flashMode=if(flash)ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF;text=if(flash)"Flash on" else "Flash off"}}}
+    val upper=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER;addView(switchCamera);addView(flashButton)}
+    root.addView(upper,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
     controls.addView(cancel);controls.addView(shutter);root.addView(controls,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));setContentView(root)
+    val scale=ScaleGestureDetector(this,object:ScaleGestureDetector.SimpleOnScaleGestureListener(){
+      override fun onScale(detector:ScaleGestureDetector):Boolean{
+        val c=camera?:return false;val state=c.cameraInfo.zoomState.value?:return false
+        if(target==null)c.cameraControl.setZoomRatio((state.zoomRatio*detector.scaleFactor).coerceIn(state.minZoomRatio,state.maxZoomRatio));return true
+      }
+    })
+    var multiTouch=false
+    preview.setOnTouchListener{_,event->
+      if(event.actionMasked==MotionEvent.ACTION_DOWN)multiTouch=false
+      if(event.pointerCount>1)multiTouch=true
+      scale.onTouchEvent(event)
+      if(event.actionMasked==MotionEvent.ACTION_UP && !multiTouch && target==null){
+        val point=preview.meteringPointFactory.createPoint(event.x,event.y)
+        camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(point).setAutoCancelDuration(3,TimeUnit.SECONDS).build())
+        preview.performClick()
+      };true
+    }
     if(ContextCompat.checkSelfPermission(this,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)startCamera()
     else requestPermissions(arrayOf(Manifest.permission.CAMERA),34822)
   }
@@ -54,18 +90,31 @@ class MayuricCameraActivity : ComponentActivity() {
     future.addListener({
       if(closed||isFinishing)return@addListener
       try{
-        val p=future.get();provider=p
-        val live=Preview.Builder().build();live.setSurfaceProvider(preview.surfaceProvider)
-        val photo=ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setTargetResolution(Size(1600,1200)).build()
-        p.bindToLifecycle(this,CameraSelector.DEFAULT_BACK_CAMERA,live,photo)
-        capture=photo;shutter.isEnabled=true
+        val p=future.get();provider=p;bindCamera(p)
       }catch(_:Exception){fail()}
     },ContextCompat.getMainExecutor(this))
   }
+  @Suppress("DEPRECATION")
+  private fun bindCamera(p:ProcessCameraProvider){
+    shutter.isEnabled=false;switchCamera.isEnabled=false;flashButton.isEnabled=false
+    try{
+      p.unbindAll()
+      val live=Preview.Builder().build();live.setSurfaceProvider(preview.surfaceProvider)
+      val photo=ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).setTargetResolution(Size(1600,1200)).build()
+      val selector=CameraSelector.Builder().requireLensFacing(facing).build()
+      val bound=p.bindToLifecycle(this,selector,live,photo)
+      camera=bound;capture=photo;started=true
+      flash=false;photo.flashMode=ImageCapture.FLASH_MODE_OFF;flashButton.text="Flash off"
+      flashButton.isEnabled=bound.cameraInfo.hasFlashUnit()
+      val opposite=if(facing==CameraSelector.LENS_FACING_BACK)CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+      switchCamera.isEnabled=p.hasCamera(opposite);shutter.isEnabled=true
+    }catch(_:Exception){fail()}
+  }
+  override fun onStop(){super.onStop();if(started && !isFinishing){provider?.unbindAll();finish()}}
   private fun takePhoto(){
     val photo=capture?:return
     if(closed||target!=null)return
-    shutter.isEnabled=false
+    shutter.isEnabled=false;switchCamera.isEnabled=false;flashButton.isEnabled=false
     val handle=account+"_"+randomKey()
     val file=assetFile(this,"image",handle);target=file
     photo.targetRotation=preview.display?.rotation?:0
