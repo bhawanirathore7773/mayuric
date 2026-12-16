@@ -6,7 +6,7 @@ export const BACKGROUNDS=['transparent','#000000','#FFFFFF','#D62E60','#1856A6']
 export const STICKERS=['❤️','⭐','🔥','✨','🎉','😎','🌈','💯','🦚','🎵'] as const;
 export type Layer={id:number;kind:'text'|'sticker';text:string;font:typeof FONTS[number];color:typeof COLORS[number];background:typeof BACKGROUNDS[number];x:number;y:number;scale:number;rotation:number;startMs:number;endMs:number};
 export type Transform=Pick<Layer,'x'|'y'|'scale'|'rotation'>;
-export type Touch={id:number;x:number;y:number};
+export type Touch={id:string|number;x:number;y:number};
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const num=(v:unknown,min:number,max:number):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max;
 const int=(v:unknown,min:number,max:number):v is number=>num(v,min,max)&&Number.isInteger(v);

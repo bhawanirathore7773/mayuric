@@ -16,8 +16,10 @@ export function validAudioSource(v:unknown,account:string):v is AudioSource{
 export function validMix(v:unknown,account:string,length:number):v is AudioMix{
  if(!object(v)||!gain(v.originalVolume)||typeof v.originalMuted!=='boolean'||!Array.isArray(v.tracks)||v.tracks.length>MAX_AUDIO_TRACKS)return false;
  const handles=new Set<string>();let bytes=0,music=0;
- for(const t of v.tracks){
-  if(!object(t)||!validAudioSource(t,account)||handles.has(t.handle)||!integer(t.startMs,0,length)||!integer(t.inMs,0,t.durationMs)||!integer(t.outMs,0,t.durationMs)||t.outMs-t.inMs<250||t.startMs+t.outMs-t.inMs>length||!gain(t.volume)||typeof t.muted!=='boolean')return false;
+ for(const candidate of v.tracks){
+  const t:unknown=candidate;if(!object(t))return false;
+  const {startMs,inMs,outMs,volume,muted}=t;
+  if(!validAudioSource(t,account)||handles.has(t.handle)||!integer(startMs,0,length)||!integer(inMs,0,t.durationMs)||!integer(outMs,0,t.durationMs)||outMs-inMs<250||startMs+outMs-inMs>length||!gain(volume)||typeof muted!=='boolean')return false;
   handles.add(t.handle);bytes+=t.bytes;if(t.kind==='music')music++;
  }
  return music<=1&&bytes<=MAX_AUDIO_BYTES;

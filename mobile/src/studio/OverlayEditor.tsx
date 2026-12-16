@@ -5,7 +5,7 @@ import type {Project} from './model';
 import {BACKGROUNDS,COLORS,FONTS,STICKERS,MAX_TEXT,gestureTransform,visibleLayers,type Layer,type Transform,type Touch} from './overlays';
 const seconds=(n:number)=>(n/1000).toFixed(2);
 const font=(name:Layer['font']):TextStyle=>name==='bold'?{fontWeight:'800'}:name==='italic'?{fontStyle:'italic'}:name==='serif'?{fontFamily:'serif'}:name==='mono'?{fontFamily:'monospace'}:{fontWeight:'500'};
-const points=(event:GestureResponderEvent):Touch[]=>event.nativeEvent.touches.map(t=>({id:t.identifier,x:t.pageX,y:t.pageY})).sort((a,b)=>a.id-b.id).slice(0,2);
+const points=(event:GestureResponderEvent):Touch[]=>event.nativeEvent.touches.map(t=>({id:t.identifier,x:t.pageX,y:t.pageY})).sort((a,b)=>String(a.id).localeCompare(String(b.id))).slice(0,2);
 const transform=(l:Layer):Transform=>({x:l.x,y:l.y,scale:l.scale,rotation:l.rotation});
 type CanvasProps={project:Project;position:number;selected:number|null;active:boolean;disabled:boolean;onSelect:(id:number)=>void;onStart:()=>void;onEnd:()=>void;onTransform:(id:number,value:Transform)=>void};
 function LayerView({layer,width,height,selected,disabled,onSelect,onStart,onEnd,onTransform}:{layer:Layer;width:number;height:number;selected:boolean;disabled:boolean;onSelect:()=>void;onStart:()=>void;onEnd:()=>void;onTransform:(value:Transform)=>void}){
@@ -66,4 +66,4 @@ export function OverlayEditor({project,theme,selected,disabled,onSelect,onAdd,on
   {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
  </View>
 }
-const styles=StyleSheet.create({canvas:{...StyleSheet.absoluteFillObject,overflow:'hidden'},layer:{position:'absolute',borderWidth:1,borderRadius:4,alignItems:'center',justifyContent:'center'},button:{borderWidth:1,minHeight:44,padding:9,borderRadius:8,justifyContent:'center'},row:{flexDirection:'row',flexWrap:'wrap',gap:6},input:{borderWidth:1,minHeight:44,padding:8,borderRadius:6}});
+const styles=StyleSheet.create({canvas:{position:'absolute',top:0,left:0,right:0,bottom:0,overflow:'hidden'},layer:{position:'absolute',borderWidth:1,borderRadius:4,alignItems:'center',justifyContent:'center'},button:{borderWidth:1,minHeight:44,padding:9,borderRadius:8,justifyContent:'center'},row:{flexDirection:'row',flexWrap:'wrap',gap:6},input:{borderWidth:1,minHeight:44,padding:8,borderRadius:6}});
