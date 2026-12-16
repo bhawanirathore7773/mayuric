@@ -690,7 +690,7 @@ public final class MayuricStudioPreview: ExpoView {
         guard let video=asset.tracks(withMediaType:.video).first,let track=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw NativeRequestError.invalidRequest}
         try track.insertTimeRange(range,of:video,at:.zero);track.preferredTransform=video.preferredTransform
         if let audio=asset.tracks(withMediaType:.audio).first,let audioTrack=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid){
-          let overlap=CMTimeRangeGetIntersection(range,audio.timeRange)
+          let overlap=CMTimeRangeGetIntersection(range,otherRange:audio.timeRange)
           if CMTimeCompare(overlap.duration,.zero)>0{try audioTrack.insertTimeRange(overlap,of:audio,at:CMTimeSubtract(overlap.start,range.start))}
         }
         let item=AVPlayerItem(asset:composition);item.forwardPlaybackEndTime=range.duration;items.append(item)
