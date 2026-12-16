@@ -794,6 +794,178 @@ private struct StudioEffects {
   }
 }
 
+
+private func studioExportDirectory()throws -> URL{
+  var dir=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("mayuric-studio-export-v1",isDirectory:true)
+  try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true,attributes:[.protectionKey:FileProtectionType.complete])
+  var values=URLResourceValues();values.isExcludedFromBackup=true;try dir.setResourceValues(values);return dir
+}
+private func studioExportFile(_ account:String,_ handle:String)throws -> URL{try studioHandle(account,handle);return try studioExportDirectory().appendingPathComponent(handle+".mp4")}
+private struct StudioExportLayer {
+  let start:Int,end:Int,image:CIImage
+  init(_ raw:[String:Any])throws{
+    guard let text=raw["text"] as? String,let kind=raw["kind"] as? String,let font=raw["font"] as? String,let color=raw["color"] as? String,let background=raw["background"] as? String,let x=raw["x"] as? Double,let y=raw["y"] as? Double,let scale=raw["scale"] as? Double,let rotation=raw["rotation"] as? Double,let start=raw["startMs"] as? Int,let end=raw["endMs"] as? Int,["text","sticker"].contains(kind),!text.isEmpty,text.unicodeScalars.count<=120,["classic","bold","serif","mono","italic"].contains(font),[x,y,scale,rotation].allSatisfy({$0.isFinite}),(0.05...0.95).contains(x),(0.05...0.95).contains(y),(0.25...3).contains(scale),(-180...180).contains(rotation),start>=0,end<=120000,end-start>=100 else{throw NativeRequestError.invalidRequest}
+    func tint(_ hex:String)throws -> UIColor{
+      if hex=="transparent"{return .clear}
+      guard hex.range(of:"^#[0-9A-Fa-f]{6}$",options:.regularExpression) != nil,let v=UInt32(hex.dropFirst(),radix:16) else{throw NativeRequestError.invalidRequest}
+      return UIColor(red:CGFloat((v>>16)&255)/255,green:CGFloat((v>>8)&255)/255,blue:CGFloat(v&255)/255,alpha:1)
+    }
+    let fg=try tint(color),bg=try tint(background),size:CGFloat=kind=="sticker" ? 115:54
+    let face:UIFont
+    switch font{case "bold":face = .boldSystemFont(ofSize:size);case "italic":face = .italicSystemFont(ofSize:size);case "mono":face = .monospacedSystemFont(ofSize:size,weight:.regular);case "serif":face=UIFont(name:"Georgia",size:size) ?? .systemFont(ofSize:size);default:face = .systemFont(ofSize:size,weight:.medium)}
+    let paragraph=NSMutableParagraphStyle();paragraph.alignment = .center;paragraph.lineBreakMode = .byWordWrapping
+    let attrs:[NSAttributedString.Key:Any]=[.font:face,.foregroundColor:fg,.paragraphStyle:paragraph]
+    let box=CGSize(width:446,height:256),format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=false
+    let rendered=UIGraphicsImageRenderer(size:box,format:format).image{_ in
+      let value=text as NSString
+      let measured=value.boundingRect(with:box,options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:attrs,context:nil)
+      let h=min(box.height,ceil(measured.height)+12),w=min(box.width,ceil(measured.width)+16),rect=CGRect(x:(box.width-w)/2,y:(box.height-h)/2,width:w,height:h)
+      bg.setFill();UIBezierPath(roundedRect:rect,cornerRadius:10).fill()
+      value.draw(with:rect.insetBy(dx:4,dy:4),options:[.usesLineFragmentOrigin,.usesFontLeading],attributes:attrs,context:nil)
+    }
+    guard let cg=rendered.cgImage else{throw NativeRequestError.invalidRequest}
+    let transform=CGAffineTransform(translationX:-box.width/2,y:-box.height/2).concatenating(CGAffineTransform(scaleX:scale,y:scale)).concatenating(CGAffineTransform(rotationAngle:-rotation*Double.pi/180)).concatenating(CGAffineTransform(translationX:x*720,y:(1-y)*1280))
+    image=CIImage(cgImage:cg).transformed(by:transform);self.start=start;self.end=end
+  }
+}
+private final class StudioExportJob {
+  private var account="",handle="",promise:Promise?,session:AVAssetExportSession?,timer:Timer?,observer:NSObjectProtocol?
+  private var files=[URL](),parts=[URL](),index=0
+  private var clips=[[String:Any]](),layers=[StudioExportLayer](),effects:StudioEffects?,mix=[String:Any](),total=0,expected=0,cover=0,offset=0
+  private var stageProgress=0
+  private let canvas=CGRect(x:0,y:0,width:720,height:1280)
+  func matches(_ a:String,_ h:String)->Bool{return promise != nil && a==account && h==handle}
+  func progress(_ a:String,_ h:String)->Int{
+    guard matches(a,h) else{return 0}
+    return min(99,stageProgress+Int((session?.progress ?? 0)*Float(index<clips.count ? 75/max(1,clips.count):24)))
+  }
+  func start(_ raw:String,_ reply:Promise){
+    guard promise==nil,UIApplication.shared.applicationState == .active else{reply.reject("EXPORT_BUSY","Export unavailable");return}
+    do{
+      guard raw.utf8.count<=16000,let data=raw.data(using:.utf8),let json=try JSONSerialization.jsonObject(with:data) as? [String:Any],let a=json["account"] as? String,let h=json["handle"] as? String,let c=json["clips"] as? [[String:Any]],(1...12).contains(c.count),let d=json["durationMs"] as? Int,let e=json["outputMs"] as? Int,(250...120000).contains(d),(125...240000).contains(e),let list=json["layers"] as? [[String:Any]],list.count<=8,let m=json["audio"] as? [String:Any] else{throw NativeRequestError.invalidRequest}
+      let fx=try StudioEffects(json["effects"] as? [String:Any]);guard abs(Double(e)-Double(d)/Double(fx.speed))<=1 else{throw NativeRequestError.invalidRequest}
+      var sum=0
+      for clip in c{
+        guard let source=clip["handle"] as? String,let from=clip["startMs"] as? Int,let to=clip["endMs"] as? Int,from>=0,to<=120000,to-from>=250 else{throw NativeRequestError.invalidRequest}
+        let info=try studioInspect(a,source);guard to<=(info["durationMs"] as? Int ?? 0) else{throw NativeRequestError.invalidRequest};sum+=to-from
+      }
+      guard sum==d else{throw NativeRequestError.invalidRequest}
+      let overlay=try list.map{try StudioExportLayer($0)};guard overlay.allSatisfy({$0.end<=d}) else{throw NativeRequestError.invalidRequest}
+      let out=try studioExportFile(a,h),dir=try studioExportDirectory()
+      guard !FileManager.default.fileExists(atPath:out.path) else{throw NativeRequestError.invalidRequest}
+      // Only one temporary export is retained. No caller-supplied paths.
+      for file in try FileManager.default.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil){try FileManager.default.removeItem(at:file)}
+      account=a;handle=h;promise=reply;clips=c;layers=overlay;effects=fx;mix=m;total=d;expected=e;offset=0;index=0;stageProgress=0
+      cover=(json["effects"] as? [String:Any])?["coverMs"] as? Int ?? 0
+      guard cover>=0,cover<d else{throw NativeRequestError.invalidRequest}
+      observer=NotificationCenter.default.addObserver(forName:UIApplication.didEnterBackgroundNotification,object:nil,queue:.main){[weak self] _ in self?.cancel()}
+      let started=Date()
+      timer=Timer.scheduledTimer(withTimeInterval:0.5,repeats:true){[weak self] _ in
+        guard let self=self else{return}
+        let bytes=self.files.reduce(Int64(0)){sum,url in sum+Int64((try? FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.intValue ?? 0)}
+        if Date().timeIntervalSince(started)>600 || bytes>180_000_000{self.cancel()}
+      }
+      try next()
+    }catch{if promise != nil{fail("Invalid export or source unavailable")}else{reply.reject("EXPORT_FAILED","Invalid export or source unavailable")}}
+  }
+  private func next()throws{
+    guard let fx=effects,promise != nil else{throw NativeRequestError.invalidRequest}
+    if index==clips.count{try join();return}
+    let clip=clips[index],source=clip["handle"] as! String,from=clip["startMs"] as! Int,to=clip["endMs"] as! Int,length=to-from
+    let asset=AVURLAsset(url:try studioFile(account,source)),composition=AVMutableComposition(),range=CMTimeRange(start:CMTime(value:Int64(from),timescale:1000),duration:CMTime(value:Int64(length),timescale:1000))
+    guard let video=asset.tracks(withMediaType:.video).first,let track=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw NativeRequestError.invalidRequest}
+    try track.insertTimeRange(range,of:video,at:.zero);track.preferredTransform=video.preferredTransform
+    let clipIndex=index,global=offset,all=clips.count,overlays=layers,canvas=self.canvas
+    let vc=AVVideoComposition(asset:composition,applyingCIFiltersWithHandler:{request in
+      let seconds=CMTimeGetSeconds(request.compositionTime),local=seconds.isFinite ? seconds*1000:0
+      var image=fx.image(request.sourceImage,localMs:local,length:length,index:clipIndex,count:all)
+      let rect=image.extent,scale=min(canvas.width/max(1,rect.width),canvas.height/max(1,rect.height))
+      image=image.transformed(by:CGAffineTransform(translationX:-rect.minX,y:-rect.minY)).transformed(by:CGAffineTransform(scaleX:scale,y:scale))
+      image=image.transformed(by:CGAffineTransform(translationX:(canvas.width-image.extent.width)/2,y:(canvas.height-image.extent.height)/2))
+      image=image.composited(over:CIImage(color:.black).cropped(to:canvas))
+      for layer in overlays where Double(layer.start)<=Double(global)+local && Double(global)+local<Double(layer.end){image=layer.image.composited(over:image)}
+      request.finish(with:image.cropped(to:canvas),context:nil)
+    })
+    guard let sized=vc.mutableCopy() as? AVMutableVideoComposition else{throw NativeRequestError.invalidRequest}
+    sized.renderSize=canvas.size;sized.frameDuration=CMTime(value:1,timescale:30)
+    let output=try studioExportDirectory().appendingPathComponent(handle+"_"+String(index)+".mp4");files.append(output);parts.append(output)
+    try encode(composition,output,video:sized,audio:nil){[weak self] in
+      guard let self=self else{return};self.offset+=length;self.index+=1;self.stageProgress=self.index*75/max(1,self.clips.count)
+      do{try self.next()}catch{self.fail("Video composition failed")}
+    }
+  }
+  private func join()throws{
+    guard let fx=effects else{throw NativeRequestError.invalidRequest}
+    let composition=AVMutableComposition(),time:(Int)->CMTime={CMTime(value:Int64($0),timescale:1000)}
+    guard let video=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw NativeRequestError.invalidRequest}
+    var inputs=[AVMutableAudioMixInputParameters](),cursor=0
+    let originalVolume=mix["originalVolume"] as? Int ?? 100,originalMuted=mix["originalMuted"] as? Bool ?? false
+    guard (0...100).contains(originalVolume) else{throw NativeRequestError.invalidRequest}
+    for (i,file) in parts.enumerated(){
+      let clip=clips[i],from=clip["startMs"] as! Int,to=clip["endMs"] as! Int,length=to-from,rendered=AVURLAsset(url:file)
+      guard let track=rendered.tracks(withMediaType:.video).first else{throw NativeRequestError.invalidRequest}
+      let available=CMTimeMinimum(time(length),rendered.duration)
+      try video.insertTimeRange(CMTimeRange(start:.zero,duration:available),of:track,at:time(cursor))
+      if !originalMuted && originalVolume>0{
+        let original=AVURLAsset(url:try studioFile(account,clip["handle"] as! String))
+        if let source=original.tracks(withMediaType:.audio).first,let target=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid){
+          let requested=CMTimeRange(start:time(from),duration:time(length)),overlap=CMTimeRangeGetIntersection(requested,otherRange:source.timeRange)
+          if CMTimeCompare(overlap.duration,.zero)>0{try target.insertTimeRange(overlap,of:source,at:CMTimeAdd(time(cursor),CMTimeSubtract(overlap.start,requested.start)))}
+          let input=AVMutableAudioMixInputParameters(track:target);input.setVolume(Float(originalVolume)/100,at:.zero);inputs.append(input)
+        }
+      }
+      cursor+=length
+    }
+    let tracks=mix["tracks"] as? [[String:Any]] ?? [];guard tracks.count<=3 else{throw NativeRequestError.invalidRequest}
+    var used=Set<String>()
+    for t in tracks{
+      guard let h=t["handle"] as? String,used.insert(h).inserted,let kind=t["kind"] as? String,let start=t["startMs"] as? Int,let begin=t["inMs"] as? Int,let end=t["outMs"] as? Int,let volume=t["volume"] as? Int,let muted=t["muted"] as? Bool,start>=0,start<=total,begin>=0,end<=120000,end-begin>=250,start+end-begin<=total,(0...100).contains(volume) else{throw NativeRequestError.invalidRequest}
+      let info=try studioAudioMetadata(account,h,kind,t["catalogue"] as? String ?? "");guard end<=(info["durationMs"] as? Int ?? 0) else{throw NativeRequestError.invalidRequest}
+      if muted||volume==0{continue}
+      let asset=AVURLAsset(url:try studioAudioFile(account,h,kind))
+      guard let source=asset.tracks(withMediaType:.audio).first,let target=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw NativeRequestError.invalidRequest}
+      let requested=CMTimeRange(start:time(begin),duration:time(end-begin)),overlap=CMTimeRangeGetIntersection(requested,otherRange:source.timeRange)
+      if CMTimeCompare(overlap.duration,.zero)>0{try target.insertTimeRange(overlap,of:source,at:CMTimeAdd(time(start),CMTimeSubtract(overlap.start,requested.start)))}
+      let input=AVMutableAudioMixInputParameters(track:target);input.setVolume(Float(volume)/100,at:.zero);inputs.append(input)
+    }
+    if fx.speed != 1{composition.scaleTimeRange(CMTimeRange(start:.zero,duration:composition.duration),toDuration:time(expected))}
+    let audio=AVMutableAudioMix();audio.inputParameters=inputs
+    let output=try studioExportFile(account,handle);files.append(output)
+    try encode(composition,output,video:nil,audio:audio){[weak self] in self?.complete(output)}
+  }
+  private func encode(_ composition:AVComposition,_ output:URL,video:AVVideoComposition?,audio:AVAudioMix?,done:@escaping ()->Void)throws{
+    guard let task=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetHighestQuality),task.supportedFileTypes.contains(.mp4) else{throw NativeRequestError.invalidRequest}
+    task.outputURL=output;task.outputFileType = .mp4;task.videoComposition=video;task.audioMix=audio;task.shouldOptimizeForNetworkUse=true;session=task
+    task.exportAsynchronously{[weak self] in DispatchQueue.main.async{
+      guard let self=self,self.session===task,self.promise != nil else{return}
+      guard task.status == .completed else{self.fail("Native MP4 encoding failed");return}
+      do{try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:output.path);done()}catch{self.fail("Output protection failed")}
+    }}
+  }
+  private func complete(_ output:URL){
+    do{
+      let asset=AVURLAsset(url:output),seconds=CMTimeGetSeconds(asset.duration),bytes=(try FileManager.default.attributesOfItem(atPath:output.path)[.size] as? NSNumber)?.intValue ?? 0
+      guard let track=asset.tracks(withMediaType:.video).first,seconds.isFinite,bytes>0,bytes<=100_000_000,abs(seconds*1000-Double(expected))<=max(500,Double(expected)*0.015),Int(abs(track.naturalSize.width))==720,Int(abs(track.naturalSize.height))==1280,let description=track.formatDescriptions.first else{throw NativeRequestError.invalidRequest}
+      let format=description as! CMFormatDescription;guard CMFormatDescriptionGetMediaSubType(format)==kCMVideoCodecType_H264 else{throw NativeRequestError.invalidRequest}
+      let generator=AVAssetImageGenerator(asset:asset);generator.appliesPreferredTrackTransform=true;generator.maximumSize=CGSize(width:360,height:640)
+      let position=min(max(0,seconds-0.05),Double(cover)/1000/Double(effects?.speed ?? 1))
+      let frame=try generator.copyCGImage(at:CMTime(seconds:position,preferredTimescale:1000),actualTime:nil)
+      guard let jpeg=UIImage(cgImage:frame).jpegData(compressionQuality:0.8),jpeg.count<=512000 else{throw NativeRequestError.invalidRequest}
+      let result:[String:Any]=["handle":handle,"bytes":bytes,"durationMs":Int((seconds*1000).rounded()),"width":720,"height":1280,"cover":"data:image/jpeg;base64,"+jpeg.base64EncodedString()]
+      let reply=promise;reset(keeping:output);reply?.resolve(result)
+    }catch{fail("Rendered output did not pass validation")}
+  }
+  private func reset(keeping:URL?=nil){
+    session?.cancelExport();session=nil;timer?.invalidate();timer=nil
+    if let observer=observer{NotificationCenter.default.removeObserver(observer)};observer=nil
+    for file in files where file != keeping{try? FileManager.default.removeItem(at:file)}
+    files=[];parts=[];clips=[];layers=[];effects=nil;mix=[:];promise=nil;account="";handle=""
+  }
+  private func fail(_ message:String){let reply=promise;reset();reply?.reject("EXPORT_FAILED",message)}
+  func cancel(){if promise != nil{fail("Export cancelled")}}
+  deinit{cancel()}
+}
+
 public final class MayuricStudioPreview: ExpoView {
   private let player=AVQueuePlayer()
   private let preview=AVPlayerLayer()
@@ -878,7 +1050,7 @@ public final class MayuricStudioPreview: ExpoView {
     }catch{stop();message.text="Timeline unavailable"}
   }
   func setEditingPaused(_ value:Bool){editingPaused=value;if value{player.pause()};toggle.isEnabled=ready && !value && !ended}
-  @objc private func playPause(){guard ready,!ended,!editingPaused else{return};if player.rate==0{player.play()}else{player.pause()}}
+  @objc private func playPause(){guard ready,!ended,!editingPaused else{return};if player.rate==0{player.playImmediately(atRate:playbackSpeed)}else{player.pause()}}
   @objc private func background(){stop()}
   private func stop(){
     ready=false;ended=false;toggle.isEnabled=false;player.pause()
@@ -892,8 +1064,14 @@ public final class MayuricStudioPreview: ExpoView {
 }
 public class MayuricStudioModule:Module {
   private let voice=StudioVoice()
+  private let exporter=StudioExportJob()
   public func definition()->ModuleDefinition{
     Name("MayuricStudio")
+    AsyncFunction("exportStudio") { (raw:String,promise:Promise) in self.exporter.start(raw,promise) }.runOnQueue(.main)
+    AsyncFunction("exportProgress") { (account:String,handle:String) in self.exporter.progress(account,handle) }.runOnQueue(.main)
+    AsyncFunction("cancelExport") { (account:String,handle:String) in if self.exporter.matches(account,handle){self.exporter.cancel()} }.runOnQueue(.main)
+    AsyncFunction("releaseExport") { (account:String,handle:String) in if self.exporter.matches(account,handle){self.exporter.cancel()};let file=try studioExportFile(account,handle);if FileManager.default.fileExists(atPath:file.path){try FileManager.default.removeItem(at:file)} }.runOnQueue(.main)
+    AsyncFunction("purgeExports") { self.exporter.cancel();for file in try FileManager.default.contentsOfDirectory(at:studioExportDirectory(),includingPropertiesForKeys:nil){try FileManager.default.removeItem(at:file)} }.runOnQueue(.main)
     AsyncFunction("createMusic") { (account:String,id:String) in try studioMusic(account,id) }
     AsyncFunction("inspectAudio") { (account:String,handle:String,kind:String,catalogue:String) in try studioAudioMetadata(account,handle,kind,catalogue) }
     AsyncFunction("releaseAudio") { (account:String,handle:String) in try studioAudioRelease(account,handle) }

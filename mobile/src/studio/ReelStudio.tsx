@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {requireNativeView} from 'expo';
-import {AppState,BackHandler,Pressable,ScrollView,StyleSheet,Text,TextInput,View,type ViewStyle,type NativeSyntheticEvent} from 'react-native';
+import {AppState,BackHandler,Image,Pressable,ScrollView,StyleSheet,Text,TextInput,View,type ViewStyle,type NativeSyntheticEvent} from 'react-native';
 import type {Theme} from '../theme';
 import type {createSession} from '../auth/session';
 import {pickNativeGallery,captureNativeVideo,releaseNativeAsset} from '../api/nativeTransport';
@@ -14,6 +14,8 @@ import {createLayer,updateLayer,moveLayer,deleteLayer,type Layer} from './overla
 import {AudioEditor} from './AudioEditor';
 import {EffectsEditor} from './EffectsEditor';
 import {coverAt,updateEffects} from './effects';
+import {exportStudio,exportProgress,cancelExport,releaseExport} from './native';
+import type {ExportResult} from './export';
 import {addAudio,editAudio,originalAudio,removeAudio,retainedAudio,type AudioSource,type MusicId} from './audio';
 import {createMusic,inspectAudio,microphonePermission,startVoice,stopVoice,cancelVoice,releaseAudio,reconcileAudioFiles} from './native';
 import {nativeAttemptKey} from '../api/nativeTransport';
@@ -38,6 +40,8 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  const [position,setPosition]=useState(0),[command,setCommand]=useState({positionMs:0,ticket:0}),[interacting,setInteracting]=useState(false),[ended,setEnded]=useState(false);
  const [layerId,setLayerId]=useState<number|null>(null),[overlayEditing,setOverlayEditing]=useState(false);
  const overlayEditingRef=useRef(false);
+ const [exporting,setExporting]=useState(false),[exportPercent,setExportPercent]=useState(0),[rendered,setRendered]=useState<ExportResult|null>(null);
+ const exportJob=useRef<string|null>(null),exportResult=useRef<ExportResult|null>(null),exportTimer=useRef<ReturnType<typeof setInterval>|null>(null);
  const [recording,setRecording]=useState(false),voice=useRef<{handle:string;position:number}|null>(null),voiceStarting=useRef(false),audioSaved=useRef(new Set<string>()),audioOwned=useRef(new Set<string>());
  const positionRef=useRef(0),ticket=useRef(0),foregroundRef=useRef(AppState.currentState==='active');
  const state=useRef(h),mounted=useRef(true),locked=useRef(true),saving=useRef(false),saved=useRef(new Set<string>()),owned=useRef(new Map<string,Source>()),initialGeneration=useRef(session.snapshot()?.generation);
@@ -49,11 +53,12 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
  function pauseInteraction(){setInteracting(true)}
  function overlayStart(){overlayEditingRef.current=true;setOverlayEditing(true)}
  function overlayEnd(){overlayEditingRef.current=false;setOverlayEditing(false)}
- function overlayChange(fn:(p:Project)=>Project){if(locked.current||!validSession())return;try{const next=fn(state.current.present),updated=edit(state.current,next);state.current=updated;setH(updated);keepAudio(updated);setError('')}catch(e){failure(e)}}
+ function overlayChange(fn:(p:Project)=>Project){if(locked.current||!validSession())return;try{invalidateExport();const next=fn(state.current.present),updated=edit(state.current,next);state.current=updated;setH(updated);keepAudio(updated);setError('')}catch(e){failure(e)}}
  function selectLayer(id:number,seekToLayer=true){const layer=state.current.present.layers?.find(l=>l.id===id);if(!layer)return;setLayerId(id);if(seekToLayer&&(positionRef.current<layer.startMs||positionRef.current>=layer.endMs))seek(layer.startMs)}
  function addLayer(kind:Layer['kind'],text:string){overlayChange(p=>{const next=createLayer(p,kind,text,positionRef.current);const layer=next.layers?.at(-1);if(layer){setLayerId(layer.id);seek(layer.startMs)}return next})}
  function progress(event:NativeSyntheticEvent<Progress>){const value=event.nativeEvent;if(value.ticket!==ticket.current||!foregroundRef.current||interacting||overlayEditingRef.current||!validSession()||!Number.isFinite(value.positionMs))return;const ms=Math.max(0,Math.min(duration(state.current.present),Math.round(value.positionMs)));positionRef.current=ms;setPosition(ms);setEnded(value.ended===true);if(value.playing){const at=locateTimeline(state.current.present,ms);if(at)setSelected(at.id)}}
  function commit(next:History){
+  invalidateExport();
   state.current=next;setH(next);seek(positionRef.current);const keep=retainedSources(next);for(const handle of saved.current)keep.add(handle);cleanup(keep);keepAudio(next);
  }
  function failure(e:unknown){if(mounted.current)setError(message(e));if(!validSession())onSessionLost()}
@@ -72,9 +77,9 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    if(checks.some(v=>!v)||audioChecks.some(v=>!v)){setError('Some saved media is no longer available. Discard the draft before starting a new one.');commit(history(project));return}
    commit(history(project));setSelected(project.clips[0]?.id??null);
   }).catch(failure).finally(()=>{locked.current=false;if(mounted.current)setBusy(false)});
-  const sub=AppState.addEventListener('change',s=>{foregroundRef.current=s==='active';setForeground(s==='active');if(s!=='active'){overlayEnd();if(voice.current)void cancelRecording()}if(s==='active'&&mounted.current)seek(positionRef.current)});
+  const sub=AppState.addEventListener('change',s=>{foregroundRef.current=s==='active';setForeground(s==='active');if(s!=='active'){overlayEnd();if(voice.current)void cancelRecording();if(exportJob.current)void cancelRendering()}if(s==='active'&&mounted.current)seek(positionRef.current)});
   const back=BackHandler.addEventListener('hardwareBackPress',()=>{if(!locked.current)onClose();return true});
-  return()=>{mounted.current=false;sub.remove();back.remove();if(voice.current)void cancelRecording();if(!saving.current){cleanup(saved.current);cleanupAudio(audioSaved.current)}};
+  return()=>{mounted.current=false;sub.remove();back.remove();if(exportJob.current)void cancelRendering();invalidateExport();if(voice.current)void cancelRecording();if(!saving.current){cleanup(saved.current);cleanupAudio(audioSaved.current)}};
  },[account,origin,session,onClose]);
  const p=h.present,clip=p.clips.find(c=>c.id===selected)??p.clips[0];
  useEffect(()=>{if(clip){setStart(seconds(clip.startMs));setEnd(seconds(clip.endMs));setSplit(seconds(Math.floor((clip.startMs+clip.endMs)/2)))}},[clip?.id,clip?.startMs,clip?.endMs]);
@@ -153,6 +158,26 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
   try{await cancelVoice(account,pending.handle)}catch{}finally{if(!voiceStarting.current){locked.current=false;if(mounted.current){setRecording(false);setBusy(false)}}}
  }
 
+
+ function invalidateExport(){const previous=exportResult.current;exportResult.current=null;if(previous)void releaseExport(account,previous.handle).catch(()=>{});if(mounted.current)setRendered(null)}
+ function stopExportTimer(){if(exportTimer.current!==null){clearInterval(exportTimer.current);exportTimer.current=null}}
+ async function cancelRendering(){const handle=exportJob.current;if(!handle)return;try{await cancelExport(account,handle)}catch{}}
+ async function renderVideo(){
+  if(locked.current||!validSession()||!foregroundRef.current)return;
+  locked.current=true;setBusy(true);setExporting(true);setExportPercent(0);setError('');invalidateExport();
+  let handle:string|undefined;
+  try{
+   handle=account+'_'+await nativeAttemptKey();
+   if(!mounted.current||!validSession()||!foregroundRef.current)throw Error('Export cancelled');
+   exportJob.current=handle;const current=handle;
+   exportTimer.current=setInterval(()=>{void exportProgress(account,current).then(value=>{if(mounted.current&&exportJob.current===current)setExportPercent(old=>Math.max(old,value))}).catch(()=>{})},350);
+   const result=await exportStudio(state.current.present,account,handle);
+   if(!mounted.current||!validSession()||!foregroundRef.current){await releaseExport(account,handle);throw Error('Export cancelled')}
+   exportResult.current=result;setRendered(result);setExportPercent(100);
+  }catch(e){if(handle)void releaseExport(account,handle).catch(()=>{});failure(e)}
+  finally{stopExportTimer();exportJob.current=null;locked.current=false;if(mounted.current){setExporting(false);setBusy(false)}}
+ }
+
  function ms(value:string){if(!/^\d{1,3}(\.\d{1,3})?$/.test(value.trim()))throw Error('Enter seconds, e.g. 1.25');return Math.round(Number(value)*1000)}
  if(browse)return <LibraryBrowser account={account} theme={theme} onCancel={()=>setBrowse(false)} onSelected={assets=>{void acceptLibrary(assets)}}/>;
  return <View style={[styles.root,{backgroundColor:theme.bg}]}>
@@ -170,9 +195,12 @@ export function ReelStudio({session,account,origin,theme,onClose,onSessionLost}:
    <EffectsEditor project={p} account={account} position={position} theme={theme} disabled={busy} onChange={patch=>change(()=>edit(state.current,updateEffects(state.current.present,patch)))} onCover={()=>change(()=>edit(state.current,coverAt(state.current.present,positionRef.current)))} onSeek={seek}/>
    <AudioEditor project={p} position={position} theme={theme} disabled={busy} recording={recording} onMusic={id=>{void music(id)}} onStart={()=>{void beginRecording()}} onStop={()=>{void finishRecording()}} onCancel={()=>{void cancelRecording()}} onOriginal={(v,m)=>change(()=>edit(state.current,originalAudio(state.current.present,account,v,m)))} onEdit={(handle,patch)=>change(()=>edit(state.current,editAudio(state.current.present,account,handle,patch)))} onRemove={handle=>change(()=>edit(state.current,removeAudio(state.current.present,handle)))} onSeek={seek}/>
    <OverlayEditor project={p} theme={theme} selected={layerId} disabled={busy} onSelect={selectLayer} onAdd={addLayer} onUpdate={(id,patch)=>overlayChange(project=>updateLayer(project,id,patch))} onMove={(id,delta)=>overlayChange(project=>moveLayer(project,id,delta))} onDelete={id=>{overlayChange(project=>deleteLayer(project,id));setLayerId(null)}}/>
+   <Text accessibilityRole="header" style={{color:theme.text,fontWeight:'700'}}>Local MP4 export</Text>
+   {exporting?<><Text accessibilityRole="progressbar" accessibilityValue={{min:0,max:100,now:exportPercent}} style={{color:theme.text}}>Exporting · {exportPercent}%</Text><View style={{height:6,backgroundColor:theme.line,borderRadius:4}}><View style={{height:6,width:`${exportPercent}%` as const,backgroundColor:theme.accent,borderRadius:4}}/></View><Button theme={theme} label="Cancel export" onPress={()=>{void cancelRendering()}}/></>:<Button theme={theme} label="Render MP4 locally" disabled={busy||!p.clips.length} onPress={()=>{void renderVideo()}}/>}
+   {rendered&&<><Image accessibilityLabel="Rendered Reel cover" source={{uri:rendered.cover}} style={{width:108,height:192,borderRadius:8}} resizeMode="contain"/><Text style={{color:theme.text}}>Validated MP4 · {rendered.width}×{rendered.height} · {(rendered.durationMs/1000).toFixed(2)}s · {(rendered.bytes/1000000).toFixed(2)} MB</Text><Button theme={theme} label="Delete rendered output" disabled={busy} onPress={invalidateExport}/></>}
    <Button theme={theme} label="Discard entire draft" disabled={busy} onPress={()=>{void persist(true)}}/>
    {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
-   <Text style={{color:theme.muted}}>Local editing only. No upload or export. Save draft retains source media and editing metadata in private device storage. Unsaved changes are discarded when closed.</Text>
+   <Text style={{color:theme.muted}}>Local editing and MP4 export only. No upload or publishing. Save draft retains source media and editing metadata in private device storage. Unsaved changes are discarded when closed.</Text>
   </ScrollView>
  </View>
 }

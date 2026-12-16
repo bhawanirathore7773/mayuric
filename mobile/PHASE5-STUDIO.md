@@ -34,3 +34,6 @@ Run all native and website CI. On real devices test video-only/mixed selection, 
 
 ## Phase 5.5 — filters and effects candidate
 - Global bounded filter presets, intensity, brightness, contrast, saturation, exposure and warmth; native frame effects, global preview speed, hard-cut or fade-through-black transition and selected source-time cover frame. Shared history and account/origin draft validation. Source-time timeline coordinates are unchanged; estimated wall/output duration is divided by speed. Cover metadata survives undo/redo and clamps on shorter edits. No new network paths. Final rendered cover and encoding are deferred to export; preview transitions are fade through black, not overlapping cross-dissolves. Real-device renderer support, effect parity, audio speed and timing must be validated.
+
+## Phase 5.6 — native export candidate
+- Local MP4 export from immutable validated project descriptor; account-bound opaque job handle, one in-flight job, native progress polling, cancellation, bounded duration/size, local cover JPEG and validated H.264 portrait output. Editing invalidates previously rendered output; close/logout removes temporary output. No publishing/network changes. See PHASE5-EXPORT.md for implementation and acceptance limits.

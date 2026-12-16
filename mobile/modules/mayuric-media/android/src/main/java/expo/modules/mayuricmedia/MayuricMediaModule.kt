@@ -723,11 +723,187 @@ class MayuricStudioPreview(context:Context,appContext:AppContext):ExpoView(conte
   override fun onWindowVisibilityChanged(visibility:Int){super.onWindowVisibilityChanged(visibility);if(visibility!=android.view.View.VISIBLE){player?.pause();audioTracks.forEach{it.sync(0,false)}}}
   override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
 }
+
+private fun studioExportDirectory(context:Context):File=File(context.cacheDir,"mayuric-studio-export-v1").also{require(it.isDirectory||it.mkdirs())}
+private fun studioExportFile(context:Context,account:String,handle:String):File{
+  studioHandle(account,handle);return File(studioExportDirectory(context),handle+".mp4")
+}
+private data class ExportOverlay(val start:Long,val end:Long,val text:String,val sticker:Boolean,val font:String,val color:Int,val background:Int,val x:Float,val y:Float,val scale:Float,val rotation:Float){
+  companion object{
+    fun parse(raw:JSONObject,total:Long):ExportOverlay{
+      val start=raw.getLong("startMs");val end=raw.getLong("endMs");val kind=raw.getString("kind");val text=raw.getString("text");val font=raw.getString("font")
+      val x=raw.getDouble("x").toFloat();val y=raw.getDouble("y").toFloat();val scale=raw.getDouble("scale").toFloat();val rotation=raw.getDouble("rotation").toFloat()
+      require(start>=0&&end<=total&&end-start>=100&&kind in listOf("text","sticker")&&text.isNotBlank()&&text.codePointCount(0,text.length)<=120&&font in listOf("classic","bold","serif","mono","italic")&&x in 0.05f..0.95f&&y in 0.05f..0.95f&&scale in 0.25f..3f&&rotation in -180f..180f)
+      fun color(key:String):Int{val value=raw.getString(key);if(value=="transparent")return android.graphics.Color.TRANSPARENT;require(Regex("#[0-9A-Fa-f]{6}").matches(value));return android.graphics.Color.parseColor(value)}
+      return ExportOverlay(start,end,text,kind=="sticker",font,color("color"),color("background"),x,y,scale,rotation)
+    }
+  }
+}
+@androidx.annotation.OptIn(UnstableApi::class)
+private class StudioBitmapOverlay(private val layers:List<ExportOverlay>):androidx.media3.effect.BitmapOverlay(){
+  private val bitmap=Bitmap.createBitmap(720,1280,Bitmap.Config.ARGB_8888)
+  private var previous:List<ExportOverlay>?=null
+  override fun getBitmap(presentationTimeUs:Long):Bitmap{
+    val time=presentationTimeUs/1000;val active=layers.filter{time>=it.start&&time<it.end}
+    if(active==previous)return bitmap
+    previous=active;bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+    val canvas=android.graphics.Canvas(bitmap)
+    for(layer in active){
+      val paint=android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{
+        color=layer.color;textSize=if(layer.sticker)115f else 54f
+        typeface=when(layer.font){"bold"->android.graphics.Typeface.DEFAULT_BOLD;"italic"->android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.ITALIC);"serif"->android.graphics.Typeface.SERIF;"mono"->android.graphics.Typeface.MONOSPACE;else->android.graphics.Typeface.DEFAULT}
+      }
+      val layout=android.text.StaticLayout.Builder.obtain(layer.text,0,layer.text.length,paint,430)
+        .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER).setMaxLines(5).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+      canvas.save();canvas.translate(layer.x*720,layer.y*1280);canvas.rotate(layer.rotation);canvas.scale(layer.scale,layer.scale)
+      if(layer.background!=android.graphics.Color.TRANSPARENT){
+        val bg=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply{color=layer.background}
+        canvas.drawRoundRect(-223f,-layout.height/2f-6,223f,layout.height/2f+6,10f,10f,bg)
+      }
+      canvas.translate(-215f,-layout.height/2f);layout.draw(canvas);canvas.restore()
+    }
+    return bitmap
+  }
+  override fun release(){try{super.release()}finally{bitmap.recycle()}}
+}
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun exportGain(volume:Int):List<androidx.media3.common.audio.AudioProcessor>{
+  require(volume in 0..100)
+  val mix=androidx.media3.common.audio.ChannelMixingAudioProcessor()
+  mix.putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix.create(1,2).scaleBy(volume/100f))
+  mix.putChannelMixingMatrix(androidx.media3.common.audio.ChannelMixingMatrix.create(2,2).scaleBy(volume/100f))
+  val resample=androidx.media3.common.audio.SonicAudioProcessor().apply{setOutputSampleRateHz(44100)}
+  return listOf(mix,resample)
+}
+@androidx.annotation.OptIn(UnstableApi::class)
+private class StudioExportJob{
+  private val main=Handler(Looper.getMainLooper())
+  private var account="";private var handle="";private var promise:Promise?=null;private var transformer:Transformer?=null;private var output:File?=null
+  private var owner:androidx.lifecycle.LifecycleOwner?=null;private var watchdog:Runnable?=null
+  private val observer=object:androidx.lifecycle.DefaultLifecycleObserver{
+    override fun onStop(owner:androidx.lifecycle.LifecycleOwner){cancel()}
+    override fun onDestroy(owner:androidx.lifecycle.LifecycleOwner){cancel()}
+  }
+  fun matches(a:String,h:String)=promise!=null&&account==a&&handle==h
+  fun progress(a:String,h:String):Int{
+    if(!matches(a,h))return 0
+    val holder=androidx.media3.transformer.ProgressHolder()
+    return if(transformer?.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE)holder.progress.coerceIn(0,99) else 0
+  }
+  fun start(context:Context,activity:Activity?,raw:String,reply:Promise){
+    if(promise!=null){reply.reject("EXPORT_BUSY","Export already running",null);return}
+    try{
+      require(raw.length<=16000)
+      val lifecycle=activity as? androidx.lifecycle.LifecycleOwner?:throw IllegalStateException("Activity unavailable")
+      require(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+      val json=JSONObject(raw);val a=json.getString("account");val h=json.getString("handle");studioHandle(a,h)
+      val clips=json.getJSONArray("clips");val total=json.getLong("durationMs");val expected=json.getLong("outputMs")
+      require(clips.length() in 1..12&&total in 250L..120000L&&expected in 125L..240000L)
+      val effects=StudioEffects.parse(json.optJSONObject("effects"));require(kotlin.math.abs(expected-total/effects.speed)<=1f)
+      val cover=json.getJSONObject("effects").getLong("coverMs");require(cover in 0 until total)
+      val layers=json.getJSONArray("layers");require(layers.length()<=8)
+      val overlays=(0 until layers.length()).map{ExportOverlay.parse(layers.getJSONObject(it),total)}
+      val mix=json.getJSONObject("audio");val originalVolume=mix.getInt("originalVolume");val originalMuted=mix.getBoolean("originalMuted");require(originalVolume in 0..100)
+      val videoItems=mutableListOf<EditedMediaItem>();val starts=mutableListOf<Long>();val lengths=mutableListOf<Long>();var cursor=0L
+      for(i in 0 until clips.length()){
+        val clip=clips.getJSONObject(i);val source=clip.getString("handle");val from=clip.getLong("startMs");val to=clip.getLong("endMs");val meta=inspectStudioSource(context,a,source)
+        require(from>=0&&to-from>=250&&to<=(meta["durationMs"] as Long))
+        starts.add(cursor);lengths.add(to-from);cursor+=to-from;require(cursor<=120000)
+        val media=MediaItem.Builder().setUri(Uri.fromFile(studioFile(context,a,source))).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build()).build()
+        val presentation=androidx.media3.effect.Presentation.createForWidthAndHeight(720,1280,androidx.media3.effect.Presentation.LAYOUT_SCALE_TO_FIT)
+        val remove=originalMuted||originalVolume==0
+        videoItems.add(EditedMediaItem.Builder(media).setRemoveAudio(remove).setEffects(androidx.media3.transformer.Effects(if(remove)emptyList() else exportGain(originalVolume),listOf(presentation))).build())
+      }
+      require(cursor==total)
+      val sequences=mutableListOf(androidx.media3.transformer.EditedMediaItemSequence(videoItems))
+      val tracks=mix.getJSONArray("tracks");require(tracks.length()<=3);val used=mutableSetOf<String>()
+      for(i in 0 until tracks.length()){
+        val t=tracks.getJSONObject(i);val source=t.getString("handle");val kind=t.getString("kind");val start=t.getLong("startMs");val from=t.getLong("inMs");val to=t.getLong("outMs");val volume=t.getInt("volume");val muted=t.getBoolean("muted")
+        val meta=studioAudioMetadata(context,a,source,kind,t.optString("catalogue",""))
+        require(used.add(source)&&start>=0&&start<=total&&from>=0&&to-from>=250&&to<=(meta["durationMs"] as Long)&&start+to-from<=total&&volume in 0..100)
+        if(muted||volume==0)continue
+        val media=MediaItem.Builder().setUri(Uri.fromFile(studioAudioFile(context,a,source,kind))).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(from).setEndPositionMs(to).build()).build()
+        val item=EditedMediaItem.Builder(media).setRemoveVideo(true).setEffects(androidx.media3.transformer.Effects(exportGain(volume),emptyList())).build()
+        val sequence=androidx.media3.transformer.EditedMediaItemSequence.Builder()
+        if(start>0)sequence.addGap(start*1000)
+        sequence.addItem(item);sequences.add(sequence.build())
+      }
+      val videoEffects=effects.videoEffects().toMutableList()
+      if(effects.fade&&lengths.size>1)videoEffects.add(object:androidx.media3.effect.RgbMatrix{
+        override fun getMatrix(presentationTimeUs:Long,useHdr:Boolean):FloatArray{
+          val time=presentationTimeUs/1000;val i=starts.indexOfLast{it<=time}.coerceAtLeast(0);val gain=1f-effects.opacity(time-starts[i],lengths[i],i,lengths.size)
+          return FloatArray(16).apply{this[0]=gain;this[5]=gain;this[10]=gain;this[15]=1f}
+        }
+      })
+      if(overlays.isNotEmpty())videoEffects.add(androidx.media3.effect.OverlayEffect(listOf(StudioBitmapOverlay(overlays))))
+      val audioEffects=mutableListOf<androidx.media3.common.audio.AudioProcessor>()
+      if(effects.speed!=1f){
+        val pair=androidx.media3.transformer.Effects.createExperimentalSpeedChangingEffect(object:androidx.media3.common.audio.SpeedProvider{
+          override fun getSpeed(timeUs:Long)=effects.speed
+          override fun getNextSpeedChangeTimeUs(timeUs:Long)=androidx.media3.common.C.TIME_UNSET
+        })
+        audioEffects.add(pair.first);videoEffects.add(pair.second)
+      }
+      val composition=Composition.Builder(sequences).experimentalSetForceAudioTrack(true)
+        .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+        .setEffects(androidx.media3.transformer.Effects(audioEffects,videoEffects)).build()
+      val file=studioExportFile(context,a,h);require(!file.exists())
+      (studioExportDirectory(context).listFiles()?:throw IllegalStateException("Storage unavailable")).forEach{require(it.delete())}
+      account=a;handle=h;promise=reply;output=file;owner=lifecycle;lifecycle.lifecycle.addObserver(observer)
+      val task=Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC).setPortraitEncodingEnabled(true)
+        .addListener(object:Transformer.Listener{
+          override fun onCompleted(composition:Composition,exportResult:ExportResult){if(matches(a,h))complete(file,expected,cover,effects.speed)}
+          override fun onError(composition:Composition,exportResult:ExportResult,exportException:ExportException){if(matches(a,h))fail("Native MP4 encoding failed")}
+        }).build()
+      transformer=task;val started=android.os.SystemClock.elapsedRealtime()
+      val monitor=object:Runnable{override fun run(){if(!matches(a,h))return;if(file.length()>100_000_000L||android.os.SystemClock.elapsedRealtime()-started>600000L){cancel();return};main.postDelayed(this,500)}}
+      watchdog=monitor;main.postDelayed(monitor,500);task.start(composition,file.absolutePath)
+    }catch(_:Exception){if(promise===reply)fail("Invalid export or unsupported media")else reply.reject("EXPORT_FAILED","Invalid export or unsupported media",null)}
+  }
+  private fun complete(file:File,expected:Long,cover:Long,speed:Float){
+    try{
+      val bytes=file.length();require(bytes in 1L..100_000_000L)
+      val extractor=android.media.MediaExtractor()
+      try{extractor.setDataSource(file.absolutePath);require((0 until extractor.trackCount).any{extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)=="video/avc"})}finally{extractor.release()}
+      val retriever=MediaMetadataRetriever()
+      val result=try{
+        retriever.setDataSource(file.absolutePath)
+        val duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+        val w=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?:0
+        val h=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()?:0
+        val rotation=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?:0
+        val width=if(rotation%180!=0)h else w;val height=if(rotation%180!=0)w else h
+        require(width==720&&height==1280&&duration>0&&kotlin.math.abs(duration-expected)<=maxOf(500.0,expected*.015))
+        val time=minOf(maxOf(0L,duration-50),(cover/speed).toLong())*1000
+        val bitmap=if(Build.VERSION.SDK_INT>=27)retriever.getScaledFrameAtTime(time,MediaMetadataRetriever.OPTION_CLOSEST,360,640) else retriever.getFrameAtTime(time,MediaMetadataRetriever.OPTION_CLOSEST)
+        requireNotNull(bitmap)
+        val jpeg=try{jpegPreview(bitmap)}finally{bitmap.recycle()}
+        mapOf("handle" to handle,"bytes" to bytes.toInt(),"durationMs" to duration,"width" to width,"height" to height,"cover" to "data:image/jpeg;base64,"+Base64.encodeToString(jpeg,Base64.NO_WRAP))
+      }finally{retriever.release()}
+      val reply=promise;reset(true);reply?.resolve(result)
+    }catch(_:Exception){fail("Rendered output did not pass validation")}
+  }
+  private fun reset(keep:Boolean){
+    watchdog?.let{main.removeCallbacks(it)};watchdog=null;owner?.lifecycle?.removeObserver(observer);owner=null
+    val task=transformer;transformer=null;promise=null
+    if(!keep){try{task?.cancel()}catch(_:Exception){};output?.delete()}
+    output=null;account="";handle=""
+  }
+  private fun fail(message:String){val reply=promise;reset(false);reply?.reject("EXPORT_FAILED",message,null)}
+  fun cancel(){if(promise!=null)fail("Export cancelled")}
+}
+
 class MayuricStudioModule:Module(){
   private val voice=StudioVoice()
+  private val exporter=StudioExportJob()
   private val ctx:Context get()=requireNotNull(appContext.reactContext)
   override fun definition()=ModuleDefinition{
     Name("MayuricStudio")
+    AsyncFunction("exportStudio"){raw:String,promise:Promise->exporter.start(ctx,appContext.currentActivity,raw,promise)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("exportProgress"){account:String,handle:String->exporter.progress(account,handle)}.runOnQueue(Queues.MAIN)
+    AsyncFunction("cancelExport"){account:String,handle:String->if(exporter.matches(account,handle))exporter.cancel();Unit}.runOnQueue(Queues.MAIN)
+    AsyncFunction("releaseExport"){account:String,handle:String->if(exporter.matches(account,handle))exporter.cancel();val file=studioExportFile(ctx,account,handle);require(!file.exists()||file.delete());Unit}.runOnQueue(Queues.MAIN)
+    AsyncFunction("purgeExports"){exporter.cancel();(studioExportDirectory(ctx).listFiles()?:throw IllegalStateException("Storage unavailable")).forEach{require(it.delete())}}.runOnQueue(Queues.MAIN)
     AsyncFunction("createMusic"){account:String,id:String->createStudioMusic(ctx,account,id)}
     AsyncFunction("inspectAudio"){account:String,handle:String,kind:String,catalogue:String->studioAudioMetadata(ctx,account,handle,kind,catalogue)}
     AsyncFunction("releaseAudio"){account:String,handle:String->releaseStudioAudio(ctx,account,handle)}

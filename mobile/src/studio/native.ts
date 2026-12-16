@@ -1,8 +1,10 @@
 import {requireOptionalNativeModule} from 'expo';
-import {validSource,type Source} from './model';
+import {validSource,type Source,type Project} from './model';
+import {exportDescriptor,validExportResult,validExportProgress,type ExportResult} from './export';
+import {outputDuration} from './effects';
 import {validAudioSource,type AudioSource,type MusicId} from './audio';
 import {PermissionsAndroid,Platform} from 'react-native';
-type Bridge={createMusic(account:string,id:string):Promise<unknown>;inspectAudio(account:string,handle:string,kind:string,catalogue:string):Promise<unknown>;startVoice(account:string,handle:string,maxMs:number):Promise<void>;stopVoice(account:string,handle:string):Promise<unknown>;cancelVoice(account:string,handle:string):Promise<void>;releaseAudio(account:string,handle:string):Promise<void>;reconcileAudio(account:string,handles:string[]):Promise<void>;inspectSource(account:string,handle:string):Promise<unknown>;retainSource(account:string,handle:string):Promise<void>;releaseSource(account:string,handle:string):Promise<void>;reconcileSources(account:string,handles:string[]):Promise<void>;frameThumbnails(account:string,handle:string,times:number[]):Promise<unknown>};
+type Bridge={exportStudio(raw:string):Promise<unknown>;exportProgress(account:string,handle:string):Promise<unknown>;cancelExport(account:string,handle:string):Promise<void>;releaseExport(account:string,handle:string):Promise<void>;purgeExports():Promise<void>;createMusic(account:string,id:string):Promise<unknown>;inspectAudio(account:string,handle:string,kind:string,catalogue:string):Promise<unknown>;startVoice(account:string,handle:string,maxMs:number):Promise<void>;stopVoice(account:string,handle:string):Promise<unknown>;cancelVoice(account:string,handle:string):Promise<void>;releaseAudio(account:string,handle:string):Promise<void>;reconcileAudio(account:string,handles:string[]):Promise<void>;inspectSource(account:string,handle:string):Promise<unknown>;retainSource(account:string,handle:string):Promise<void>;releaseSource(account:string,handle:string):Promise<void>;reconcileSources(account:string,handles:string[]):Promise<void>;frameThumbnails(account:string,handle:string,times:number[]):Promise<unknown>};
 function bridge(){const module=requireOptionalNativeModule<Bridge>('MayuricStudio');if(!module?.retainSource)throw Error('Rebuild the native development client');return module}
 export async function inspectSource(account:string,handle:string):Promise<Source>{
  const value=await bridge().inspectSource(account,handle);
@@ -29,3 +31,10 @@ export async function cancelVoice(account:string,handle:string){await audioBridg
 export async function releaseAudio(account:string,handle:string){await audioBridge().releaseAudio(account,handle)}
 export async function reconcileAudioFiles(account:string,handles:string[]){await audioBridge().reconcileAudio(account,handles)}
 export async function purgeAudioFiles(){const module=requireOptionalNativeModule<Bridge>('MayuricStudio');if(module?.reconcileAudio)await module.reconcileAudio('1',[])}
+
+function exportBridge(){const module=bridge();if(!module.exportStudio)throw Error('Rebuild the native development client for export');return module}
+export async function exportStudio(p:Project,account:string,handle:string):Promise<ExportResult>{const value=await exportBridge().exportStudio(exportDescriptor(p,account,handle));if(!validExportResult(value,account,handle,outputDuration(p))){await releaseExport(account,handle).catch(()=>{});throw Error('Export output did not pass validation')}return value}
+export async function exportProgress(account:string,handle:string){const value=await exportBridge().exportProgress(account,handle);return validExportProgress(value)?value:0}
+export async function cancelExport(account:string,handle:string){await exportBridge().cancelExport(account,handle)}
+export async function releaseExport(account:string,handle:string){await exportBridge().releaseExport(account,handle)}
+export async function purgeExports(){const module=requireOptionalNativeModule<Bridge>('MayuricStudio');if(module?.purgeExports)await module.purgeExports()}
