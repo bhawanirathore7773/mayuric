@@ -26,7 +26,15 @@ async function account(browser,name){
  await req(ctx,'login',{data:{username:name,password}});
  return ctx;
 }
-async function restrictExternal(ctx){await ctx.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());}
+const routedContexts=new WeakSet();
+async function restrictExternal(ctx){
+ if(routedContexts.has(ctx))return;routedContexts.add(ctx);
+ try{await ctx.route('**/*',async r=>{try{if(new URL(r.request().url()).origin===base)await r.continue();else await r.abort()}catch(e){
+ // Chromium may resolve a range/media request while an inner page route is
+ // falling back. Only an already-resolved route is safe to ignore.
+ if(!String(e?.message).includes('Route is already handled!'))throw e;
+ }});}catch(e){routedContexts.delete(ctx);throw e;}
+}
 const post=(caption,extra={})=>({caption,client_key:attempt(),media:[],poll:[],audience:0,comments_mode:0,...extra});
 let uiCookies=null;
 async function uiLogin(page,reuse=true){

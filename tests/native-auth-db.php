@@ -46,7 +46,10 @@ fails(fn()=>mv_account_guard($uid,'p_feed'),403,'suspended feed denied');ok(mv_a
 q('UPDATE users SET status_until=UNIX_TIMESTAMP()-1 WHERE id=?',[$uid]);ok(mv_account_status($uid)['status']==='active','timed suspension expires');
 $e=mv_native_login(['username'=>'alice','password'=>'newpassword123'],false);
 ok(mv_audit_verify()['ok'],'status events chained');
-$db->beginTransaction();q("UPDATE mv_auth_audit_log SET action='tampered' WHERE id=1");$db->rollBack();ok(mv_audit_verify()['ok'],'rolled-back audit mutation leaves chain intact');
+$originalAction=q('SELECT action FROM mv_auth_audit_log WHERE id=1')->fetchColumn();
+q("UPDATE mv_auth_audit_log SET action='tampered' WHERE id=1");
+try{mv_audit_verify();throw new LogicException('Tamper was not detected');}catch(RuntimeException $e){ok(str_contains($e->getMessage(),'Audit chain mismatch'),'audit detects committed row tampering');}
+q('UPDATE mv_auth_audit_log SET action=? WHERE id=1',[$originalAction]);ok(mv_audit_verify()['ok'],'restored disposable audit fixture verifies');
 q('UPDATE mv_native_sessions SET access_exp=UNIX_TIMESTAMP()-1 WHERE user_id=?',[$uid]);fails(fn()=>mv_native_access('Bearer '.$e['access_token'],$id),401,'access expires');
 $e=mv_native_refresh($e['refresh_token'],$id);q('DELETE FROM users WHERE id=?',[$uid]);ok((int)q('SELECT COUNT(*) FROM mv_native_sessions')->fetchColumn()===0&&(int)q('SELECT COUNT(*) FROM mv_native_refresh')->fetchColumn()===0,'user deletion cascades native credentials');
 fails(fn()=>mv_native_access('Bearer '.$e['access_token'],$id),401,'deleted account denied');

@@ -359,7 +359,7 @@ async function api(a,d,f,signal){
  return j}
 async function boot(){
  try{const r=await api('me');me=r.me;if(me){lastId=r.last_id;unread=r.unread;nu=r.nu||0;mr=r.mr||0}}catch{me=null}
- if(me){if(['suspended','banned','deactivated','pending_delete'].includes(me.account_status?.status)){mvLoadAuth().then(()=>mvStatusView(true)).catch(e=>toast(e.message));return}await retainStoryDrafts(me.id);shell()}else authView()}
+ if(me){if(['suspended','banned','deactivated','pending_delete'].includes(me.account_status?.status)){mvLoadAuth().then(()=>mvStatusView(true)).catch(e=>toast(e.message));return}await retainStoryDrafts(me.id);shell()}else{let recover=false;try{recover=sessionStorage.getItem('mv-secure-recovery')==='1';sessionStorage.removeItem('mv-secure-recovery')}catch{}authView(recover?'reset':'login')}}
 function mvUsernameRule(value){
  if(!/^[a-z0-9_.]{3,20}$/.test(value))return 'Use 3–20 letters, numbers, underscores or periods.';
  if(/^[_.]|[_.]$|[_.]{2}/.test(value))return 'Separators cannot be first, last or consecutive.';
@@ -1035,7 +1035,7 @@ function drawAlerts(){
 function nrow(n){
  const postRow=window.MVPosts?.notif(n);if(postRow)return postRow;
  const u={name:n.name,username:n.username,avatar:n.avatar},c=n.new?' unr':'';
- if(n.type==='login_new'||n.type==='pw_chg')return '<div class="ncard'+c+'"><span class="em">🔒</span><div><b>'+(n.type==='login_new'?'New sign-in':'Password changed')+'</b><span>Review your account security if this was not you.</span><div class="nact"><a class="fb" href="#/edit/devices">Review devices</a></div></div></div>';
+ if(n.type==='login_new'||n.type==='pw_chg')return '<div class="ncard'+c+'"><span class="em">🔒</span><div><b>'+(n.type==='login_new'?'New sign-in':'Password changed')+'</b><span>Review your account security if this was not you.</span><div class="nact"><a class="fb" href="#/edit/devices">Review devices</a><a class="fb" href="#/edit/devices/secure">Wasn’t me</a></div></div></div>';
  if(n.type==='welcome')return `<div class="ncard${c}"><span class="em">👋</span><div><b>Welcome to Mayuric, ${E(me.name)}!</b><span>Make it yours: add a photo and a bio, then find your people.</span><div class="nact"><a class="fb on" href="#/edit">Edit profile</a><a class="fb" href="#/search">Find people</a></div></div></div>`;
  if(n.type==='milestone')return `<div class="ncard m${c}"><span class="em">🏆</span><div><b>${E(n.data)} ${+n.data===1?'person is':'people are'} in your squad!</b><span>Congratulations, your squad keeps growing.</span><div class="nact"><button class="fb on" data-cel="1">🎉 Celebrate</button></div></div></div>`;
  if(n.type==='ginv')return `<div class="nrow${c}" data-n="${n.id}">${av({avatar:n.gimg,name:n.gname||'G'})}<div class="nt"><b>${E(n.name||'')}</b> invited you to join <b>${E(n.gname||'a group')}</b><small>${rtm(n.t)}</small><div class="nact"><button class="fb" data-gok="${E(n.data)}">Accept</button><button class="fb on" data-gno="${E(n.data)}">Decline</button></div></div></div>`;

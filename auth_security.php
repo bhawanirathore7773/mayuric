@@ -284,7 +284,7 @@ function mv_auth_otp_proof($challenge,$nonce,$purpose,$device){
  return hash('sha256',$challenge);
 }
 function mv_auth_otp_send($in,$uid){
- $purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
+ mv_security_schema();$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
  if(!empty($in['website']))err('Unable to send verification code.');
  $phone=mv_auth_phone($in['phone']??null);$blind=mv_auth_phone_index($phone);$device=mv_auth_device();
  $pow=mv_auth_otp_proof($in['challenge']??null,$in['nonce']??null,$purpose,$device);
@@ -302,21 +302,22 @@ function mv_auth_otp_send($in,$uid){
  $eligible=$purpose!=='reset'||(bool)q('SELECT 1 FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[$blind])->fetchColumn();
  $delivered=false;try{if($eligible)$delivered=mv_auth_sms_send($phone,$code);}catch(Throwable $e){error_log('Mayuric OTP transport failed');}
  unset($code);if($delivered){q('UPDATE mv_auth_otp_requests SET delivery=1 WHERE id=?',[$id]);q('UPDATE mv_auth_otp_requests SET expires=0,grant_expires=0 WHERE phone_blind_idx=? AND purpose=? AND device_hash=? AND id<>? AND consumed_at IS NULL',[$blind,$purpose,$device,$id]);}
+ mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_send',(int)$uid,['purpose'=>$purpose,'outcome'=>$delivered?'sent':'not_sent']);
  if($purpose==='reset')usleep((int)max(0,2000000-(hrtime(true)-$beg)/1000));
  elseif(!$delivered)err('Could not send a verification code. Please try again later.',503);
  if(random_int(1,20)===1)q('DELETE FROM mv_auth_otp_requests WHERE created<UNIX_TIMESTAMP()-86400 ORDER BY created LIMIT 100');
  return ['request_id'=>$id,'resend_after'=>min(120,30*(1+(int)$recent['n'])),'message'=>$purpose==='reset'?"If an account matches, we've sent a code.":'Verification code requested.'];
 }
 function mv_auth_otp_verify($in,$uid){
- global $db;$id=$in['request_id']??null;$code=$in['code']??null;$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
+ global $db;mv_security_schema();$id=$in['request_id']??null;$code=$in['code']??null;$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
  if(!is_string($id)||!preg_match('/^[a-f0-9]{32}$/D',$id)||!is_string($code)||!preg_match('/^[0-9]{6}$/D',$code))err('Enter the six-digit code.');
  $device=mv_auth_device();rl('otp-verify-device:'.$device,30,600);rl('otp-verify-ip:'.($_SERVER['REMOTE_ADDR']??''),60,600);
  $db->beginTransaction();$r=q('SELECT * FROM mv_auth_otp_requests WHERE id=? FOR UPDATE',[$id])->fetch();
  if(!$r||$r['device_hash']!==$device||$r['purpose']!==$purpose||$r['verified_at']!==null||$r['consumed_at']!==null||(int)$r['expires']<=time()||(int)$r['attempts']>=(int)$r['max_attempts'])err('Code expired or invalid. Request a new code.',400);
  $matched=hash_equals($r['code_hmac'],mv_auth_digest('otp-code',$id.'|'.$code));if(!$matched||!(int)$r['delivery']){
-  $left=max(0,(int)$r['max_attempts']-(int)$r['attempts']-1);q('UPDATE mv_auth_otp_requests SET attempts=attempts+1 WHERE id=?',[$id]);$db->commit();err($left?'That code is wrong. '.$left.' tries left.':'Too many attempts. Request a new code.',400);
+  $left=max(0,(int)$r['max_attempts']-(int)$r['attempts']-1);q('UPDATE mv_auth_otp_requests SET attempts=attempts+1 WHERE id=?',[$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'denied']);$db->commit();err($left?'That code is wrong. '.$left.' tries left.':'Too many attempts. Request a new code.',400);
  }
- $grant=bin2hex(random_bytes(32));q('UPDATE mv_auth_otp_requests SET verified_at=UNIX_TIMESTAMP(),grant_hash=?,grant_expires=UNIX_TIMESTAMP()+? WHERE id=?',[hash('sha256',$grant),$purpose==='reset'?600:900,$id]);$db->commit();return ['grant'=>$grant,'expires_in'=>$purpose==='reset'?600:900];
+ $grant=bin2hex(random_bytes(32));q('UPDATE mv_auth_otp_requests SET verified_at=UNIX_TIMESTAMP(),grant_hash=?,grant_expires=UNIX_TIMESTAMP()+? WHERE id=?',[hash('sha256',$grant),$purpose==='reset'?600:900,$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'verified']);$db->commit();return ['grant'=>$grant,'expires_in'=>$purpose==='reset'?600:900];
 }
 function mv_auth_grant_lock($grant,$phone,$purpose){
  if(!is_string($grant)||!preg_match('/^[a-f0-9]{64}$/D',$grant))err('Verify your phone first.',403);
@@ -377,7 +378,7 @@ function mv_auth_attach_verified($in,$uid){
  if(!is_string($hash)||!password_verify($password,$hash))err('Current password is incorrect.',403);
  if(q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn())err('Your account already has a verified phone.',409);
  try{q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,verified_at) VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,mv_auth_phone_index($phone),mv_auth_phone_box($phone)]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('This number cannot be used.',409);throw $e;}
- q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$db->commit();return ['ok'=>1];
+ q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);mv_audit_append('user',$uid,'phone_attach',$uid);$db->commit();return ['ok'=>1];
 }
 
 // Per-device/identifier login escalation. Unknown accounts follow the same state machine.
@@ -426,7 +427,7 @@ function mv_security_schema(){
  q('CREATE TABLE IF NOT EXISTS mv_auth_audit_head(id TINYINT UNSIGNED PRIMARY KEY,last_id BIGINT UNSIGNED NOT NULL,last_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_auth_audit_log(id BIGINT UNSIGNED PRIMARY KEY,ts BIGINT UNSIGNED NOT NULL,actor_type VARCHAR(16) NOT NULL,actor_id BIGINT UNSIGNED NOT NULL,action VARCHAR(32) NOT NULL,target_type VARCHAR(16) NOT NULL,target_id BIGINT UNSIGNED NOT NULL,meta JSON NOT NULL,ip_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,prev_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,KEY target_ts(target_type,target_id,ts)) ENGINE=InnoDB');
  }
- q('INSERT IGNORE INTO mv_auth_audit_head(id,last_id,last_hash) VALUES(1,0,?)',[str_repeat('0',64)]);
+ if(!q('SELECT id FROM mv_auth_audit_head WHERE id=1')->fetchColumn())q('INSERT IGNORE INTO mv_auth_audit_head(id,last_id,last_hash) VALUES(1,0,?)',[str_repeat('0',64)]);
  $ready=true;
 }
 function mv_audit_hash($r){
@@ -434,18 +435,18 @@ function mv_audit_hash($r){
  ksort($meta);
  return hash('sha256',json_encode([(string)$r['id'],(string)$r['ts'],$r['actor_type'],(string)$r['actor_id'],$r['action'],$r['target_type'],(string)$r['target_id'],$meta,$r['ip_hash'],$r['prev_hash']],JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR));
 }
-function mv_audit_append($actorType,$actor,$action,$target,$meta=[]){
+function mv_audit_append($actorType,$actor,$action,$target,$meta=[],$targetType='user'){
  global $db;mv_security_schema();
- if(!in_array($actorType,['user','anonymous','operator','system'],true)||!preg_match('/^[a-z_]{2,32}$/D',$action))throw new LogicException('Invalid audit event');
+ if(!in_array($actorType,['user','anonymous','operator','system'],true)||!in_array($targetType,['user','post','comment'],true)||!preg_match('/^[a-z_]{2,32}$/D',$action))throw new LogicException('Invalid audit event');
  // Explicit low-cardinality metadata only. Never accept a request body or arbitrary reason text.
- $allowed=['channel','outcome','status','features','until','reason_code','ref'];
+ $allowed=['channel','outcome','status','features','until','reason_code','ref','purpose','decision'];
  if(array_diff(array_keys($meta),$allowed))throw new LogicException('Invalid audit metadata');
  foreach($meta as $v)if(!is_int($v)&&(!is_string($v)||strlen($v)>100||!preg_match('/^[a-zA-Z0-9_,.-]*$/D',$v)))throw new LogicException('Invalid audit value');
  ksort($meta);$own=!$db->inTransaction();if($own)$db->beginTransaction();
  try{
   $head=q('SELECT last_id,last_hash FROM mv_auth_audit_head WHERE id=1 FOR UPDATE')->fetch();
   if(!$head)throw new RuntimeException('Audit head unavailable');
-  $r=['id'=>(int)$head['last_id']+1,'ts'=>time(),'actor_type'=>$actorType,'actor_id'=>(int)$actor,'action'=>$action,'target_type'=>'user','target_id'=>(int)$target,'meta'=>$meta,'ip_hash'=>mv_auth_phone_crypto_ready()?mv_auth_digest('audit-ip',$_SERVER['REMOTE_ADDR']??''):null,'prev_hash'=>$head['last_hash']];
+  $r=['id'=>(int)$head['last_id']+1,'ts'=>time(),'actor_type'=>$actorType,'actor_id'=>(int)$actor,'action'=>$action,'target_type'=>$targetType,'target_id'=>(int)$target,'meta'=>$meta,'ip_hash'=>mv_auth_phone_crypto_ready()?mv_auth_digest('audit-ip',$_SERVER['REMOTE_ADDR']??''):null,'prev_hash'=>$head['last_hash']];
   $hash=mv_audit_hash($r);
   q('INSERT INTO mv_auth_audit_log(id,ts,actor_type,actor_id,action,target_type,target_id,meta,ip_hash,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)',[$r['id'],$r['ts'],$r['actor_type'],$r['actor_id'],$r['action'],$r['target_type'],$r['target_id'],json_encode($meta,JSON_THROW_ON_ERROR),$r['ip_hash'],$r['prev_hash'],$hash]);
   q('UPDATE mv_auth_audit_head SET last_id=?,last_hash=? WHERE id=1',[$r['id'],$hash]);

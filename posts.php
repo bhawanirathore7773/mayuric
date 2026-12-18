@@ -255,7 +255,7 @@ function p_review_actions($a,$in,$uid){
    $key=p_key($in['case_key']??'');$state=p_enum($in['state']??0,2);$reason=p_text($in['reason']??'',200);if($reason==='')err('Enter a decision reason');
    $version=$in['version']??null;if(!is_string($version)||!preg_match('/^[a-f0-9]{64}$/D',$version))err('Reload the review queue',409);
    $candidate=q('SELECT target_type,target_id FROM mv_post_review WHERE case_key=?',[$key])->fetch();if(!$candidate)err('Case unavailable',404);
-   $db->beginTransaction();
+   if(function_exists('mv_security_schema'))mv_security_schema();$db->beginTransaction();
    $accountCase=(int)$candidate['target_type']===2;
    if($accountCase){
      if($state===2)err('Account sanctions require separate operator review',409);
@@ -272,6 +272,7 @@ function p_review_actions($a,$in,$uid){
    if((int)$r['state']!==$state){
      q('UPDATE mv_post_review SET state=?,updated=UNIX_TIMESTAMP() WHERE case_key=?',[$state,$key]);
      q('INSERT INTO mv_post_review_log(case_key,moderator,state,reason,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$key,$uid,$state,$reason]);
+     if(function_exists('mv_audit_append'))mv_audit_append('operator',$uid,'moderation_decision',(int)$r['target_id'],['decision'=>$state,'ref'=>$key],['post','comment','user'][(int)$r['target_type']]);
      if((int)$r['target_type']===1)p_recount_comments($postId);
    }
    $db->commit();out(['ok'=>1]);
