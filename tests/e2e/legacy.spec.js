@@ -22,6 +22,18 @@ async function fresh(browser){
  const me=(await json(c,'me')).me;return {c,id:Number(me.id),username};
 }
 async function image(page){return Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').fillRect(0,0,64,64);return c.toDataURL('image/png').split(',')[1]}),'base64')}
+test('login authenticates only and username availability is public and read-only',async({browser})=>{
+ const c=await browser.newContext({baseURL:base});const username='unknown_'+key().slice(0,8);
+ try{
+ const unknown=await json(c,'login',{data:{username,password},status:401});
+ const wrong=await json(c,'login',{data:{username:'e2e_owner',password:'wrong-password'},status:401});
+ expect(unknown.error).toBe('Incorrect username or password.');expect(wrong.error).toBe(unknown.error);
+ expect((await json(c,'me')).me).toBeNull();
+ expect((await json(c,'auth_user_check',{params:{u:username}})).available).toBe(true);
+ expect((await json(c,'auth_user_check',{params:{u:'admin'}})).available).toBe(false);
+ expect((await json(c,'auth_user_check',{params:{u:'e2e_owner'}})).available).toBe(false);
+ }finally{await c.close()}
+});
 test('legacy HTTP: profiles, search, requests, direct chat, Stories, notifications and Posts privacy',async({browser,page})=>{
  const a=await fresh(browser),b=await fresh(browser),x=await fresh(browser);
  try{

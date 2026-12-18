@@ -148,14 +148,14 @@ function mv_native_issue($uid){
 function mv_native_login($in,$signup){
  global $db;
  $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null,$signup);
- if(!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Invalid username');
+ if($signup&&($reason=mv_auth_username_rule($un))!==null)err($reason);
  $ip=$_SERVER['REMOTE_ADDR']??'';
  if($signup){rl('su:'.$ip,10,3600);$name=is_string($in['name']??null)?trim($in['name']):'';if($name===''||mb_strlen($name)>40)err('Enter your name (max 40 characters)');}
  else{rl('lg:'.$ip,40,600);rl('lu:'.$un,12,600);}
  mv_native_schema();
  // Verify expensive hash outside the row lock, then compare the exact verified hash under lock.
- $row=$signup?null:q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch();
- if(!$signup&&(!$row||!password_verify($pw,$row['pass']))){if(!$row)password_verify($pw,'$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.');usleep(150000);err('Invalid username or password',401);}
+ $row=$signup||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un)?null:q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch();
+ if(!$signup)mv_auth_verify_login($row,$pw);
  $newHash=$signup?password_hash($pw,PASSWORD_DEFAULT):null;
  $db->beginTransaction();
  try{

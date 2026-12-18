@@ -235,26 +235,23 @@ function touch_seen(){global $uid;q('UPDATE users SET last_seen=NOW() WHERE id=?
 if($a==='signup'){
  rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);
  $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$nm=is_string($in['name']??null)?trim($in['name']):'';$pw=mv_auth_password($in['password']??null,true);
- if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
+ if(($reason=mv_auth_username_rule($un))!==null)err($reason);
  if($nm===''||mb_strlen($nm)>40)err('Enter your name (max 40 characters)');
  if(q('SELECT 1 FROM users WHERE username=?',[$un])->fetch())err('Username already taken');
- q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,password_hash($pw,PASSWORD_DEFAULT)]);
+ try{q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,password_hash($pw,PASSWORD_DEFAULT)]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('That username was just taken.',409);throw $e;}
  $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1]);
 }
 if($a==='login'){
  $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null);
- if(!preg_match('/^[a-z0-9_.]{3,20}$/',$un))err('Username: 3-20 letters, numbers, _ or .');
- rl('lg:'.($_SERVER['REMOTE_ADDR']??''),40,600);rl('lu:'.$un,12,600);
- $r=q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch();
- if($r){
-  if(!password_verify($pw,$r['pass'])){usleep(500000);err('Wrong password. Try again.',401);}
-  start($r['id'],$r['pass']);out(['ok'=>1]);
- }
- mv_auth_password($pw,true);
- // Implicit account creation shares the explicit signup budget; established logins do not consume it.
- rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);
- q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$un,password_hash($pw,PASSWORD_DEFAULT)]);
- $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1,'new'=>1]);
+ $ip=$_SERVER['REMOTE_ADDR']??'';
+ rl('lg:'.$ip,40,600);rl('lu:'.substr($un,0,80),12,600);rl('lgdevice:'.mv_auth_device(),30,600);rl('lgglobal',1000,60);
+ $r=preg_match('/^[a-z0-9_.]{3,20}$/D',$un)?q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch():false;
+ mv_auth_verify_login($r,$pw);start($r['id'],$r['pass']);out(['ok'=>1]);
+}
+if($a==='auth_user_check'){
+ if($post)err('GET required',405);
+ $ip=$_SERVER['REMOTE_ADDR']??'';rl('authun:'.$ip,120,60);
+ $un=$_GET['u']??null;out(mv_auth_username_check($un));
 }
 if($a==='logout'){
  if($uid||mv_auth_token_hash($_COOKIE['gs_rt']??null)){mv_auth_tokens_init();mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);}
@@ -296,15 +293,15 @@ case 'username_check':
  if($post)err('GET required',405);
  rl('usernamecheck:'.$uid,90,60);
  $un=$_GET['username']??null;
- if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))out(['status'=>'invalid']);
+ if(($reason=mv_auth_username_rule($un))!==null)out(['status'=>'invalid','reason'=>$reason]);
  $current=q('SELECT username FROM users WHERE id=?',[$uid])->fetchColumn();
  if($current===$un)out(['status'=>'unchanged']);
- out(['status'=>q('SELECT 1 FROM users WHERE username=?',[$un])->fetchColumn()?'taken':'available']);
+ $result=mv_auth_username_check($un);out(['status'=>$result['available']?'available':'taken','reason'=>$result['reason']??null,'suggestions'=>$result['suggestions']]);
 case 'username_save':
  if(!$post)err('POST required',405);
  rl('usernamesave:'.$uid,5,1800);
  $un=$in['username']??null;
- if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Username: 3-20 letters, numbers, _ or .');
+ if(($reason=mv_auth_username_rule($un))!==null)err($reason);
  // Require the database's single-column unique index, not just a preflight lookup.
  $unique=q("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND NON_UNIQUE=0 GROUP BY INDEX_NAME HAVING COUNT(*)=1 AND MAX(COLUMN_NAME)='username' AND MAX(COALESCE(SUB_PART,0))=0")->fetchColumn();
  if(!$unique)err('Username changes temporarily unavailable',503);

@@ -67,3 +67,36 @@ function mv_auth_change_password($uid,$old,$new,$deviceHash){
    q('DELETE FROM tokens WHERE user_id=?',[$uid]);$token=mv_auth_issue($uid);$db->commit();return $token;
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
+
+// M1: shared login and username policy. Never create accounts from authentication.
+const MV_AUTH_DUMMY_HASH='$2y$12$zwC38BkVjPjqIrMvyA4uMOhqFnKIR.gNCiaH3EOPSjsydavYzuBEa';
+function mv_auth_verify_login($row,$pw){
+ $start=hrtime(true);
+ $valid=password_verify($pw,is_array($row)&&is_string($row['pass']??null)?$row['pass']:MV_AUTH_DUMMY_HASH);
+ if(!$row||!$valid){$elapsed=(hrtime(true)-$start)/1000;usleep((int)max(0,300000-$elapsed));err('Incorrect username or password.',401);}
+}
+function mv_auth_reserved(){
+ return ['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'];
+}
+function mv_auth_confusable($s){return str_replace(['rn','l','1','0','_','.'],['m','i','i','o','',''],$s);}
+function mv_auth_username_rule($name){
+ if(!is_string($name)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$name))return 'Use 3–20 letters, numbers, underscores or periods.';
+ if(preg_match('/^[_.]|[_.]$|[_.]{2}/D',$name))return 'Separators cannot be first, last or consecutive.';
+ if(ctype_digit($name))return 'Username must contain at least one letter.';
+ $norm=mv_auth_confusable($name);foreach(mv_auth_reserved() as $r)if($norm===mv_auth_confusable($r))return 'This username is reserved.';
+ if(preg_match('/(?:fuck|shit|bitch|cunt)/i',$name))return 'Choose a different username.';
+ return null;
+}
+function mv_auth_username_check($name,$suggest=true){
+ $reason=mv_auth_username_rule($name);if($reason!==null)return ['ok'=>true,'available'=>false,'reason'=>$reason,'suggestions'=>[]];
+ $taken=(bool)q('SELECT 1 FROM users WHERE username=? LIMIT 1',[$name])->fetchColumn();
+ if(!$taken)return ['ok'=>true,'available'=>true,'suggestions'=>[]];
+ $choices=[];if($suggest){$base=rtrim(substr($name,0,15),'_.');foreach(['.k','_01','_02','.me','_007'] as $suffix){$s=$base.$suffix;if($s!==$name&&mv_auth_username_rule($s)===null)$choices[]=$s;}
+ if($choices){$used=q('SELECT username FROM users WHERE username IN ('.implode(',',array_fill(0,count($choices),'?')).')',$choices)->fetchAll(PDO::FETCH_COLUMN);$choices=array_slice(array_values(array_diff($choices,$used)),0,3);}}
+ return ['ok'=>true,'available'=>false,'reason'=>'This username is already taken.','suggestions'=>$choices];
+}
+function mv_auth_device(){
+ $value=$_COOKIE['mv_auth_device']??null;
+ if(!is_string($value)||!preg_match('/^[a-f0-9]{64}$/D',$value)){$value=bin2hex(random_bytes(32));mv_auth_cookie('mv_auth_device',$value,time()+31536000,true);}
+ return hash('sha256',$value);
+}
