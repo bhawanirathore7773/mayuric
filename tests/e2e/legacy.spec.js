@@ -57,6 +57,7 @@ test('session list and revocation are scoped to owner and revoke all credentials
  expect((await json(a.c,'notifs')).some(n=>n.type==='login_new'&&n.system?.critical)).toBe(true);
  const push=await json(a.c,'notif');expect(push.private).toBe(1);expect(push.h).toBe('#/edit/devices');expect(push.body).not.toContain(a.username);
  await call(a.c,'system_notifs',{data:{},status:405});
+ await call(a.c,'admin_config_list',{status:404});await call(a.c,'admin_config_save',{data:{key:'otp_enabled',value:false,revision:'0',password},status:404});
  const systemId=security.find(n=>n.type==='login_new').id;
  await call(a.c,'notif_read',{data:{through:systemId}});
  expect((await json(a.c,'system_notifs')).items.find(n=>n.id===systemId).r).toBeNull();

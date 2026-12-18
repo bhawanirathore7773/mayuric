@@ -156,7 +156,7 @@ function mv_native_login($in,$signup){
  if($signup&&($reason=mv_auth_username_rule($un))!==null)err($reason);
  $ip=$_SERVER['REMOTE_ADDR']??'';
  if($signup){rl('su:'.$ip,10,3600);$name=is_string($in['name']??null)?trim($in['name']):'';if($name===''||mb_strlen($name)>40)err('Enter your name (max 40 characters)');}
- else{rl('lg:'.$ip,40,600);rl('lu:'.$un,12,600);}
+ else{rl('lg:'.$ip,mv_config('login_ip'),600);rl('lu:'.$un,mv_config('login_name'),600);rl('lgglobal',mv_config('login_global'),60);}
  mv_native_schema();
  // Verify expensive hash outside the row lock, then compare the exact verified hash under lock.
  $row=$signup?null:mv_auth_login_row($un);

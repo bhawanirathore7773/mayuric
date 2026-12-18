@@ -12,7 +12,7 @@ for(const [name,[rawLimit,gzipLimit]] of Object.entries(budgets)){
 console.log('FRONTEND_ASSET_TOTAL '+JSON.stringify({raw:rawTotal,gzip:gzipTotal}));
 assert(rawTotal<=955000,'shared frontend raw transfer budget');
 assert(gzipTotal<=310000,'shared frontend gzip transfer budget');
-for(const [name,maxRaw,maxGzip] of [['auth-m1.js',25000,8500],['auth-status.js',7000,3000],['auth-m1.css',9000,3000]]){
+for(const [name,maxRaw,maxGzip] of [['auth-m1.js',25000,8500],['auth-status.js',7000,3000],['auth-admin.js',6000,2500],['auth-m1.css',9000,3000]]){
  const source=fs.readFileSync(path.join(__dirname,'..',name)),raw=source.length,gzip=zlib.gzipSync(source,{level:9}).length;console.log('LAZY_AUTH_ASSET '+JSON.stringify({name,raw,gzip,maxRaw,maxGzip}));assert(raw<=maxRaw&&gzip<=maxGzip,name+' lazy asset budget');
 }
 const worker=fs.readFileSync(path.join(__dirname,'..','sw.js'),'utf8');

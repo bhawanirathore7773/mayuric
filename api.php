@@ -233,6 +233,11 @@ function seen_t($w){global $uid;return (int)q('SELECT COALESCE(UNIX_TIMESTAMP(MA
 function deliv($w){global $uid;return (int)lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND receiver_id=? AND (delivered_at IS NOT NULL OR read_at IS NOT NULL)',[$uid,$w])->fetchColumn());}
 function touch_seen(){global $uid;q('UPDATE users SET last_seen=NOW() WHERE id=? AND (last_seen IS NULL OR last_seen<NOW()-INTERVAL 5 SECOND)',[$uid]);}
 // All authenticated transports share one status gate before feature dispatch.
+if(in_array($a,['admin_config_list','admin_config_save'],true)){
+ if($mvNativeRequest)err('Not found',404);mv_config_require_admin($uid);
+ if($a==='admin_config_list'){if($post)err('GET required',405);rl('cfgread:'.$uid,30,60);out(mv_config_list($uid));}
+ if(!$post)err('POST required',405);rl('cfgwrite:'.$uid,10,600);out(mv_config_update($uid,$_SESSION['device_hash']??null,$in));
+}
 if($uid&&!in_array($a,['login','signup','logout','auth_config','auth_user_check'],true)){
  // Recovery for an existing account remains available even in a restricted session.
  $recovery=in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify'],true)&&($in['purpose']??null)==='reset'||$a==='auth_password_reset';
@@ -259,7 +264,7 @@ if(in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify','auth_pas
 if($a==='login'){
  $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null);
  $ip=$_SERVER['REMOTE_ADDR']??'';$device=mv_auth_device();
- rl('lg:'.$ip,40,600);rl('lu:'.substr($un,0,80),12,600);rl('lgdevice:'.$device,30,600);rl('lgglobal',1000,60);
+ rl('lg:'.$ip,mv_config('login_ip'),600);rl('lu:'.substr($un,0,80),mv_config('login_name'),600);rl('lgdevice:'.$device,mv_config('login_device'),600);rl('lgglobal',mv_config('login_global'),60);
  $bucket=mv_auth_login_bucket($device,$un);mv_auth_login_escalation($bucket,$in);$r=mv_auth_login_row($un);
  mv_auth_verify_login($r,$pw,$bucket);start($r['id'],$r['pass']);mv_auth_login_success($bucket);out(['ok'=>1]);
 }
@@ -297,7 +302,7 @@ switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
  if(!$m)out(['me'=>null]);
- $m['account_status']=$mvStatus??mv_account_status($uid);$m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
+ $m['account_status']=$mvStatus??mv_account_status($uid);$m['config_admin']=mv_config_admin($uid)&&$m['account_status']['status']==='active';$m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
  touch_seen();
  out(['me'=>$m,'last_id'=>(int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE receiver_id=?',[$uid])->fetchColumn(),'unread'=>unread(),'nu'=>nunread(),'mr'=>mreq_count()]);
 case 'profile':

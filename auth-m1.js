@@ -48,7 +48,7 @@ function mvAuthWizard(mode){
  if(cache.has(v))return paint(cache.get(v));state.textContent='Checking availability…';checkTimer=setTimeout(async()=>{checkController=new AbortController();try{const r=await api('auth_user_check&u='+encodeURIComponent(v),null,null,checkController.signal);if(!alive()||n!==checkSeq||input.value!==v)return;cache.set(v,r);paint(r)}catch(e){if(alive()&&n===checkSeq){state.textContent=e.status===429?'Slow down a little…':'Could not check. We will confirm when you continue.'}}},150);
  }
  async function sendCode(current){
- if(!policy?.phone_enabled)throw Error('Phone verification is not available yet. Please contact support.');
+ if(!policy?.phone_enabled||signup&&!policy.signup_enabled||attach&&!policy.attach_enabled||!signup&&!attach&&!policy.reset_enabled)throw Error('This service is temporarily unavailable. Please try again later.');
  const c=await api('auth_otp_challenge',{purpose});if(!current())return;
  const nonce=await mvAuthPow(c.challenge,current);if(!current())return;
  const r=await api('auth_otp_send',{purpose,phone:draft.phone,challenge:c.challenge,nonce,website:''});if(!current())return;
@@ -116,6 +116,6 @@ let mvStatusModule;
 function mvStatusView(blocked){
  const account=me?.id,stamp=authGeneration,ticket=rt;
  const current=()=>me?.id===account&&authGeneration===stamp&&rt===ticket&&(blocked||location.hash==='#/edit/status');
- if(!mvStatusModule)mvStatusModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-status.js?v=2';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Account updates unavailable. Try again.'))};document.head.append(s)}).catch(e=>{mvStatusModule=null;throw e});
+ if(!mvStatusModule)mvStatusModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-status.js?v=3';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Account updates unavailable. Try again.'))};document.head.append(s)}).catch(e=>{mvStatusModule=null;throw e});
  mvStatusModule.then(()=>{if(current())mvRenderStatusView(blocked)}).catch(e=>{if(current()){const root=blocked?$('#app'):$('#pane');root.innerHTML='<div class="empty"><p>'+E(e.message)+'</p><button type="button" class="btn" id="mv-status-retry">Retry</button></div>';$('#mv-status-retry').onclick=()=>mvStatusView(blocked)}});
 }
