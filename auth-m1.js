@@ -1,10 +1,12 @@
+function mvAuthToggle(input,button){button.onclick=()=>{const visible=input.type==='password';input.type=visible?'text':'password';button.textContent=visible?'Hide':'Show';button.setAttribute('aria-pressed',String(visible));button.setAttribute('aria-label',visible?'Hide password':'Show password')}}
+function mvAuthEl(tag,text,cls){const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n}
 function mvAuthView(mode='login'){
  if(mode==='recovery')return mvOpenRecovery('public');
  if(mode==='signup'||mode==='reset')return mvAuthWizard(mode);
  const app=$('#app');app.innerHTML='<main class="mv-auth-shell"><section class="mv-auth-panel"><header class="mv-auth-brand"><span class="mv-auth-logo">'+ic(C)+'</span><strong>Mayuric</strong></header><h1>Welcome back</h1><p class="mv-auth-sub">Log in to connect with your people.</p><form id="af" class="mv-auth-form"><label for="authuser">Username or verified phone</label><input id="authuser" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" required placeholder="Username or +91 mobile number"><label for="authpass">Password</label><div class="mv-auth-password"><input id="authpass" name="password" type="password" autocomplete="current-password" required placeholder="Your password"><button type="button" id="authshow" aria-label="Show password" aria-pressed="false">Show</button></div><p id="authcaps" hidden>Caps Lock is on.</p><button type="button" class="mv-auth-switch mv-auth-forgot" id="authforgot">Forgot password?</button><p class="mv-auth-error" id="autherror" role="status" aria-live="polite"></p><button type="submit" class="btn mv-auth-submit" id="ab">Log in</button></form><footer class="mv-auth-footer"><span>New here?</span><button type="button" class="mv-auth-switch" id="sw">Create new account</button></footer></section></main>';
  const form=$('#af'),user=$('#authuser'),pass=$('#authpass'),show=$('#authshow'),button=$('#ab'),error=$('#autherror'),caps=$('#authcaps');
  let busy=false,countdown=0;const alive=()=>form.isConnected&&!me;
- show.onclick=()=>{const visible=pass.type==='password';pass.type=visible?'text':'password';show.textContent=visible?'Hide':'Show';show.setAttribute('aria-label',visible?'Hide password':'Show password');show.setAttribute('aria-pressed',String(visible))};
+ mvAuthToggle(pass,show);
  pass.onkeydown=pass.onkeyup=e=>{caps.hidden=!e.getModifierState?.('CapsLock')};pass.onblur=()=>caps.hidden=true;
  user.oninput=()=>{const pos=user.selectionStart;user.value=user.value.toLowerCase();user.setSelectionRange(pos,pos);if(!countdown)error.textContent=''};
  $('#sw').onclick=()=>{if(!busy){clearInterval(countdown);authView('signup')}};
@@ -38,7 +40,7 @@ function mvAuthWizard(mode){
  function setBusy(v,label){busy=v;const b=root.querySelector('#mv-wiz-next'),back=root.querySelector('#mv-wiz-back');if(b){b.disabled=v;b.textContent=label||b.dataset.label}if(back)back.disabled=v}
  async function action(fn,label){if(busy)return;const n=++seq;setBusy(true,label);message('');try{await fn(()=>alive()&&seq===n)}catch(e){if(alive()&&seq===n)message(e.message||'Something went wrong. Try again.')}finally{if(alive()&&seq===n)setBusy(false)}}
  function countdown(){const b=root.querySelector('#mv-wiz-resend');if(!b)return;const remaining=Math.max(0,Math.ceil((resendUntil-Date.now())/1000));b.disabled=busy||remaining>0;b.textContent=remaining?'Resend code in '+remaining+'s':'Resend code'}
- function bindPassword(input){const toggle=root.querySelector('#mv-wiz-show');toggle.onclick=()=>{const visible=input.type==='password';input.type=visible?'text':'password';toggle.textContent=visible?'Hide':'Show';toggle.setAttribute('aria-pressed',String(visible));toggle.setAttribute('aria-label',visible?'Hide password':'Show password')};}
+ function bindPassword(input){mvAuthToggle(input,root.querySelector('#mv-wiz-show'))}
  function passwordRules(v){return [v.length>=8&&new TextEncoder().encode(v).length<=72,/[a-z]/i.test(v)&&/[0-9]/.test(v),!['password123','password','12345678','qwerty123','admin123','welcome123','mayuric123','letmein123','iloveyou','123456789'].includes(v.toLowerCase())&&v.length>0,(!draft.username||!v.toLowerCase().includes(draft.username))&&(!draft.phone||!v.includes(draft.phone.slice(-10)))&&v.length>0]}
  function strength(v){const a=passwordRules(v),bar=root.querySelector('#mv-strength');if(bar){bar.value=a.filter(Boolean).length;root.querySelectorAll('[data-rule]').forEach((e,i)=>{e.classList.toggle('good',a[i]);e.querySelector('span').textContent=a[i]?'✓':'○'})}}
  function selectUsername(value){draft.username=value;saveDraft();const e=root.querySelector('#wiz-user');if(e)e.value=value;checkName()}
@@ -77,7 +79,7 @@ function mvAuthWizard(mode){
  const q=s=>root.querySelector(s);
  q('#mv-wiz-cancel').onclick=()=>{if(!busy)cancel()};
  q('#mv-wiz-back').onclick=()=>{if(busy)return;if(step===0||step===1&&!signup)return cancel();if(step===1)step=0;else if(step===2||step===3){draft.grant=draft.password='';step=1}else if(step===4){draft.password='';step=3}render()};
- if(step===0){const u=q('#wiz-user');u.oninput=()=>{u.value=u.value.toLowerCase();checkName()};if(u.value)checkName()}
+ if(step===0){const u=q('#wiz-user');u.oninput=()=>{u.value=u.value.replace(/[A-Z]/g,c=>c.toLowerCase());checkName()};if(u.value)checkName()}
  if(step===1){q('#wiz-phone').oninput=e=>{e.target.value=e.target.value.replace(/\D/g,'').slice(0,10)}}
  if(step===2){const boxes=[...root.querySelectorAll('.mv-otp-box')];
  const distribute=(value,i)=>{const digits=value.replace(/\D/g,'').slice(0,6);for(let j=0;j<digits.length&&i+j<6;j++)boxes[i+j].value=digits[j];boxes[Math.min(5,i+digits.length)].focus();if(/^\d{6}$/.test(codeValue()))codeSubmit()};
@@ -117,7 +119,7 @@ let mvStatusModule;
 function mvStatusView(blocked){
  const account=me?.id,stamp=authGeneration,ticket=rt;
  const current=()=>me?.id===account&&authGeneration===stamp&&rt===ticket&&(blocked||location.hash==='#/edit/status');
- if(!mvStatusModule)mvStatusModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-status.js?v=4';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Account updates unavailable. Try again.'))};document.head.append(s)}).catch(e=>{mvStatusModule=null;throw e});
+ if(!mvStatusModule)mvStatusModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-status.js?v=5';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Account updates unavailable. Try again.'))};document.head.append(s)}).catch(e=>{mvStatusModule=null;throw e});
  mvStatusModule.then(()=>{if(current())mvRenderStatusView(blocked)}).catch(e=>{if(current()){const root=blocked?$('#app'):$('#pane');root.innerHTML='<div class="empty"><p>'+E(e.message)+'</p><button type="button" class="btn" id="mv-status-retry">Retry</button></div>';$('#mv-status-retry').onclick=()=>mvStatusView(blocked)}});
 }
 
@@ -126,6 +128,6 @@ function mvOpenRecovery(mode){
  const account=me?.id,stamp=authGeneration,ticket=rt,root=mode==='public'?$('#app'):$('#pane');
  if(!root)return;const current=()=>me?.id===account&&authGeneration===stamp&&rt===ticket&&root.isConnected;
  root.innerHTML='<div class="empty">Loading recovery…</div>';
- if(!mvRecoveryModule)mvRecoveryModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-recovery.js?v=2';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Could not load recovery.'))};document.head.append(s)}).catch(e=>{mvRecoveryModule=null;throw e});
+ if(!mvRecoveryModule)mvRecoveryModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-recovery.js?v=3';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Could not load recovery.'))};document.head.append(s)}).catch(e=>{mvRecoveryModule=null;throw e});
  mvRecoveryModule.then(()=>{if(current())mvRecoveryView(mode)}).catch(e=>{if(current()){root.textContent=e.message;const b=document.createElement('button');b.textContent='Go back';b.onclick=()=>mode==='public'?authView('login'):mvStatusView(false);root.append(b)}});
 }

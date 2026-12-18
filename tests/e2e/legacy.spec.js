@@ -31,6 +31,7 @@ test('login authenticates only and username availability is public and read-only
  expect(unknown.error).toBe('Incorrect username or password.');expect(wrong.error).toBe(unknown.error);
  expect((await json(c,'me')).me).toBeNull();
  expect((await json(c,'auth_user_check',{params:{u:username}})).available).toBe(true);
+ for(const u of ['4dm1n','mayuric_support','аdmin','Ａdmin','12.34','a\u200Db'])expect((await json(c,'auth_user_check',{params:{u}})).available).toBe(false);
  expect((await json(c,'auth_user_check',{params:{u:'admin'}})).available).toBe(false);
  expect((await json(c,'auth_user_check',{params:{u:'e2e_owner'}})).available).toBe(false);
  }finally{await c.close()}

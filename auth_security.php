@@ -201,12 +201,19 @@ function mv_auth_verify_login($row,$pw,$bucket=null){
 function mv_auth_reserved(){
  return array_merge(['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'],mv_config('reserved_extra'));
 }
-function mv_auth_confusable($s){return str_replace(['rn','l','1','0','_','.'],['m','i','i','o','',''],$s);}
-function mv_auth_username_rule($name){
- if(!is_string($name)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$name))return 'Use 3–20 letters, numbers, underscores or periods.';
+function mv_auth_confusable($s){return strtr(str_replace(['rn','vv','cl'],['m','w','d'],$s),['l'=>'i','1'=>'i','0'=>'o','3'=>'e','4'=>'a','5'=>'s','7'=>'t','_'=>'','.'=>'']);}
+function mv_auth_name_format($name){
+ if(!is_string($name)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$name))return 'Use 3–20 ASCII letters (a–z), numbers, underscores or periods.';
  if(preg_match('/^[_.]|[_.]$|[_.]{2}/D',$name))return 'Separators cannot be first, last or consecutive.';
- if(ctype_digit($name))return 'Username must contain at least one letter.';
- $norm=mv_auth_confusable($name);foreach(mv_auth_reserved() as $r)if($norm===mv_auth_confusable($r))return 'This username is reserved.';
+ if(!preg_match('/[a-z]/D',$name))return 'Username must contain at least one letter.';
+ return null;
+}
+function mv_auth_username_rule($name){
+ if(($reason=mv_auth_name_format($name))!==null)return $reason;
+ $norm=mv_auth_confusable($name);
+ foreach(mv_auth_reserved() as $r)if($norm===mv_auth_confusable($r))return 'This username is reserved.';
+ // Reserve misleading service identities, not arbitrary names containing common words.
+ foreach(['mayuric','officialmayuric','mayuricofficial','mayuricadmin','mayuricsupport','mayuricsecurity','mayurichelp','mayuricteam','mayuricstaff','supportmayuric'] as $r)if($norm===mv_auth_confusable($r))return 'This username is reserved.';
  if(preg_match('/(?:fuck|shit|bitch|cunt)/i',$name))return 'Choose a different username.';
  return null;
 }

@@ -248,3 +248,7 @@ foreach([$req,$cancel] as $closed){$row=q('SELECT old_phone_hash,new_phone_hash,
 $epoch=mv_auth_cache_epoch();ok(mv_auth_cache_invalidate()['epoch']===$epoch&&mv_auth_cache_epoch()===$epoch,'cache invalidation preview is read-only');
 ok(mv_auth_cache_invalidate(true)['epoch']!==$epoch,'operator invalidates generation');
 
+
+foreach(['аdmin','admіn','Ａdmin','adｍin','a'.chr(0).'bc','ad'."\u{200D}".'min','12.34','123_4'] as $invalid)ok(mv_auth_username_rule($invalid)!==null,'non-ASCII or letterless username rejected');
+foreach(['4dm1n','5upp0rt','rnayuric','mayuric_support','mayur1c.0fficial','s3cur1ty'] as $reserved)ok(mv_auth_username_rule($reserved)==='This username is reserved.','reserved confusable rejected');
+ok(mv_auth_username_rule('rathore_123')===null,'ordinary ASCII username accepted');

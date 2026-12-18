@@ -3,7 +3,7 @@ function mvAdminConfigView(){
  const account=me?.id,stamp=authGeneration,pane=$('#pane');if(!pane||!me?.config_admin)return;
  pane.innerHTML='<main class="mv-auth-shell"><section class="mv-auth-panel"><button type="button" class="mv-auth-switch" id="cfg-back">Back to account status</button><h1>Authentication administration</h1><p class="mv-auth-sub">Manage service availability and abuse protection. Changes require password confirmation and are audited.</p><div id="cfg-list"></div><p id="cfg-feedback" role="status" aria-live="polite"></p><button type="button" class="mv-edit-secondary" id="cfg-reload">Refresh configuration</button></section></main>';
  const root=$('#cfg-list'),feedback=$('#cfg-feedback'),reload=$('#cfg-reload'),back=$('#cfg-back'),alive=()=>root.isConnected&&me?.id===account&&authGeneration===stamp;
- const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text)node.textContent=text;if(cls)node.className=cls;return node};
+ const el=mvAuthEl;
  let busy=false,selected='',seq=0;
  back.onclick=()=>{if(!busy)mvStatusView(false)};
  function render(items){
@@ -27,7 +27,7 @@ function mvAdminConfigView(){
    if(current.kind==='flag'){for(const [value,name] of [['true','Enabled'],['false','Paused']]){const o=el('option',name);o.value=value;input.append(o)}input.value=String(current.value)}
    else if(current.kind==='int'){input.type='number';input.min=String(current.min);input.max=String(current.max);input.step='1';input.value=String(current.value);input.required=true}
    else{input.rows=6;input.value=current.value.join('\n');input.placeholder='One username per line';}
-   get=()=>current.kind==='flag'?input.value==='true':current.kind==='int'?Number(input.value):input.value.split(/[\n,]+/).map(x=>x.trim().toLowerCase()).filter(Boolean);
+   get=()=>current.kind==='flag'?input.value==='true':current.kind==='int'?Number(input.value):input.value.split(/[\n,]+/).map(x=>x.trim().replace(/[A-Z]/g,c=>c.toLowerCase())).filter(Boolean);
    editor.append(desc,valueLabel,fieldLabel,input);input.oninput=input.onchange=changed;changed();
   }
   select.onchange=choose;pass.oninput=changed;choose();

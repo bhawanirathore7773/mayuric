@@ -4,7 +4,7 @@ function mvRecoveryView(mode){
  if(!pane)return;
  pane.innerHTML='<main class="mv-auth-shell"><section class="mv-auth-panel"><button type="button" class="mv-auth-switch" id="rec-back">Back</button><h1 id="rec-title"></h1><p class="mv-auth-sub" id="rec-desc"></p><div id="rec-body"></div><p id="rec-feedback" role="status" aria-live="polite"></p></section></main>';
  const root=$('#rec-body'),feedback=$('#rec-feedback'),alive=()=>root.isConnected&&me?.id===account&&authGeneration===stamp;
- const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n};
+ const el=mvAuthEl;
  const button=(text,fn)=>{const b=el('button',text,'mv-edit-secondary');b.type='button';b.onclick=fn;return b};
  const field=(form,label,type='text',value='')=>{const l=el('label',label),x=el('input');x.type=type;x.value=value;x.required=true;l.append(x);form.append(l);return x};
  const title=(a,b)=>{$('#rec-title').textContent=a;$('#rec-desc').textContent=b;root.replaceChildren();feedback.textContent=''};
@@ -45,7 +45,7 @@ function mvRecoveryView(mode){
  function start(){
   title('Recover your account','Use this only if you lost your registered phone. Two independent reviews and a security hold are required. Do not send identity documents or passwords through chat.');
   const form=newForm(),username=field(form,'Existing username'),phone=field(form,'New mobile number','tel','+91');username.autocapitalize='none';username.maxLength=20;phone.autocomplete='tel';
-  formSubmit(form,'Send verification code',async()=>{const un=username.value.trim().toLowerCase(),p=phone.value.trim();if(!/^[a-z0-9_.]{3,20}$/.test(un))throw Error('Enter your username.');const r=await send(p);if(alive()&&r)codeStep(p,r.request_id,async grant=>{receipt=await api('recovery_create',{username:un,phone:p,grant});if(!alive())return;
+  formSubmit(form,'Send verification code',async()=>{const un=username.value.trim().replace(/[A-Z]/g,c=>c.toLowerCase()),p=phone.value.trim();if(!/^[a-z0-9_.]{3,20}$/.test(un))throw Error('Enter your username.');const r=await send(p);if(alive()&&r)codeStep(p,r.request_id,async grant=>{receipt=await api('recovery_create',{username:un,phone:p,grant});if(!alive())return;
    title('Request received','Copy your private receipt now. Keep this browser and its cookies. Share only the request reference with official support, never the full receipt or OTP.');
    root.append(el('p','Support reference: '+receipt.request_id));
    const value=el('textarea');value.readOnly=true;value.rows=4;value.className='mv-edit-input';value.value=receipt.request_id+'.'+receipt.ticket;value.setAttribute('aria-label','Private recovery receipt');
@@ -82,6 +82,6 @@ function mvRecoveryView(mode){
    box.append(form);root.append(box);
   }
  }
- if(mode==='public'){start();api('auth_config').then(p=>{if(alive()&&!p.recovery_enabled){title('Account recovery unavailable','Lost-phone recovery is not enabled. Contact the official support channel.');root.append(button('Back to login',()=>authView('login')))}}).catch(e=>{if(alive())feedback.textContent=e.message})}
+ if(mode==='public'){const load=()=>run(async()=>{title('Account recovery','Checking service availability…');const p=await api('auth_config');if(!alive())return;if(p.recovery_enabled)start();else{title('Account recovery unavailable','Lost-phone recovery is not enabled. Contact the official support channel.');root.append(button('Back to login',()=>authView('login')))}});root.append(button('Check availability',load));load()}
  else run(mode==='owner'?loadOwner:loadReviewer);
 }

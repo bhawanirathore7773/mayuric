@@ -361,9 +361,9 @@ async function boot(){
  try{const r=await api('me');me=r.me;if(me){lastId=r.last_id;unread=r.unread;nu=r.nu||0;mr=r.mr||0}}catch{me=null}
  if(me){if(['suspended','banned','deactivated','pending_delete'].includes(me.account_status?.status)){mvLoadAuth().then(()=>mvStatusView(true)).catch(e=>toast(e.message));return}await retainStoryDrafts(me.id);shell()}else{let recover=false;try{recover=sessionStorage.getItem('mv-secure-recovery')==='1';sessionStorage.removeItem('mv-secure-recovery')}catch{}authView(recover?'reset':'login')}}
 function mvUsernameRule(value){
- if(!/^[a-z0-9_.]{3,20}$/.test(value))return 'Use 3–20 letters, numbers, underscores or periods.';
+ if(!/^[a-z0-9_.]{3,20}$/.test(value))return 'Use 3–20 ASCII letters (a–z), numbers, underscores or periods.';
  if(/^[_.]|[_.]$|[_.]{2}/.test(value))return 'Separators cannot be first, last or consecutive.';
- if(/^[0-9]+$/.test(value))return 'Username must contain at least one letter.';
+ if(!/[a-z]/.test(value))return 'Username must contain at least one letter.';
  const norm=s=>s.replace(/rn/g,'m').replace(/[l1]/g,'i').replace(/0/g,'o').replace(/[_.]/g,'');
  if(['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'].some(x=>norm(x)===norm(value)))return 'This username is reserved.';
  if(/(?:fuck|shit|bitch|cunt)/i.test(value))return 'Choose a different username.';
@@ -372,8 +372,8 @@ function mvUsernameRule(value){
 let mvAuthLoading=null,mvAuthViewSequence=0;
 function mvLoadAuth(){
  if(mvAuthLoading)return mvAuthLoading;
- const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=1';
- const script=document.createElement('script');script.src='auth-m1.js?v=9';script.async=true;
+ const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=2';
+ const script=document.createElement('script');script.src='auth-m1.js?v=10';script.async=true;
  const load=node=>new Promise((resolve,reject)=>{node.onload=resolve;node.onerror=()=>reject(Error('Could not load authentication. Try again.'));document.head.append(node)});
  mvAuthLoading=Promise.all([load(css),load(script)]).catch(e=>{css.remove();script.remove();mvAuthLoading=null;throw e});return mvAuthLoading;
 }
@@ -517,7 +517,7 @@ function editUsername(draft=null){
  paint('checking','Checking availability…');timer=setTimeout(async()=>{controller=new AbortController();try{const r=await api('username_check&username='+encodeURIComponent(value),null,null,controller.signal);if(!alive()||n!==seq||value!==input.value)return;
  cache.set(value,{at:Date.now(),result:r});apply(r);
  }catch(e){if(alive()&&n===seq)paint('retry',e.status===429?'Slow down a little…':'Could not check availability. Please retry.')}},150)};
- input.oninput=()=>{const pos=input.selectionStart;input.value=input.value.toLowerCase();input.setSelectionRange(pos,pos);check()};
+ input.oninput=()=>{const pos=input.selectionStart;input.value=input.value.replace(/[A-Z]/g,c=>c.toLowerCase());input.setSelectionRange(pos,pos);check()};
  clear.onclick=()=>{input.value='';input.focus();check()};retry.onclick=check;
  back.onclick=()=>{if(busy)return;seq++;clearTimeout(timer);controller?.abort();myProfile(draft)};
  const submit=async()=>{if(busy||!available||available!==input.value)return;const value=available;busy=true;input.disabled=true;paint('checking','Saving username…');
