@@ -238,6 +238,20 @@ if(in_array($a,['admin_config_list','admin_config_save'],true)){
  if($a==='admin_config_list'){if($post)err('GET required',405);rl('cfgread:'.$uid,30,60);out(mv_config_list($uid));}
  if(!$post)err('POST required',405);rl('cfgwrite:'.$uid,10,600);out(mv_config_update($uid,$_SESSION['device_hash']??null,$in));
 }
+if(in_array($a,['recovery_create','recovery_status','recovery_redeem','recovery_cancel','admin_recovery_queue','admin_recovery_decide'],true)){
+ if($mvNativeRequest)err('Not found',404);
+ if($a==='admin_recovery_queue'||$a==='admin_recovery_decide'){
+  mv_recovery_require_reviewer($uid);
+  if($a==='admin_recovery_queue'){if($post)err('GET required',405);rl('recqueue:'.$uid,30,60);out(mv_recovery_queue($uid));}
+  if(!$post)err('POST required',405);rl('recdecide:'.$uid,10,600);out(mv_recovery_decide($uid,$_SESSION['device_hash']??null,$in));
+ }
+ if(!$post)err('POST required',405);
+ if($a==='recovery_cancel'){if(!$uid)err('Please log in',401);rl('reccancel:'.$uid,10,600);out(mv_recovery_cancel($uid,$_SESSION['device_hash']??null,$in));}
+ if($uid)err('Log out before starting account recovery.',409);
+ if($a==='recovery_create')out(mv_recovery_create($in));
+ if($a==='recovery_status')out(mv_recovery_status($in));
+ out(mv_recovery_redeem($in));
+}
 if($uid&&!in_array($a,['login','signup','logout','auth_config','auth_user_check'],true)){
  // Recovery for an existing account remains available even in a restricted session.
  $recovery=in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify'],true)&&($in['purpose']??null)==='reset'||$a==='auth_password_reset';
@@ -254,7 +268,7 @@ if($a==='signup'){
 }
 if($a==='auth_config'){if($post)err('GET required',405);out(mv_auth_policy());}
 if(in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify','auth_password_reset','auth_phone_attach'],true)){
- if(!$post)err('POST required',405);mv_auth_phone_require();
+ if(!$post)err('POST required',405);mv_auth_phone_require();if(($in['purpose']??null)==='recovery'&&$uid)err('Log out before starting account recovery.',409);
  if($a==='auth_otp_challenge'){if(($in['purpose']??null)==='attach'&&!$uid)err('Please log in',401);out(mv_auth_otp_challenge($in['purpose']??null));}
  if($a==='auth_otp_send')out(mv_auth_otp_send($in,$uid));
  if($a==='auth_otp_verify')out(mv_auth_otp_verify($in,$uid));
@@ -302,7 +316,7 @@ switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
  if(!$m)out(['me'=>null]);
- $m['account_status']=$mvStatus??mv_account_status($uid);$m['config_admin']=mv_config_admin($uid)&&$m['account_status']['status']==='active';$m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
+ $m['account_status']=$mvStatus??mv_account_status($uid);$m['config_admin']=mv_config_admin($uid)&&$m['account_status']['status']==='active';$m['recovery_reviewer']=mv_recovery_reviewer($uid)&&$m['account_status']['status']==='active';$m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
  touch_seen();
  out(['me'=>$m,'last_id'=>(int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE receiver_id=?',[$uid])->fetchColumn(),'unread'=>unread(),'nu'=>nunread(),'mr'=>mreq_count()]);
 case 'profile':
