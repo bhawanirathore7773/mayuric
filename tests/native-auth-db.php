@@ -46,6 +46,12 @@ mv_config_update($uid,$adminHash,['key'=>'rename_enabled','value'=>false,'revisi
 fails(fn()=>mv_auth_rename($uid,'alice_new'),503,'rename kill switch enforced');
 mv_config_update($uid,$adminHash,['key'=>'rename_enabled','value'=>true,'revision'=>'1','password'=>'newpassword123']);
 ok(mv_config('rename_enabled')===true,'rename switch restored');
+mv_config_update($uid,$adminHash,['key'=>'reset_enabled','value'=>false,'revision'=>'0','password'=>'newpassword123']);
+fails(fn()=>mv_auth_otp_purpose('reset'),503,'reset kill switch enforced');
+ok(mv_auth_otp_purpose('attach')==='attach','other OTP purposes remain available');
+mv_config_update($uid,$adminHash,['key'=>'reset_enabled','value'=>true,'revision'=>'1','password'=>'newpassword123']);
+mv_config_update($uid,$adminHash,['key'=>'otp_global_hour','value'=>10,'revision'=>'0','password'=>'newpassword123']);
+ok(mv_config('otp_global_hour')===10,'SMS ceiling is configurable');
 ok(mv_audit_verify()['ok'],'configuration edits audited');ok((int)q('SELECT sess_ver FROM users WHERE id=?',[$uid])->fetchColumn()===$version+1,'password change increments session version');
 fails(fn()=>mv_native_access('Bearer '.$d['access_token'],$id),401,'password change revokes native access');
 fails(fn()=>mv_native_refresh($d['refresh_token'],$id),401,'password change revokes refresh');

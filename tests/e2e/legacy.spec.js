@@ -90,6 +90,28 @@ test('session list and revocation are scoped to owner and revoke all credentials
  expect((await json(b.c,'me')).me.username).toBe(b.username);
  }finally{await a.c.close();await b.c.close();await other.close();await third.close()}
 });
+test('authorized configuration admin can edit a bounded setting through the account UI',async({browser})=>{
+ const c=await browser.newContext({baseURL:base});let initial=null;
+ try{
+ await call(c,'login',{data:{username:'e2e_owner',password}});
+ expect((await json(c,'me')).me.config_admin).toBe(true);
+ initial=(await json(c,'admin_config_list')).items.find(x=>x.key==='reserved_extra');
+ const name='cfg_'+key().slice(0,10),page=await c.newPage();
+ await page.goto('/#/edit/status');
+ await page.getByRole('button',{name:'Authentication administration'}).click();
+ await page.locator('#cfg-key').selectOption('reserved_extra');
+ await page.locator('#cfg-value').fill([...initial.value,name].join('\n'));
+ await expect(page.getByRole('button',{name:'Save setting'})).toBeDisabled();
+ await page.locator('#cfg-password').fill(password);
+ await page.getByRole('button',{name:'Save setting'}).click();
+ await expect(page.locator('#cfg-feedback')).toHaveText('Setting saved.');
+ expect((await json(c,'auth_user_check',{params:{u:name}})).available).toBe(false);
+ }finally{
+  if(initial){const current=(await json(c,'admin_config_list')).items.find(x=>x.key==='reserved_extra');
+  if(JSON.stringify(current.value)!==JSON.stringify(initial.value))await call(c,'admin_config_save',{data:{key:current.key,value:initial.value,revision:current.revision,password}});}
+  await c.close();
+ }
+});
 test('username rename reserves released name, redirects profile and enforces cooldown',async({browser})=>{
  const a=await fresh(browser),b=await fresh(browser),next='rename_'+key().slice(0,10);
  try{
