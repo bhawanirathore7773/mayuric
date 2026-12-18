@@ -50,7 +50,7 @@ test('session list and revocation are scoped to owner and revoke all credentials
  const a=await fresh(browser),b=await fresh(browser),other=await browser.newContext({baseURL:base}),third=await browser.newContext({baseURL:base});
  try{
  await call(other,'login',{data:{username:a.username,password}});
- const sessions=(await json(a.c,'auth_sessions')).items;expect(sessions).toHaveLength(2);
+ const sessions=(await json(a.c,'auth_sessions')).items;expect(sessions).toHaveLength(2);expect((await json(a.c,'account_status')).status).toBe('active');await call(a.c,'account_status',{data:{},status:405});
  const remote=sessions.find(x=>!x.current_device);expect(remote.id).toMatch(/^[a-f0-9]{32}$/);
  await call(b.c,'auth_session_revoke',{data:{id:remote.id},status:404});
  await call(a.c,'auth_session_revoke',{data:{id:remote.id}});

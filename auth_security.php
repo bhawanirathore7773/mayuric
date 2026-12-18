@@ -21,7 +21,7 @@ function mv_auth_tokens_init(){
  $idType=strtolower((string)q("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='id'")->fetchColumn());
  if(!preg_match('/^(?:tinyint|smallint|mediumint|int|bigint)(?:\([0-9]{1,3}\))?(?: unsigned)?$/D',$idType))throw new RuntimeException('Unsupported users.id type for session metadata');
  q('CREATE TABLE IF NOT EXISTS mv_auth_sessions(token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,session_ref CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,user_id '.$idType.' NOT NULL,device_label VARCHAR(80) NOT NULL,device_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,created BIGINT UNSIGNED NOT NULL,last_seen BIGINT UNSIGNED NOT NULL,KEY user_seen(user_id,last_seen),KEY device_lookup(user_id,device_hash),CONSTRAINT mv_auth_sessions_user_fk FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB');}
- $ready=true;
+ mv_security_schema();$ready=true;
 }
 function mv_auth_add_version($table){
  if(!in_array($table,['users','tokens'],true))throw new LogicException('Invalid version table');
@@ -77,6 +77,8 @@ function mv_auth_rotate_all($uid){
  q('DELETE FROM mv_auth_sessions WHERE user_id=?',[$uid]);
 }
 function mv_auth_session_list($uid,$current){
+ // Backfill old active token anchors without assigning today's UA or inventing last activity.
+ q('INSERT IGNORE INTO mv_auth_sessions(token_hash,session_ref,user_id,device_label,created,last_seen) SELECT t.h,LOWER(HEX(RANDOM_BYTES(16))),t.user_id,"Previous session",0,0 FROM tokens t JOIN users u ON u.id=t.user_id LEFT JOIN mv_auth_sessions s ON s.token_hash=t.h WHERE t.user_id=? AND t.exp>UNIX_TIMESTAMP() AND t.sess_ver=u.sess_ver AND s.token_hash IS NULL LIMIT 100',[$uid]);
  $rows=q('SELECT s.session_ref id,s.device_label label,s.created,s.last_seen,(s.token_hash=?) current_device FROM mv_auth_sessions s JOIN tokens t ON t.h=s.token_hash AND t.user_id=s.user_id JOIN users u ON u.id=t.user_id WHERE s.user_id=? AND t.exp>UNIX_TIMESTAMP() AND t.sess_ver=u.sess_ver ORDER BY current_device DESC,s.last_seen DESC LIMIT 100',[$current,$uid])->fetchAll();
  foreach($rows as &$r)$r['current_device']=(bool)$r['current_device'];unset($r);return ['items'=>$rows,'limit'=>100];
 }
@@ -86,14 +88,14 @@ function mv_auth_session_revoke($uid,$current,$ref){
  if(mv_auth_token_user($current)!==(int)$uid)err('Please log in',401);
  $hash=q('SELECT token_hash FROM mv_auth_sessions WHERE session_ref=? AND user_id=? FOR UPDATE',[$ref,$uid])->fetchColumn();
  if(!$hash)err('Session not found',404);if(hash_equals($hash,$current))err('Use Log out for this device.',409);
- q('DELETE FROM tokens WHERE h=? AND user_id=?',[$hash,$uid]);q('DELETE FROM mv_auth_sessions WHERE token_hash=? AND user_id=?',[$hash,$uid]);$db->commit();return ['ok'=>1];
+ q('DELETE FROM tokens WHERE h=? AND user_id=?',[$hash,$uid]);q('DELETE FROM mv_auth_sessions WHERE token_hash=? AND user_id=?',[$hash,$uid]);mv_audit_append('user',$uid,'session_revoke',$uid);$db->commit();return ['ok'=>1];
 }
 function mv_auth_session_revoke_all($uid,$current,$password){
  global $db;$password=mv_auth_password($password);$db->beginTransaction();
  $row=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetch();
  if(!$row||!password_verify($password,$row['pass']))err('Current password is incorrect.',403);
  if(mv_auth_token_user($current)!==(int)$uid)err('Please log in',401);
- mv_auth_rotate_all($uid);$db->commit();return ['ok'=>1];
+ mv_auth_rotate_all($uid);mv_audit_append('user',$uid,'sessions_revoke_all',$uid);$db->commit();return ['ok'=>1];
 }
 function mv_auth_security_notice($uid,$type){
  if(!in_array($type,['login_new','pw_chg'],true))return;
@@ -128,7 +130,7 @@ function mv_auth_change_password($uid,$old,$new,$deviceHash){
    if(!is_string($pass)||!password_verify($old,$pass))err('Current password is wrong');
    if(mv_auth_token_user($deviceHash)!==(int)$uid)err('Please log in',401);
    q('UPDATE users SET pass=? WHERE id=?',[password_hash($new,PASSWORD_DEFAULT),$uid]);
-   mv_auth_rotate_all($uid);$token=mv_auth_issue($uid);$db->commit();mv_auth_security_notice($uid,'pw_chg');return $token;
+   mv_auth_rotate_all($uid);$token=mv_auth_issue($uid);mv_audit_append('user',$uid,'password_change',$uid);$db->commit();mv_auth_security_notice($uid,'pw_chg');return $token;
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
 
@@ -137,7 +139,7 @@ const MV_AUTH_DUMMY_HASH='$2y$12$zwC38BkVjPjqIrMvyA4uMOhqFnKIR.gNCiaH3EOPSjsydav
 function mv_auth_verify_login($row,$pw,$bucket=null){
  $start=hrtime(true);
  $valid=password_verify($pw,is_array($row)&&is_string($row['pass']??null)?$row['pass']:MV_AUTH_DUMMY_HASH);
- if(!$row||!$valid){$extra=$bucket!==null?mv_auth_login_failure($bucket):0;$elapsed=(hrtime(true)-$start)/1000;usleep((int)max(0,300000+$extra-$elapsed));err('Incorrect username or password.',401);}
+ if(!$row||!$valid){mv_security_schema();mv_audit_append('anonymous',0,'login_failure',0,['outcome'=>'denied']);$extra=$bucket!==null?mv_auth_login_failure($bucket):0;$elapsed=(hrtime(true)-$start)/1000;usleep((int)max(0,300000+$extra-$elapsed));err('Incorrect username or password.',401);}
 }
 function mv_auth_reserved(){
  return ['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'];
@@ -354,7 +356,7 @@ function mv_auth_signup_verified($in){
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,$hash]);$id=(int)$db->lastInsertId();
  q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,dob,verified_at) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$id,mv_auth_phone_index($phone),mv_auth_phone_box($phone),$dob]);
  q('INSERT INTO mv_auth_consents(user_id,consent_version,created,ip_hash) VALUES(?,?,UNIX_TIMESTAMP(),?)',[$id,$policy['consent_version'],mv_auth_digest('ip',$_SERVER['REMOTE_ADDR']??'')]);
- q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$token=mv_auth_issue($id);$db->commit();
+ q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$token=mv_auth_issue($id);mv_audit_append('user',$id,'signup',$id);$db->commit();
  }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username or phone was just taken. Please review your details.',409);throw $e;}finally{mv_auth_name_unlock($lock);}
  mv_auth_cache_del(mv_auth_cache_key($un));mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);return ['ok'=>1];
 }
@@ -366,7 +368,7 @@ function mv_auth_reset_verified($in){
  $pw=mv_auth_new_password($in['password']??null,$u['username'],$phone);if(password_verify($pw,$u['pass']))err('Choose a password different from your current password.');
  q('UPDATE users SET pass=? WHERE id=?',[password_hash($pw,PASSWORD_DEFAULT),$u['id']]);mv_auth_rotate_all($u['id']);
  q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE phone_blind_idx=? AND purpose="reset" AND consumed_at IS NULL',[$grant['phone_blind_idx']]);
- $token=mv_auth_issue($u['id']);$db->commit();mv_auth_bind($u['id'],$token);mv_auth_cookie('mv_chat_grant','',1,true);
+ $token=mv_auth_issue($u['id']);mv_audit_append('user',$u['id'],'password_reset',$u['id']);$db->commit();mv_auth_bind($u['id'],$token);mv_auth_cookie('mv_chat_grant','',1,true);
  try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$u['id']]);mv_auth_login_reset_device(mv_auth_device(),$u['username'],$phone);}catch(Throwable $e){error_log('Mayuric post-reset cleanup failed');}mv_auth_security_notice($u['id'],'pw_chg');return ['ok'=>1];
 }
 function mv_auth_attach_verified($in,$uid){
@@ -409,4 +411,94 @@ function mv_auth_login_failure($bucket){
 function mv_auth_login_success($bucket){q('DELETE FROM mv_auth_login_failures WHERE bucket=?',[$bucket]);}
 function mv_auth_login_reset_device($device,$username,$phone){
  mv_auth_login_state_init();foreach([$username,$phone,substr($phone,3)] as $id)mv_auth_login_success(mv_auth_login_bucket($device,strtolower($id)));
+}
+
+// F1/F3: additive status and append-only security ledger. Initialize before transactions.
+function mv_security_schema(){
+ static $ready=false;if($ready)return;
+ global $db;if($db->inTransaction())throw new LogicException('Security schema must be initialized before transaction');
+ $columns=['status'=>"VARCHAR(20) NOT NULL DEFAULT 'active'",'status_until'=>'BIGINT UNSIGNED NULL','status_reason_code'=>"VARCHAR(40) NOT NULL DEFAULT ''",'status_ref'=>"CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL",'status_features'=>"VARCHAR(80) NOT NULL DEFAULT ''"];
+ foreach($columns as $name=>$type){
+  try{q('SELECT '.$name.' FROM users LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S22')throw $e;try{q('ALTER TABLE users ADD COLUMN '.$name.' '.$type);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
+ }
+ try{q('SELECT last_hash FROM mv_auth_audit_head LIMIT 0');q('SELECT hash FROM mv_auth_audit_log LIMIT 0');}
+ catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;
+ q('CREATE TABLE IF NOT EXISTS mv_auth_audit_head(id TINYINT UNSIGNED PRIMARY KEY,last_id BIGINT UNSIGNED NOT NULL,last_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL) ENGINE=InnoDB');
+ q('CREATE TABLE IF NOT EXISTS mv_auth_audit_log(id BIGINT UNSIGNED PRIMARY KEY,ts BIGINT UNSIGNED NOT NULL,actor_type VARCHAR(16) NOT NULL,actor_id BIGINT UNSIGNED NOT NULL,action VARCHAR(32) NOT NULL,target_type VARCHAR(16) NOT NULL,target_id BIGINT UNSIGNED NOT NULL,meta JSON NOT NULL,ip_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,prev_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,KEY target_ts(target_type,target_id,ts)) ENGINE=InnoDB');
+ }
+ q('INSERT IGNORE INTO mv_auth_audit_head(id,last_id,last_hash) VALUES(1,0,?)',[str_repeat('0',64)]);
+ $ready=true;
+}
+function mv_audit_hash($r){
+ $meta=is_string($r['meta'])?json_decode($r['meta'],true,512,JSON_THROW_ON_ERROR):$r['meta'];
+ ksort($meta);
+ return hash('sha256',json_encode([(string)$r['id'],(string)$r['ts'],$r['actor_type'],(string)$r['actor_id'],$r['action'],$r['target_type'],(string)$r['target_id'],$meta,$r['ip_hash'],$r['prev_hash']],JSON_UNESCAPED_SLASHES|JSON_THROW_ON_ERROR));
+}
+function mv_audit_append($actorType,$actor,$action,$target,$meta=[]){
+ global $db;mv_security_schema();
+ if(!in_array($actorType,['user','anonymous','operator','system'],true)||!preg_match('/^[a-z_]{2,32}$/D',$action))throw new LogicException('Invalid audit event');
+ // Explicit low-cardinality metadata only. Never accept a request body or arbitrary reason text.
+ $allowed=['channel','outcome','status','features','until','reason_code','ref'];
+ if(array_diff(array_keys($meta),$allowed))throw new LogicException('Invalid audit metadata');
+ foreach($meta as $v)if(!is_int($v)&&(!is_string($v)||strlen($v)>100||!preg_match('/^[a-zA-Z0-9_,.-]*$/D',$v)))throw new LogicException('Invalid audit value');
+ ksort($meta);$own=!$db->inTransaction();if($own)$db->beginTransaction();
+ try{
+  $head=q('SELECT last_id,last_hash FROM mv_auth_audit_head WHERE id=1 FOR UPDATE')->fetch();
+  if(!$head)throw new RuntimeException('Audit head unavailable');
+  $r=['id'=>(int)$head['last_id']+1,'ts'=>time(),'actor_type'=>$actorType,'actor_id'=>(int)$actor,'action'=>$action,'target_type'=>'user','target_id'=>(int)$target,'meta'=>$meta,'ip_hash'=>mv_auth_phone_crypto_ready()?mv_auth_digest('audit-ip',$_SERVER['REMOTE_ADDR']??''):null,'prev_hash'=>$head['last_hash']];
+  $hash=mv_audit_hash($r);
+  q('INSERT INTO mv_auth_audit_log(id,ts,actor_type,actor_id,action,target_type,target_id,meta,ip_hash,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?,?,?,?)',[$r['id'],$r['ts'],$r['actor_type'],$r['actor_id'],$r['action'],$r['target_type'],$r['target_id'],json_encode($meta,JSON_THROW_ON_ERROR),$r['ip_hash'],$r['prev_hash'],$hash]);
+  q('UPDATE mv_auth_audit_head SET last_id=?,last_hash=? WHERE id=1',[$r['id'],$hash]);
+  if($own)$db->commit();return $hash;
+ }catch(Throwable $e){if($own&&$db->inTransaction())$db->rollBack();throw $e;}
+}
+function mv_audit_verify(){
+ global $db;mv_security_schema();$db->beginTransaction();
+ try{$head=q('SELECT last_id,last_hash FROM mv_auth_audit_head WHERE id=1 FOR UPDATE')->fetch();$id=0;$prev=str_repeat('0',64);
+  while($id<(int)$head['last_id']){
+   $rows=q('SELECT * FROM mv_auth_audit_log WHERE id>? ORDER BY id LIMIT 500',[$id])->fetchAll();if(!$rows)throw new RuntimeException('Audit rows missing');
+   foreach($rows as $r){if((int)$r['id']!==$id+1||!hash_equals($prev,$r['prev_hash'])||!hash_equals(mv_audit_hash($r),$r['hash']))throw new RuntimeException('Audit chain mismatch at row '.$r['id']);$id=(int)$r['id'];$prev=$r['hash'];}
+  }
+  if($id!==(int)$head['last_id']||!hash_equals($prev,$head['last_hash'])||q('SELECT 1 FROM mv_auth_audit_log WHERE id>? LIMIT 1',[$id])->fetchColumn())throw new RuntimeException('Audit head mismatch');
+  $db->commit();return ['ok'=>true,'rows'=>$id,'head'=>$prev];
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+}
+function mv_account_status($uid){
+ mv_security_schema();$r=q('SELECT status,status_until,status_reason_code,status_ref,status_features FROM users WHERE id=?',[$uid])->fetch();
+ if(!$r)err('Please log in',401);
+ $status=$r['status'];if(!in_array($status,['active','restricted','suspended','banned','deactivated','pending_delete'],true))throw new RuntimeException('Unknown account status');
+ $until=$r['status_until']===null?null:(int)$r['status_until'];
+ if(in_array($status,['restricted','suspended'],true)&&$until!==null&&$until<=time())$status='active';
+ return ['status'=>$status,'until'=>$status==='active'?null:$until,'reason_code'=>$status==='active'?'':$r['status_reason_code'],'ref'=>$status==='active'?null:$r['status_ref'],'features'=>$status==='restricted'?array_values(array_intersect(['post','comment','message','follow','call'],explode(',',$r['status_features']))):[]];
+}
+function mv_account_full_block($status){return in_array($status,['suspended','banned','deactivated','pending_delete'],true);}
+function mv_account_action_feature($a){
+ if(in_array($a,['follow','freq_ok','p_cf','s_cf_set'],true))return 'follow';
+ if(str_starts_with($a,'call_')||str_starts_with($a,'gc_')||$a==='ice')return 'call';
+ if(in_array($a,['send','forward','upload','voice_upload','typing','chat_accept','g_send','g_upload','g_create','g_invite','g_join','g_accept','schedule_create','schedule_edit','p_share'],true))return 'message';
+ if(in_array($a,['p_cmt_add','p_cmt_edit','p_voice_add'],true))return 'comment';
+ if(in_array($a,['p_create','p_edit','p_restore','p_quote_create','p_collab_invite','p_collab_accept','p_up','p_chunk_start','p_chunk_put','p_chunk_finish','p_reel_render','p_reel_import','p_reel_transcribe','p_reel_caption_burn','p_story','s_post','s_upload_init','s_upload_chunk','s_highlight_save'],true))return 'post';
+ return null;
+}
+function mv_account_guard($uid,$action){
+ $state=mv_account_status($uid);$status=$state['status'];
+ if(mv_account_full_block($status)&&!in_array($action,['me','account_status','logout','p_reel_data_export','auth_sessions','auth_sessions_revoke_all'],true))err('Account access is limited. Review your account status.',403);
+ $feature=mv_account_action_feature($action);
+ if($status==='restricted'&&$feature&&in_array($feature,$state['features'],true))err(ucfirst($feature).' is restricted'.($state['until']?' until '.gmdate('Y-m-d H:i',$state['until']).' UTC':'').'. Review your account status.',403);
+ return $state;
+}
+function mv_account_set_status($uid,$status,$until,$features,$reason,$operator){
+ global $db;mv_auth_tokens_init();mv_security_schema();
+ if(!in_array($status,['active','restricted','suspended','banned','deactivated','pending_delete'],true)||!is_int($uid)||$uid<1||!is_int($operator)||$operator<1||!is_string($reason)||!preg_match('/^[a-z0-9_]{2,40}$/D',$reason))err('Invalid status change');
+ if($until!==null&&(!is_int($until)||$until<=time()||!in_array($status,['restricted','suspended'],true)))err('Invalid expiration');
+ if(!is_array($features)||array_diff($features,['post','comment','message','follow','call'])||($status==='restricted'&&!$features)||($status!=='restricted'&&$features))err('Invalid feature restrictions');
+ $features=array_values(array_unique($features));sort($features);$ref=bin2hex(random_bytes(16));
+ $db->beginTransaction();
+ try{
+  if(!q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn())err('Account not found',404);
+  q('UPDATE users SET status=?,status_until=?,status_reason_code=?,status_ref=?,status_features=? WHERE id=?',[$status,$until,$reason,$ref,implode(',',$features),$uid]);
+  if(in_array($status,['suspended','banned','deactivated','pending_delete'],true))mv_auth_rotate_all($uid);
+  mv_audit_append('operator',$operator,'account_status_change',$uid,['status'=>$status,'until'=>$until??0,'features'=>implode(',',$features),'reason_code'=>$reason,'ref'=>$ref]);
+  $db->commit();return mv_account_status($uid);
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }

@@ -224,7 +224,7 @@ function start($id,$verifiedPass=null){
   $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$id])->fetchColumn();
   if(!is_string($pass)||($verifiedPass!==null&&!hash_equals($pass,$verifiedPass)))err('Please try logging in again',409);
   $known=mv_auth_known_device($id,mv_auth_device());mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);
-  $token=mv_auth_issue($id);$db->commit();mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);if(!$known)mv_auth_security_notice($id,'login_new');
+  $token=mv_auth_issue($id);mv_audit_append('user',$id,'login_success',$id,['channel'=>'browser']);$db->commit();mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);if(!$known)mv_auth_security_notice($id,'login_new');
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
 function unread(){global $uid;return (int)q('SELECT COUNT(*) FROM messages m WHERE m.receiver_id=? AND m.hid_r=0 AND m.deleted=0 AND m.read_at IS NULL AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=? AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1)',[$uid,$uid])->fetchColumn()+gunread();}
@@ -232,6 +232,16 @@ function seen($w){global $uid;return (int)q('SELECT COALESCE(MAX(id),0) FROM mes
 function seen_t($w){global $uid;return (int)q('SELECT COALESCE(UNIX_TIMESTAMP(MAX(read_at)),0) FROM messages WHERE sender_id=? AND receiver_id=? AND read_at IS NOT NULL',[$uid,$w])->fetchColumn();}
 function deliv($w){global $uid;return (int)lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND receiver_id=? AND (delivered_at IS NOT NULL OR read_at IS NOT NULL)',[$uid,$w])->fetchColumn());}
 function touch_seen(){global $uid;q('UPDATE users SET last_seen=NOW() WHERE id=? AND (last_seen IS NULL OR last_seen<NOW()-INTERVAL 5 SECOND)',[$uid]);}
+// All authenticated transports share one status gate before feature dispatch.
+if($uid&&!in_array($a,['login','signup','logout','auth_config','auth_user_check'],true)){
+ // Recovery for an existing account remains available even in a restricted session.
+ $recovery=in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify'],true)&&($in['purpose']??null)==='reset'||$a==='auth_password_reset';
+ if(!$recovery)$mvStatus=mv_account_guard($uid,$a);
+ if($a==='account_status'){if($post)err('GET required',405);out($mvStatus);}
+ if($a==='me'&&isset($mvStatus)&&mv_account_full_block($mvStatus['status'])){
+  $m=q('SELECT id,username,name FROM users WHERE id=?',[$uid])->fetch();$m['account_status']=$mvStatus;out(['me'=>$m,'last_id'=>0,'unread'=>0,'nu'=>0,'mr'=>0]);
+ }
+}
 if($a==='signup'){
  rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);out(mv_auth_signup_verified($in));
 }
@@ -285,7 +295,7 @@ switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
  if(!$m)out(['me'=>null]);
- $m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
+ $m['account_status']=$mvStatus??mv_account_status($uid);$m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
  touch_seen();
  out(['me'=>$m,'last_id'=>(int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE receiver_id=?',[$uid])->fetchColumn(),'unread'=>unread(),'nu'=>nunread(),'mr'=>mreq_count()]);
 case 'profile':

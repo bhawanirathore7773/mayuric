@@ -1,0 +1,19 @@
+<?php
+// Private operator CLI; no HTTP route, no automatic mutations. Explicit DB binding.
+if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
+ini_set('display_errors','0');
+function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
+function err($m,$c=400){throw new RuntimeException($m,$c);}
+try{
+ $expected=$argv[1]??'';$command=$argv[2]??'';
+ if(!preg_match('/^[a-zA-Z0-9_-]{1,64}$/D',$expected))throw new RuntimeException('Invalid DB');
+ $root=realpath(getenv('MV_APP_DIR')?:dirname(__DIR__));if(!$root||!is_readable($root.'/config.php'))throw new RuntimeException('App config missing');
+ require $root.'/config.php';if(DB_NAME!==$expected)throw new RuntimeException('DB mismatch');
+ $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
+ if(q('SELECT DATABASE()')->fetchColumn()!==$expected)throw new RuntimeException('DB mismatch');
+ define('MAYURIC_AUTH',true);require $root.'/auth_security.php';
+ if($command==='verify-audit'&&count($argv)===3){echo json_encode(mv_audit_verify(),JSON_THROW_ON_ERROR).PHP_EOL;exit;}
+ if($command!=='set-status'||count($argv)!==10||$argv[9]!=='--apply'||!ctype_digit($argv[3])||!ctype_digit($argv[4])||!ctype_digit($argv[6]))throw new RuntimeException('Usage');
+ $features=$argv[7]==='-'?[]:explode(',',$argv[7]);
+ echo json_encode(mv_account_set_status((int)$argv[4],$argv[5],(int)$argv[6]?:null,$features,$argv[8],(int)$argv[3]),JSON_THROW_ON_ERROR).PHP_EOL;
+}catch(Throwable $e){if(isset($db)&&$db->inTransaction())$db->rollBack();fwrite(STDERR,"Account security command refused or failed.\n");exit(1);}

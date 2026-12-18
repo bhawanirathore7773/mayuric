@@ -3,7 +3,7 @@
 if(!defined('MAYURIC_NATIVE_INTERNAL')){http_response_code(404);exit;}
 const MV_NATIVE_TTL=900;
 const MV_NATIVE_LIFETIME=2592000;
-const MV_NATIVE_READS=['me','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status'];
+const MV_NATIVE_READS=['me','account_status','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status'];
 const MV_NATIVE_POST_READS=['p_reels_recent','profile','p_user','p_cmt_list','p_media','p_publish_status'];
 const MV_NATIVE_POST_WRITES=['p_react','p_cmt_add','follow','p_create','p_publish_cancel','p_up'];
 const MV_NATIVE_GALLERY_READS=['p_chunk_status'];
@@ -163,10 +163,10 @@ function mv_native_login($in,$signup){
    try{q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$name,$newHash]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}
    $uid=(int)$db->lastInsertId();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
   }else{$uid=(int)$row['id'];$hash=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();if(!is_string($hash)||!hash_equals($row['pass'],$hash))err('Please log in again',401);}
-  $result=mv_native_issue($uid);$db->commit();
+  $result=mv_native_issue($uid);mv_audit_append('user',$uid,$signup?'signup':'login_success',$uid,['channel'=>'native']);$db->commit();
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
  if($signup){try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$uid]);}catch(Throwable $e){}}
- return $result;
+ if(!$signup)mv_auth_security_notice($uid,'login_new');return $result;
 }
 function mv_native_refresh($raw,$expected,$logout=false){
  global $db;$hash=mv_native_hash($raw,'r');if(!$hash)err('Invalid refresh credential',401);
@@ -195,7 +195,7 @@ function mv_native_access($header,$expected){
  if(!is_string($header)||!preg_match('/^Bearer (a\.[a-f0-9]{64})$/D',$header,$m))err('Sign in required',401);
  mv_native_schema();
  $uid=(int)q('SELECT s.user_id FROM mv_native_sessions s JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id JOIN users u ON u.id=s.user_id WHERE s.access_h=? AND s.access_exp>UNIX_TIMESTAMP() AND s.exp>UNIX_TIMESTAMP() AND t.exp>UNIX_TIMESTAMP() AND t.sess_ver=u.sess_ver',[mv_native_hash($m[1],'a')])->fetchColumn();
- if(!$uid)err('Sign in required',401);mv_native_account($expected,$uid);q('UPDATE mv_auth_sessions s JOIN mv_native_sessions n ON n.anchor=s.token_hash SET s.last_seen=UNIX_TIMESTAMP() WHERE n.access_h=? AND s.user_id=? AND s.last_seen<UNIX_TIMESTAMP()-60',[mv_native_hash($m[1],'a'),$uid]);return $uid;
+ if(!$uid)err('Sign in required',401);mv_native_account($expected,$uid);q('INSERT IGNORE INTO mv_auth_sessions(token_hash,session_ref,user_id,device_label,created,last_seen) SELECT anchor,LOWER(HEX(RANDOM_BYTES(16))),user_id,"Mayuric app",0,UNIX_TIMESTAMP() FROM mv_native_sessions WHERE access_h=? AND user_id=?',[mv_native_hash($m[1],'a'),$uid]);q('UPDATE mv_auth_sessions s JOIN mv_native_sessions n ON n.anchor=s.token_hash SET s.device_label=?,s.last_seen=UNIX_TIMESTAMP() WHERE n.access_h=? AND s.user_id=? AND s.last_seen<UNIX_TIMESTAMP()-60',[mv_auth_device_label(true),mv_native_hash($m[1],'a'),$uid]);return $uid;
 }
 function mv_native_dispatch($a,$in,$server){
  if($a==='m_signup')err('Create your account on the Mayuric website with verified phone signup.',426);
@@ -203,7 +203,7 @@ function mv_native_dispatch($a,$in,$server){
  if($a==='m_refresh'||$a==='m_logout')out(mv_native_refresh($in['refresh_token']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null,$a==='m_logout'));
  $uid=mv_native_access($server['HTTP_AUTHORIZATION']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null);
  if(str_starts_with($a,'p_'))mv_native_account($server['HTTP_X_POSTS_ACCOUNT']??null,$uid);
- if($a==='m_feed_status')out(['enabled'=>mv_native_posts_enabled()]);
+ if($a==='m_feed_status'){mv_account_guard($uid,$a);out(['enabled'=>mv_native_posts_enabled()]);}
  if(in_array($a,MV_NATIVE_POST_WRITES,true))mv_native_post_input($a,$in);
  if(in_array($a,MV_NATIVE_GALLERY_WRITES,true))mv_native_gallery_input($a,$in);
  if($a==='p_media')mv_native_account($_GET['account']??null,$uid);

@@ -37,6 +37,16 @@ ok(mv_auth_token_user(mv_auth_token_hash($new))===$uid,'legacy password change r
 fails(fn()=>mv_native_access('Bearer '.$d['access_token'],$id),401,'password change revokes native access');
 fails(fn()=>mv_native_refresh($d['refresh_token'],$id),401,'password change revokes refresh');
 $e=mv_native_login(['username'=>'alice','password'=>'newpassword123'],false);
+ok(mv_audit_verify()['rows']>0,'audit chain verifies');
+mv_account_set_status($uid,'restricted',time()+3600,['post'],'test_policy',1);
+fails(fn()=>mv_account_guard($uid,'p_create'),403,'restricted post denied');ok(mv_account_guard($uid,'p_feed')['status']==='restricted','restricted feed allowed');
+mv_account_set_status($uid,'suspended',time()+3600,[],'test_policy',1);
+fails(fn()=>mv_native_access('Bearer '.$e['access_token'],$id),401,'suspension revokes native session');
+fails(fn()=>mv_account_guard($uid,'p_feed'),403,'suspended feed denied');ok(mv_account_guard($uid,'me')['status']==='suspended','suspended status access allowed');
+q('UPDATE users SET status_until=UNIX_TIMESTAMP()-1 WHERE id=?',[$uid]);ok(mv_account_status($uid)['status']==='active','timed suspension expires');
+$e=mv_native_login(['username'=>'alice','password'=>'newpassword123'],false);
+ok(mv_audit_verify()['ok'],'status events chained');
+$db->beginTransaction();q("UPDATE mv_auth_audit_log SET action='tampered' WHERE id=1");$db->rollBack();ok(mv_audit_verify()['ok'],'rolled-back audit mutation leaves chain intact');
 q('UPDATE mv_native_sessions SET access_exp=UNIX_TIMESTAMP()-1 WHERE user_id=?',[$uid]);fails(fn()=>mv_native_access('Bearer '.$e['access_token'],$id),401,'access expires');
 $e=mv_native_refresh($e['refresh_token'],$id);q('DELETE FROM users WHERE id=?',[$uid]);ok((int)q('SELECT COUNT(*) FROM mv_native_sessions')->fetchColumn()===0&&(int)q('SELECT COUNT(*) FROM mv_native_refresh')->fetchColumn()===0,'user deletion cascades native credentials');
 fails(fn()=>mv_native_access('Bearer '.$e['access_token'],$id),401,'deleted account denied');
