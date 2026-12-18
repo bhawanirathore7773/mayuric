@@ -453,12 +453,15 @@ function mv_audit_append($actorType,$actor,$action,$target,$meta=[],$targetType=
   if($own)$db->commit();return $hash;
  }catch(Throwable $e){if($own&&$db->inTransaction())$db->rollBack();throw $e;}
 }
-function mv_audit_verify(){
- global $db;mv_security_schema();$db->beginTransaction();
+function mv_audit_verify($checkpoint=null){
+ global $db;mv_security_schema();
+ if($checkpoint!==null&&(!is_array($checkpoint)||!is_int($checkpoint['rows']??null)||$checkpoint['rows']<0||!is_string($checkpoint['head']??null)||!preg_match('/^[a-f0-9]{64}$/D',$checkpoint['head'])))throw new InvalidArgumentException('Invalid audit checkpoint');
+ $db->beginTransaction();
  try{$head=q('SELECT last_id,last_hash FROM mv_auth_audit_head WHERE id=1 FOR UPDATE')->fetch();$id=0;$prev=str_repeat('0',64);
+  if($checkpoint!==null&&($checkpoint['rows']>(int)$head['last_id']||($checkpoint['rows']===0&&!hash_equals($prev,$checkpoint['head']))))throw new RuntimeException('Audit checkpoint mismatch');
   while($id<(int)$head['last_id']){
    $rows=q('SELECT * FROM mv_auth_audit_log WHERE id>? ORDER BY id LIMIT 500',[$id])->fetchAll();if(!$rows)throw new RuntimeException('Audit rows missing');
-   foreach($rows as $r){if((int)$r['id']!==$id+1||!hash_equals($prev,$r['prev_hash'])||!hash_equals(mv_audit_hash($r),$r['hash']))throw new RuntimeException('Audit chain mismatch at row '.$r['id']);$id=(int)$r['id'];$prev=$r['hash'];}
+   foreach($rows as $r){if((int)$r['id']!==$id+1||!hash_equals($prev,$r['prev_hash'])||!hash_equals(mv_audit_hash($r),$r['hash']))throw new RuntimeException('Audit chain mismatch at row '.$r['id']);$id=(int)$r['id'];$prev=$r['hash'];if($checkpoint!==null&&$id===$checkpoint['rows']&&!hash_equals($prev,$checkpoint['head']))throw new RuntimeException('Audit checkpoint mismatch');}
   }
   if($id!==(int)$head['last_id']||!hash_equals($prev,$head['last_hash'])||q('SELECT 1 FROM mv_auth_audit_log WHERE id>? LIMIT 1',[$id])->fetchColumn())throw new RuntimeException('Audit head mismatch');
   $db->commit();return ['ok'=>true,'rows'=>$id,'head'=>$prev];
@@ -480,6 +483,9 @@ function mv_account_action_feature($a){
  if(in_array($a,['p_cmt_add','p_cmt_edit','p_voice_add'],true))return 'comment';
  if(in_array($a,['p_create','p_edit','p_restore','p_quote_create','p_collab_invite','p_collab_accept','p_up','p_chunk_start','p_chunk_put','p_chunk_finish','p_reel_render','p_reel_import','p_reel_transcribe','p_reel_caption_burn','p_story','s_post','s_upload_init','s_upload_chunk','s_highlight_save'],true))return 'post';
  return null;
+}
+function mv_account_feature_allowed($state,$feature){
+ return !mv_account_full_block($state['status'])&&($state['status']!=='restricted'||!in_array($feature,$state['features'],true));
 }
 function mv_account_guard($uid,$action){
  $state=mv_account_status($uid);$status=$state['status'];

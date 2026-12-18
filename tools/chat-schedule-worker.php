@@ -9,6 +9,7 @@ try{
  if(!defined('MV_CHAT_SCHEDULE_ENABLED')||MV_CHAT_SCHEDULE_ENABLED!==true)throw new RuntimeException('Scheduler disabled');
  $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
  if(q('SELECT DATABASE()')->fetchColumn()!==DB_NAME)throw new RuntimeException('Database target mismatch');
+ define('MAYURIC_AUTH',true);require $root.'/auth_security.php';mv_security_schema();
  define('MAYURIC_DB_RETRY',true);require $root.'/db_retry.php';
  define('MAYURIC_CHAT_SCHEDULE',true);require $root.'/chat_schedule.php';mv_sched_init();
  $lock='mv_sched_'.substr(hash('sha256',DB_NAME),0,32);

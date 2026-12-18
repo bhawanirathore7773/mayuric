@@ -21,6 +21,9 @@ function mv_sched_body($v){
 function mv_sched_allowed($sender,$peer){
  if($sender===$peer||$sender<1||$peer<1)return false;
  if((int)q('SELECT COUNT(*) FROM users WHERE id IN (?,?)',[$sender,$peer])->fetchColumn()!==2)return false;
+ // Also runs inside the delivery transaction with both account rows locked.
+ // No delayed send may bypass a sanction applied after scheduling.
+ if(!mv_account_feature_allowed(mv_account_status($sender),'message')||mv_account_full_block(mv_account_status($peer)['status']))return false;
  if(q('SELECT 1 FROM blocks WHERE (blocker=? AND blocked=?) OR (blocker=? AND blocked=?)',[$sender,$peer,$peer,$sender])->fetchColumn())return false;
  if(q('SELECT 1 FROM mv_chat_prefs WHERE user_id=? AND peer_id=? AND locked=1',[$sender,$peer])->fetchColumn())return false;
  $connected=(bool)q('SELECT 1 FROM follows WHERE status=1 AND ((follower_id=? AND followee_id=?) OR (follower_id=? AND followee_id=?)) LIMIT 1',[$sender,$peer,$peer,$sender])->fetchColumn();

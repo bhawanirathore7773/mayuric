@@ -12,7 +12,11 @@ try{
  $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
  if(q('SELECT DATABASE()')->fetchColumn()!==$expected)throw new RuntimeException('DB mismatch');
  define('MAYURIC_AUTH',true);require $root.'/auth_security.php';
- if($command==='verify-audit'&&count($argv)===3){echo json_encode(mv_audit_verify(),JSON_THROW_ON_ERROR).PHP_EOL;exit;}
+ if($command==='verify-audit'&&(count($argv)===3||count($argv)===5)){
+  $checkpoint=null;
+  if(count($argv)===5){$rows=filter_var($argv[3],FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);if($rows===false)throw new RuntimeException('Invalid checkpoint row count');$checkpoint=['rows'=>$rows,'head'=>$argv[4]];}
+  echo json_encode(mv_audit_verify($checkpoint),JSON_THROW_ON_ERROR).PHP_EOL;exit;
+ }
  if($command!=='set-status'||count($argv)!==10||$argv[9]!=='--apply'||!ctype_digit($argv[3])||!ctype_digit($argv[4])||!ctype_digit($argv[6]))throw new RuntimeException('Usage');
  $features=$argv[7]==='-'?[]:explode(',',$argv[7]);
  echo json_encode(mv_account_set_status((int)$argv[4],$argv[5],(int)$argv[6]?:null,$features,$argv[8],(int)$argv[3]),JSON_THROW_ON_ERROR).PHP_EOL;
