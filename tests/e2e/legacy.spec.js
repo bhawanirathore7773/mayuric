@@ -35,6 +35,17 @@ test('login authenticates only and username availability is public and read-only
  expect((await json(c,'auth_user_check',{params:{u:'e2e_owner'}})).available).toBe(false);
  }finally{await c.close()}
 });
+test('username rename reserves released name, redirects profile and enforces cooldown',async({browser})=>{
+ const a=await fresh(browser),b=await fresh(browser),next='rename_'+key().slice(0,10);
+ try{
+ expect((await json(a.c,'username_save',{data:{username:next}})).username).toBe(next);
+ expect((await json(b.c,'profile',{params:{u:a.username}})).username).toBe(next);
+ expect((await json(b.c,'auth_user_check',{params:{u:a.username}})).available).toBe(false);
+ await call(b.c,'username_save',{data:{username:a.username},status:409});
+ await call(a.c,'username_save',{data:{username:a.username},status:409});
+ expect((await json(a.c,'me')).me.username).toBe(next);
+ }finally{await a.c.close();await b.c.close()}
+});
 test('legacy HTTP: profiles, search, requests, direct chat, Stories, notifications and Posts privacy',async({browser,page})=>{
  const a=await fresh(browser),b=await fresh(browser),x=await fresh(browser);
  try{

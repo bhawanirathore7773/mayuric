@@ -253,7 +253,7 @@ if($a==='login'){
 }
 if($a==='auth_user_check'){
  if($post)err('GET required',405);
- $ip=$_SERVER['REMOTE_ADDR']??'';rl('authun:'.$ip,120,60);
+ $ip=$_SERVER['REMOTE_ADDR']??'';rl('authun:'.$ip,120,60);rl('authun-session:'.hash('sha256',$ip.'|'.session_id()),10,1);
  $un=$_GET['u']??null;out(mv_auth_username_check($un));
 }
 if($a==='logout'){
@@ -275,11 +275,12 @@ switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
  if(!$m)out(['me'=>null]);
- $m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if($m['phone_available']){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
+ $m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
  touch_seen();
  out(['me'=>$m,'last_id'=>(int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE receiver_id=?',[$uid])->fetchColumn(),'unread'=>unread(),'nu'=>nunread(),'mr'=>mreq_count()]);
 case 'profile':
- $u=q('SELECT '.U.',priv,UNIX_TIMESTAMP(created_at) joined FROM users WHERE username=?',[strtolower($_GET['u']??'')])->fetch();
+ $name=is_string($_GET['u']??null)?strtolower($_GET['u']):'';$u=q('SELECT '.U.',priv,UNIX_TIMESTAMP(created_at) joined FROM users WHERE username=?',[$name])->fetch();
+ if(!$u&&preg_match('/^[a-z0-9_.]{3,20}$/D',$name)){$alias=mv_auth_name_history($name);if($alias)$u=q('SELECT '.U.',priv,UNIX_TIMESTAMP(created_at) joined FROM users WHERE id=?',[$alias['owner_id']])->fetch();}
  if(!$u)err('User not found',404);
  $tid=(int)$u['id'];
  if(q('SELECT 1 FROM blocks WHERE blocker=? AND blocked=?',[$tid,$uid])->fetch())err('User not found',404);
@@ -294,27 +295,16 @@ case 'profile':
  $u['story']=(int)(bool)q('SELECT 1 FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' LIMIT 1',[$tid])->fetch();
  out($u);
 case 'username_check':
- if($post)err('GET required',405);
- rl('usernamecheck:'.$uid,90,60);
- $un=$_GET['username']??null;
- if(($reason=mv_auth_username_rule($un))!==null)out(['status'=>'invalid','reason'=>$reason]);
- $current=q('SELECT username FROM users WHERE id=?',[$uid])->fetchColumn();
+ if($post)err('GET required',405);rl('usernamecheck:'.$uid,90,60);
+ $un=$_GET['username']??null;$current=q('SELECT username FROM users WHERE id=?',[$uid])->fetchColumn();
  if($current===$un)out(['status'=>'unchanged']);
- $result=mv_auth_username_check($un);out(['status'=>$result['available']?'available':'taken','reason'=>$result['reason']??null,'suggestions'=>$result['suggestions']]);
+ if(($reason=mv_auth_username_rule($un))!==null)out(['status'=>'invalid','reason'=>$reason]);
+ $result=mv_auth_username_check($un,true,$uid);
+ $remaining=mv_auth_name_cooldown($uid);if($result['available']&&$remaining)out(['status'=>'cooldown','reason'=>'You can change your username again in '.max(1,(int)ceil($remaining/86400)).' days.','suggestions'=>[]]);
+ out(['status'=>$result['available']?'available':'taken','reason'=>$result['reason']??null,'suggestions'=>$result['suggestions']]);
 case 'username_save':
- if(!$post)err('POST required',405);
- rl('usernamesave:'.$uid,5,1800);
- $un=$in['username']??null;
- if(($reason=mv_auth_username_rule($un))!==null)err($reason);
- // Require the database's single-column unique index, not just a preflight lookup.
- $unique=q("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND NON_UNIQUE=0 GROUP BY INDEX_NAME HAVING COUNT(*)=1 AND MAX(COLUMN_NAME)='username' AND MAX(COALESCE(SUB_PART,0))=0")->fetchColumn();
- if(!$unique)err('Username changes temporarily unavailable',503);
- try{$db->beginTransaction();$old=q('SELECT username FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
- if($old===$un){$db->commit();out(['username'=>$un]);}
- if(q('SELECT 1 FROM users WHERE username=? AND id<>?',[$un,$uid])->fetchColumn())err('Username already taken',409);
- q('UPDATE users SET username=? WHERE id=?',[$un,$uid]);$db->commit();
- }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}
- out(['username'=>$un]);
+ if(!$post)err('POST required',405);rl('usernamesave:'.$uid,5,1800);
+ out(mv_auth_rename($uid,$in['username']??null));
 case 'search':
  rl('q:'.$uid,40,10);
  $s=p_search_term($_GET['q']??'');

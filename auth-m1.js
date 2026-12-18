@@ -1,11 +1,3 @@
-function mvUsernameRule(value){
- if(!/^[a-z0-9_.]{3,20}$/.test(value))return 'Use 3–20 letters, numbers, underscores or periods.';
- if(/^[_.]|[_.]$|[_.]{2}/.test(value))return 'Separators cannot be first, last or consecutive.';
- if(/^[0-9]+$/.test(value))return 'Username must contain at least one letter.';
- const norm=s=>s.replace(/rn/g,'m').replace(/[l1]/g,'i').replace(/0/g,'o').replace(/[_.]/g,'');
- if(['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'].some(x=>norm(x)===norm(value)))return 'This username is reserved.';
- return '';
-}
 function mvAuthView(mode='login'){
  if(mode==='signup'||mode==='reset')return mvAuthWizard(mode);
  const app=$('#app');app.innerHTML='<main class="mv-auth-shell"><section class="mv-auth-panel"><header class="mv-auth-brand"><span class="mv-auth-logo">'+ic(C)+'</span><strong>Mayuric</strong></header><h1>Welcome back</h1><p class="mv-auth-sub">Log in to connect with your people.</p><form id="af" class="mv-auth-form"><label for="authuser">Username or verified phone</label><input id="authuser" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" required placeholder="Username or +91 mobile number"><label for="authpass">Password</label><div class="mv-auth-password"><input id="authpass" name="password" type="password" autocomplete="current-password" required placeholder="Your password"><button type="button" id="authshow" aria-label="Show password" aria-pressed="false">Show</button></div><p id="authcaps" hidden>Caps Lock is on.</p><button type="button" class="mv-auth-switch mv-auth-forgot" id="authforgot">Forgot password?</button><p class="mv-auth-error" id="autherror" role="status" aria-live="polite"></p><button type="submit" class="btn mv-auth-submit" id="ab">Log in</button></form><footer class="mv-auth-footer"><span>New here?</span><button type="button" class="mv-auth-switch" id="sw">Create new account</button></footer></section></main>';

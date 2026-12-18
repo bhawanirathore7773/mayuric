@@ -87,13 +87,68 @@ function mv_auth_username_rule($name){
  if(preg_match('/(?:fuck|shit|bitch|cunt)/i',$name))return 'Choose a different username.';
  return null;
 }
-function mv_auth_username_check($name,$suggest=true){
+// Username reservations and advisory serialization for signup/rename. Reads never create schema.
+function mv_auth_name_schema(){
+ q('CREATE TABLE IF NOT EXISTS mv_auth_username_history(username VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PRIMARY KEY,owner_id BIGINT UNSIGNED NOT NULL,released_at BIGINT UNSIGNED NOT NULL,expires BIGINT UNSIGNED NOT NULL,KEY owner_release(owner_id,released_at),KEY expiry(expires)) ENGINE=InnoDB');
+}
+function mv_auth_name_lock(){ $key='mv_names_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);if((int)q('SELECT GET_LOCK(?,3)',[$key])->fetchColumn()!==1)err('Username service is busy. Please retry.',503);return $key; }
+function mv_auth_name_unlock($key){q('SELECT RELEASE_LOCK(?)',[$key]);}
+function mv_auth_name_history($name){
+ try{return q('SELECT owner_id,expires FROM mv_auth_username_history WHERE username=? AND expires>UNIX_TIMESTAMP()',[$name])->fetch();}
+ catch(PDOException $e){if($e->getCode()==='42S02')return false;throw $e;}
+}
+function mv_auth_name_cooldown($uid){
+ try{$last=(int)q('SELECT COALESCE(MAX(released_at),0) FROM mv_auth_username_history WHERE owner_id=?',[$uid])->fetchColumn();return $last?max(0,$last+14*86400-time()):0;}
+ catch(PDOException $e){if($e->getCode()==='42S02')return 0;throw $e;}
+}
+// Optional bounded shared cache: APCu, protected fixed-slot file cache, or no cache.
+function mv_auth_cache_key($name){return 'mv-auth-name-v1:'.(defined('DB_NAME')?DB_NAME:'default').':'.$name;}
+function mv_auth_cache_path($key){
+ if(!defined('MV_AUTH_CACHE_DIR')||!is_string(MV_AUTH_CACHE_DIR))return null;
+ $dir=realpath(MV_AUTH_CACHE_DIR);$root=realpath(__DIR__);$web=realpath($_SERVER['DOCUMENT_ROOT']??__DIR__)?:$root;
+ if(!$dir||!$root||$dir===$root||$dir===$web||str_starts_with($dir,$root.DIRECTORY_SEPARATOR)||str_starts_with($dir,$web.DIRECTORY_SEPARATOR)||!is_writable($dir))return null;
+ return $dir.'/name-'.substr(hash('sha256',$key),0,3).'.json';
+}
+function mv_auth_cache_get($key){
+ if(function_exists('apcu_enabled')&&apcu_enabled()){$ok=false;$v=apcu_fetch($key,$ok);return $ok&&is_bool($v)?$v:null;}
+ $path=mv_auth_cache_path($key);if(!$path||is_link($path)||!is_file($path))return null;$raw=@file_get_contents($path,false,null,0,1024);$v=is_string($raw)?json_decode($raw,true):null;
+ return is_array($v)&&($v['key']??null)===$key&&($v['expires']??0)>time()&&is_bool($v['value']??null)?$v['value']:null;
+}
+function mv_auth_cache_set($key,$v){
+ if(function_exists('apcu_enabled')&&apcu_enabled()){apcu_store($key,$v,3);return;}
+ $path=mv_auth_cache_path($key);if(!$path||is_link($path))return;$tmp=@tempnam(dirname($path),'mv-auth-');if(!$tmp)return;
+ try{@chmod($tmp,0600);if(@file_put_contents($tmp,json_encode(['key'=>$key,'value'=>$v,'expires'=>time()+3]))!==false)@rename($tmp,$path);}finally{if(is_file($tmp))@unlink($tmp);}
+}
+function mv_auth_cache_del($key){if(function_exists('apcu_enabled')&&apcu_enabled()){apcu_delete($key);return;}$path=mv_auth_cache_path($key);if($path&&!is_link($path))@unlink($path);}
+function mv_auth_name_taken($name,$owner=0,$cache=false){
+ $key=mv_auth_cache_key($name);if($cache&&!$owner){$v=mv_auth_cache_get($key);if($v!==null)return $v;}
+ $taken=(bool)q('SELECT 1 FROM users WHERE username=? AND id<>? LIMIT 1',[$name,$owner])->fetchColumn();
+ if(!$taken){$history=mv_auth_name_history($name);$taken=$history&&(int)$history['owner_id']!==$owner;}
+ if($cache&&!$owner)mv_auth_cache_set($key,(bool)$taken);return (bool)$taken;
+}
+function mv_auth_username_check($name,$suggest=true,$owner=0){
  $reason=mv_auth_username_rule($name);if($reason!==null)return ['ok'=>true,'available'=>false,'reason'=>$reason,'suggestions'=>[]];
- $taken=(bool)q('SELECT 1 FROM users WHERE username=? LIMIT 1',[$name])->fetchColumn();
- if(!$taken)return ['ok'=>true,'available'=>true,'suggestions'=>[]];
+ if(!mv_auth_name_taken($name,$owner,true))return ['ok'=>true,'available'=>true,'suggestions'=>[]];
  $choices=[];if($suggest){$base=rtrim(substr($name,0,15),'_.');foreach(['.k','_01','_02','.me','_007'] as $suffix){$s=$base.$suffix;if($s!==$name&&mv_auth_username_rule($s)===null)$choices[]=$s;}
- if($choices){$used=q('SELECT username FROM users WHERE username IN ('.implode(',',array_fill(0,count($choices),'?')).')',$choices)->fetchAll(PDO::FETCH_COLUMN);$choices=array_slice(array_values(array_diff($choices,$used)),0,3);}}
+ if($choices){$place=implode(',',array_fill(0,count($choices),'?'));$used=q('SELECT username FROM users WHERE username IN ('.$place.')',$choices)->fetchAll(PDO::FETCH_COLUMN);
+ try{$reserved=q('SELECT username FROM mv_auth_username_history WHERE username IN ('.$place.') AND expires>UNIX_TIMESTAMP() AND owner_id<>?',array_merge($choices,[$owner]))->fetchAll(PDO::FETCH_COLUMN);$used=array_merge($used,$reserved);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
+ $choices=array_slice(array_values(array_diff($choices,array_map('strtolower',$used))),0,3);}}
  return ['ok'=>true,'available'=>false,'reason'=>'This username is already taken.','suggestions'=>$choices];
+}
+function mv_auth_rename($uid,$un){
+ global $db;if(($reason=mv_auth_username_rule($un))!==null)err($reason);if(!mv_auth_unique_username())err('Username changes temporarily unavailable',503);
+ mv_auth_name_schema();$lock=mv_auth_name_lock();
+ try{$db->beginTransaction();$old=q('SELECT username FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
+ if(!is_string($old))err('Please log in',401);
+ if($old===$un){$db->commit();return ['username'=>$un];}
+ $remaining=mv_auth_name_cooldown($uid);if($remaining)err('You can change your username again in '.max(1,(int)ceil($remaining/86400)).' days.',409);
+ if(mv_auth_name_taken($un,$uid,false))err('Username already taken',409);
+ q('UPDATE users SET username=? WHERE id=?',[$un,$uid]);
+ q('DELETE FROM mv_auth_username_history WHERE username=? AND owner_id=?',[$un,$uid]);
+ q('INSERT INTO mv_auth_username_history(username,owner_id,released_at,expires) VALUES(?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+2592000) ON DUPLICATE KEY UPDATE owner_id=VALUES(owner_id),released_at=VALUES(released_at),expires=VALUES(expires)',[strtolower($old),$uid]);
+ $db->commit();mv_auth_cache_del(mv_auth_cache_key(strtolower($old)));mv_auth_cache_del(mv_auth_cache_key($un));
+ return ['username'=>$un,'cooldown_seconds'=>14*86400];
+ }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}finally{mv_auth_name_unlock($lock);}
 }
 function mv_auth_device(){
  $value=$_COOKIE['mv_auth_device']??null;
@@ -102,8 +157,9 @@ function mv_auth_device(){
 }
 
 // M1 phone verification. Keys and provider credentials are supplied only by protected config.php.
+function mv_auth_phone_crypto_ready(){return defined('MV_AUTH_MASTER_KEY')&&is_string(MV_AUTH_MASTER_KEY)&&preg_match('/^[a-f0-9]{64}$/D',MV_AUTH_MASTER_KEY)&&function_exists('sodium_crypto_secretbox');}
 function mv_auth_phone_enabled(){
- if(!defined('MV_AUTH_PHONE_ENABLED')||MV_AUTH_PHONE_ENABLED!==true||!defined('MV_AUTH_MASTER_KEY')||!is_string(MV_AUTH_MASTER_KEY)||!preg_match('/^[a-f0-9]{64}$/D',MV_AUTH_MASTER_KEY)||!function_exists('sodium_crypto_secretbox'))return false;
+ if(!defined('MV_AUTH_PHONE_ENABLED')||MV_AUTH_PHONE_ENABLED!==true||!mv_auth_phone_crypto_ready())return false;
  if(defined('APP_ENV')&&APP_ENV==='dev'&&defined('MV_AUTH_SMS_LOG'))return true;
  return defined('MV_AUTH_SMS_PROVIDER')&&MV_AUTH_SMS_PROVIDER==='msg91'&&defined('MV_AUTH_MSG91_KEY')&&is_string(MV_AUTH_MSG91_KEY)&&MV_AUTH_MSG91_KEY!==''&&defined('MV_AUTH_MSG91_TEMPLATE')&&is_string(MV_AUTH_MSG91_TEMPLATE)&&MV_AUTH_MSG91_TEMPLATE!==''&&function_exists('curl_init');
 }
@@ -132,7 +188,7 @@ function mv_auth_phone_require(){if(!mv_auth_phone_enabled())err('Phone verifica
 function mv_auth_login_row($identifier){
  if(preg_match('/^[a-z0-9_.]{3,20}$/D',$identifier)){$r=q('SELECT id,pass FROM users WHERE username=?',[$identifier])->fetch();if($r)return $r;}
  if(preg_match('/^[6-9][0-9]{9}$/D',$identifier))$identifier='+91'.$identifier;
- if(preg_match('/^\+91[6-9][0-9]{9}$/D',$identifier)&&mv_auth_phone_enabled()){mv_auth_phone_schema();return q('SELECT u.id,u.pass FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[mv_auth_phone_index($identifier)])->fetch();}
+ if(preg_match('/^\+91[6-9][0-9]{9}$/D',$identifier)&&mv_auth_phone_crypto_ready()){mv_auth_phone_schema();return q('SELECT u.id,u.pass FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[mv_auth_phone_index($identifier)])->fetch();}
  return false;
 }
 function mv_auth_sms_send($phone,$code){
@@ -226,17 +282,17 @@ function mv_auth_signup_verified($in){
  $nm=is_string($in['name']??null)?trim($in['name']):'';if($nm===''||mb_strlen($nm)>40)err('Enter your name (max 40 characters).');
  $phone=mv_auth_phone($in['phone']??null);$dob=mv_auth_dob($in['dob']??null,$policy['min_age']);$pw=mv_auth_new_password($in['password']??null,$un,$phone);
  if(($in['consent']??null)!==true||($in['consent_version']??null)!==$policy['consent_version'])err('Review and accept the current terms and privacy notices.');
- $hash=password_hash($pw,PASSWORD_DEFAULT);$db->beginTransaction();
+ $hash=password_hash($pw,PASSWORD_DEFAULT);mv_auth_name_schema();$lock=mv_auth_name_lock();$db->beginTransaction();
  try{
  $grant=mv_auth_grant_lock($in['grant']??null,$phone,'signup');
- if(q('SELECT 1 FROM users WHERE username=?',[$un])->fetchColumn())err('That username was just taken.',409);
+ if(mv_auth_name_taken($un,0,false))err('That username was just taken.',409);
  if(q('SELECT 1 FROM mv_auth_phone_accounts WHERE phone_blind_idx=?',[mv_auth_phone_index($phone)])->fetchColumn())err('This number cannot be used for a new account. Try logging in or resetting your password.',409);
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,$hash]);$id=(int)$db->lastInsertId();
  q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,dob,verified_at) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$id,mv_auth_phone_index($phone),mv_auth_phone_box($phone),$dob]);
  q('INSERT INTO mv_auth_consents(user_id,consent_version,created,ip_hash) VALUES(?,?,UNIX_TIMESTAMP(),?)',[$id,$policy['consent_version'],mv_auth_digest('ip',$_SERVER['REMOTE_ADDR']??'')]);
  q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$token=mv_auth_issue($id);$db->commit();
- }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username or phone was just taken. Please review your details.',409);throw $e;}
- mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);return ['ok'=>1];
+ }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username or phone was just taken. Please review your details.',409);throw $e;}finally{mv_auth_name_unlock($lock);}
+ mv_auth_cache_del(mv_auth_cache_key($un));mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);return ['ok'=>1];
 }
 function mv_auth_reset_verified($in){
  global $db;mv_auth_phone_require();mv_auth_tokens_init();$phone=mv_auth_phone($in['phone']??null);rl('otp-reset-device:'.mv_auth_device(),5,600);

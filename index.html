@@ -360,6 +360,15 @@ async function api(a,d,f,signal){
 async function boot(){
  try{const r=await api('me');me=r.me;if(me){lastId=r.last_id;unread=r.unread;nu=r.nu||0;mr=r.mr||0}}catch{me=null}
  if(me){await retainStoryDrafts(me.id);shell()}else authView()}
+function mvUsernameRule(value){
+ if(!/^[a-z0-9_.]{3,20}$/.test(value))return 'Use 3–20 letters, numbers, underscores or periods.';
+ if(/^[_.]|[_.]$|[_.]{2}/.test(value))return 'Separators cannot be first, last or consecutive.';
+ if(/^[0-9]+$/.test(value))return 'Username must contain at least one letter.';
+ const norm=s=>s.replace(/rn/g,'m').replace(/[l1]/g,'i').replace(/0/g,'o').replace(/[_.]/g,'');
+ if(['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'].some(x=>norm(x)===norm(value)))return 'This username is reserved.';
+ if(/(?:fuck|shit|bitch|cunt)/i.test(value))return 'Choose a different username.';
+ return '';
+}
 let mvAuthLoading=null,mvAuthViewSequence=0;
 function mvLoadAuth(){
  if(mvAuthLoading)return mvAuthLoading;
@@ -432,6 +441,7 @@ async function profile(un,quiet){
  const k=rt,P_=$('#pane');if(!quiet)P_.innerHTML='<div class="empty"><div class="spin"></div></div>';
  let u;try{u=await api('profile&u='+encodeURIComponent(un))}catch(e){if(k===rt)P_.innerHTML=`<div class="empty">${E(e.message)}</div>`;return}
  if(k!==rt)return;
+ if(u.username!==un&&location.hash==='#/u/'+encodeURIComponent(un))history.replaceState(null,'','#/u/'+encodeURIComponent(u.username));
  curProf=u;
  const self=u.id==me.id,ok=u.can_view,j=new Date(u.joined*1000).toLocaleDateString([],{month:'short',year:'numeric'});
  const cnt=(n,lab,t)=>ok?`<a href="#/lists/${E(u.username)}/${t}"><b>${n}</b>${lab}</a>`:`<div><b>${n}</b>${lab}</div>`;
@@ -479,19 +489,21 @@ function myProfile(draft=null){
 function editUsername(draft=null){
  const original=me.username,account=me.id,generation=authGeneration,k=rt,pane=$('#pane');
  pane.innerHTML=mvEditHeader('Username','<button type="button" class="mv-edit-circle" id="unback" aria-label="Back">'+ic(BK)+'</button>','<button type="button" class="mv-edit-circle mv-un-done" id="undone" aria-label="Save username" disabled>'+ic(CHK)+'</button>')+
- '<section class="mv-edit-scroll"><div class="mv-edit-content mv-un-content"><div class="mv-edit-section-heading"><h2>Change your username</h2><p>Choose a unique username so friends can find and mention you.</p></div><form class="mv-un-form" id="mv-un-form"><label class="mv-edit-label" for="uninput">Username</label><div class="mv-un-field" id="mv-un-field"><span class="mv-un-prefix" aria-hidden="true">@</span><input id="uninput" maxlength="20" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-describedby="unstatus mv-un-rules"><button class="mv-un-clear" id="unclip" type="button" aria-label="Clear username" hidden>'+ic('<path d="m6 6 12 12M18 6 6 18"/>')+'</button><span id="unicon" aria-hidden="true"></span></div><div class="mv-un-status-row"><p id="unstatus" role="status" aria-live="polite"></p><button type="button" id="unretry" class="mv-un-retry" hidden>Retry</button></div><p id="mv-un-rules" class="mv-edit-help">3–20 characters. Use letters, numbers, underscores or periods.</p><p class="mv-un-note">'+ic('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7h.01"/>')+'<span>Your followers, posts and messages stay the same. Your profile link will change when you save a new username.</span></p></form></div></section>';
+ '<section class="mv-edit-scroll"><div class="mv-edit-content mv-un-content"><div class="mv-edit-section-heading"><h2>Change your username</h2><p>Choose a unique username so friends can find and mention you.</p></div><form class="mv-un-form" id="mv-un-form"><label class="mv-edit-label" for="uninput">Username</label><div class="mv-un-field" id="mv-un-field"><span class="mv-un-prefix" aria-hidden="true">@</span><input id="uninput" maxlength="20" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-describedby="unstatus mv-un-rules"><button class="mv-un-clear" id="unclip" type="button" aria-label="Clear username" hidden>'+ic('<path d="m6 6 12 12M18 6 6 18"/>')+'</button><span id="unicon" aria-hidden="true"></span></div><div class="mv-un-status-row"><p id="unstatus" role="status" aria-live="polite"></p><button type="button" id="unretry" class="mv-un-retry" hidden>Retry</button></div><div id="mv-un-suggestions" class="mv-un-suggestions"></div><p id="mv-un-rules" class="mv-edit-help">3–20 characters. Use letters, numbers, underscores or periods. You can change your username once every 14 days.</p><p class="mv-un-note">'+ic('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7h.01"/>')+'<span>Your followers, posts and messages stay the same. Your previous profile link will redirect for 30 days.</span></p></form></div></section>';
  const input=$('#uninput'),done=$('#undone'),status=$('#unstatus'),icon=$('#unicon'),field=$('#mv-un-field'),clear=$('#unclip'),retry=$('#unretry'),back=$('#unback');input.value=original;
- let timer=0,seq=0,controller=null,available='',busy=false;
+ let timer=0,seq=0,controller=null,available='',busy=false;const cache=new Map(),suggest=$('#mv-un-suggestions');
  const alive=()=>rt===k&&me?.id===account&&authGeneration===generation&&input.isConnected;
  const paint=(kind,msg)=>{status.className=kind;status.textContent=msg;field.dataset.state=kind;icon.className=kind;icon.innerHTML=kind==='good'?ic(CHK):kind==='bad'?ic('<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>'):kind==='checking'?'<span class="mv-un-spinner"></span>':'';
  input.setAttribute('aria-invalid',String(kind==='bad'));clear.hidden=!input.value||busy||!!kind;retry.hidden=kind!=='retry';done.disabled=busy||available!==input.value||!available;back.disabled=busy;};
- const check=()=>{clearTimeout(timer);controller?.abort();const n=++seq;available='';const value=input.value;
+ const check=()=>{clearTimeout(timer);controller?.abort();const n=++seq;available='';suggest.replaceChildren();const value=input.value;
  if(value===original)return paint('','Current username');
  if(!value)return paint('','Enter a new username');
- if(!/^[a-z0-9_.]{3,20}$/.test(value))return paint('bad','Use 3–20 valid characters.');
+ const reason=mvUsernameRule(value);if(reason)return paint('bad',reason);
+ const apply=r=>{if(r.status==='available'){available=value;paint('good','Username is available')}else paint(r.status==='cooldown'?'':'bad',r.reason||'Username is unavailable');suggest.replaceChildren();for(const name of r.suggestions||[]){const b=document.createElement('button');b.type='button';b.textContent='@'+name;b.onclick=()=>{input.value=name;check()};suggest.append(b)}};
+ const entry=cache.get(value);if(entry&&Date.now()-entry.at<10000)return apply(entry.result);
  paint('checking','Checking availability…');timer=setTimeout(async()=>{controller=new AbortController();try{const r=await api('username_check&username='+encodeURIComponent(value),null,null,controller.signal);if(!alive()||n!==seq||value!==input.value)return;
- if(r.status==='available'){available=value;paint('good','Username is available')}else paint('bad',r.status==='taken'?'This username is already taken.':'Username is unavailable');
- }catch(e){if(alive()&&n===seq)paint('retry','Could not check availability. Please retry.')}},220)};
+ cache.set(value,{at:Date.now(),result:r});apply(r);
+ }catch(e){if(alive()&&n===seq)paint('retry',e.status===429?'Slow down a little…':'Could not check availability. Please retry.')}},150)};
  input.oninput=()=>{const pos=input.selectionStart;input.value=input.value.toLowerCase();input.setSelectionRange(pos,pos);check()};
  clear.onclick=()=>{input.value='';input.focus();check()};retry.onclick=check;
  back.onclick=()=>{if(busy)return;seq++;clearTimeout(timer);controller?.abort();myProfile(draft)};

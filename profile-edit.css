@@ -37,3 +37,6 @@ textarea.mv-edit-input{min-height:94px;resize:vertical;line-height:1.45}.mv-edit
 .mv-edit-header :focus-visible,.mv-edit-content button:focus-visible,.mv-edit-content summary:focus-visible{outline:2px solid var(--ac);outline-offset:3px}
 @media(min-width:760px){.mv-edit-header{padding-inline:24px}.mv-edit-scroll{padding-inline:28px}}@media(max-width:350px){.mv-edit-scroll{padding-inline:12px}.mv-edit-header{padding-inline:12px}.mv-un-field{gap:4px;padding-inline:10px}.mv-username-row{gap:8px;padding:12px}.mv-edit-row-symbol{width:34px;height:34px}}
 @media(prefers-reduced-motion:reduce){.mv-edit-circle,.mv-un-field{transition:none}.mv-un-spinner{animation:none}}
+
+.mv-un-suggestions{display:flex;gap:6px;flex-wrap:wrap}.mv-un-suggestions:empty{display:none}.mv-un-suggestions button{min-height:44px;padding:8px 12px;border:1px solid var(--bd);border-radius:12px;background:var(--bg2);font-size:14px;color:var(--tx);cursor:pointer}
+#unicon.good svg{stroke-dasharray:30;animation:mv-un-check .22s ease-out both}@keyframes mv-un-check{from{stroke-dashoffset:30}to{stroke-dashoffset:0}}@media(prefers-reduced-motion:reduce){#unicon.good svg{animation:none}}
