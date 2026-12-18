@@ -154,7 +154,7 @@ function mv_native_login($in,$signup){
  else{rl('lg:'.$ip,40,600);rl('lu:'.$un,12,600);}
  mv_native_schema();
  // Verify expensive hash outside the row lock, then compare the exact verified hash under lock.
- $row=$signup||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un)?null:q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch();
+ $row=$signup?null:mv_auth_login_row($un);
  if(!$signup)mv_auth_verify_login($row,$pw);
  $newHash=$signup?password_hash($pw,PASSWORD_DEFAULT):null;
  $db->beginTransaction();
@@ -198,7 +198,8 @@ function mv_native_access($header,$expected){
  if(!$uid)err('Sign in required',401);mv_native_account($expected,$uid);return $uid;
 }
 function mv_native_dispatch($a,$in,$server){
- if($a==='m_login'||$a==='m_signup')out(mv_native_login($in,$a==='m_signup'));
+ if($a==='m_signup')err('Create your account on the Mayuric website with verified phone signup.',426);
+ if($a==='m_login')out(mv_native_login($in,false));
  if($a==='m_refresh'||$a==='m_logout')out(mv_native_refresh($in['refresh_token']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null,$a==='m_logout'));
  $uid=mv_native_access($server['HTTP_AUTHORIZATION']??null,$server['HTTP_X_MAYURIC_ACCOUNT']??null);
  if(str_starts_with($a,'p_'))mv_native_account($server['HTTP_X_POSTS_ACCOUNT']??null,$uid);

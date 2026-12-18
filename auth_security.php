@@ -100,3 +100,159 @@ function mv_auth_device(){
  if(!is_string($value)||!preg_match('/^[a-f0-9]{64}$/D',$value)){$value=bin2hex(random_bytes(32));mv_auth_cookie('mv_auth_device',$value,time()+31536000,true);}
  return hash('sha256',$value);
 }
+
+// M1 phone verification. Keys and provider credentials are supplied only by protected config.php.
+function mv_auth_phone_enabled(){
+ if(!defined('MV_AUTH_PHONE_ENABLED')||MV_AUTH_PHONE_ENABLED!==true||!defined('MV_AUTH_MASTER_KEY')||!is_string(MV_AUTH_MASTER_KEY)||!preg_match('/^[a-f0-9]{64}$/D',MV_AUTH_MASTER_KEY)||!function_exists('sodium_crypto_secretbox'))return false;
+ if(defined('APP_ENV')&&APP_ENV==='dev'&&defined('MV_AUTH_SMS_LOG'))return true;
+ return defined('MV_AUTH_SMS_PROVIDER')&&MV_AUTH_SMS_PROVIDER==='msg91'&&defined('MV_AUTH_MSG91_KEY')&&is_string(MV_AUTH_MSG91_KEY)&&MV_AUTH_MSG91_KEY!==''&&defined('MV_AUTH_MSG91_TEMPLATE')&&is_string(MV_AUTH_MSG91_TEMPLATE)&&MV_AUTH_MSG91_TEMPLATE!==''&&function_exists('curl_init');
+}
+function mv_auth_policy(){
+ $urls=[];foreach(['terms'=>'MV_AUTH_TERMS_URL','privacy'=>'MV_AUTH_PRIVACY_URL','guidelines'=>'MV_AUTH_GUIDELINES_URL'] as $k=>$c){$v=defined($c)?constant($c):'';$urls[$k]=is_string($v)&&filter_var($v,FILTER_VALIDATE_URL)&&strtolower((string)parse_url($v,PHP_URL_SCHEME))==='https'?$v:'';}
+ $version=defined('MV_AUTH_CONSENT_VERSION')&&is_string(MV_AUTH_CONSENT_VERSION)&&preg_match('/^[a-zA-Z0-9_.-]{1,40}$/D',MV_AUTH_CONSENT_VERSION)?MV_AUTH_CONSENT_VERSION:'';
+ $age=defined('MIN_AGE')?max(18,min(120,(int)MIN_AGE)):18;
+ return ['phone_enabled'=>mv_auth_phone_enabled(),'signup_enabled'=>mv_auth_phone_enabled()&&$version!==''&&!in_array('', $urls,true),'consent_version'=>$version,'urls'=>$urls,'min_age'=>$age,'countries'=>['+91']];
+}
+function mv_auth_key($context){return hash_hmac('sha256','mayuric-auth-v1:'.$context,hex2bin(MV_AUTH_MASTER_KEY),true);}
+function mv_auth_digest($context,$value){return hash_hmac('sha256',$value,mv_auth_key($context));}
+function mv_auth_phone($v){if(!is_string($v)||!preg_match('/^\+91[6-9][0-9]{9}$/D',$v))err('Enter a valid 10-digit Indian mobile number.');return $v;}
+function mv_auth_phone_index($v){return mv_auth_digest('phone-index',$v);}
+function mv_auth_phone_box($v){$nonce=random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);return base64_encode($nonce.sodium_crypto_secretbox($v,$nonce,mv_auth_key('phone-encryption')));}
+function mv_auth_phone_schema(){
+ static $ready=false;if($ready)return;
+ try{q('SELECT grant_hash FROM mv_auth_otp_requests LIMIT 0');q('SELECT phone_blind_idx FROM mv_auth_phone_accounts LIMIT 0');q('SELECT consent_version FROM mv_auth_consents LIMIT 0');}
+ catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;
+ q('CREATE TABLE IF NOT EXISTS mv_auth_otp_requests(id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,purpose VARCHAR(12) NOT NULL,phone_blind_idx CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,code_hmac CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,device_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,ip_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,pow_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,max_attempts TINYINT UNSIGNED NOT NULL DEFAULT 5,expires BIGINT UNSIGNED NOT NULL,created BIGINT UNSIGNED NOT NULL,delivery TINYINT UNSIGNED NOT NULL DEFAULT 0,verified_at BIGINT UNSIGNED NULL,consumed_at BIGINT UNSIGNED NULL,grant_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL UNIQUE,grant_expires BIGINT UNSIGNED NULL,KEY phone_created(phone_blind_idx,created),KEY expiry(expires)) ENGINE=InnoDB');
+ q('CREATE TABLE IF NOT EXISTS mv_auth_phone_accounts(user_id BIGINT UNSIGNED PRIMARY KEY,phone_blind_idx CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,phone_box VARBINARY(256) NOT NULL,dob DATE NULL,verified_at BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB');
+ q('CREATE TABLE IF NOT EXISTS mv_auth_consents(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,consent_version VARCHAR(40) NOT NULL,created BIGINT UNSIGNED NOT NULL,ip_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,KEY user_id(user_id)) ENGINE=InnoDB');
+ }
+ $ready=true;
+}
+function mv_auth_phone_require(){if(!mv_auth_phone_enabled())err('Phone verification is temporarily unavailable. Please try again later.',503);mv_auth_phone_schema();}
+function mv_auth_login_row($identifier){
+ if(preg_match('/^[a-z0-9_.]{3,20}$/D',$identifier))return q('SELECT id,pass FROM users WHERE username=?',[$identifier])->fetch();
+ if(preg_match('/^\+91[6-9][0-9]{9}$/D',$identifier)&&mv_auth_phone_enabled()){mv_auth_phone_schema();return q('SELECT u.id,u.pass FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[mv_auth_phone_index($identifier)])->fetch();}
+ return false;
+}
+function mv_auth_sms_send($phone,$code){
+ if(defined('APP_ENV')&&APP_ENV==='dev'&&defined('MV_AUTH_SMS_LOG')){
+  $file=MV_AUTH_SMS_LOG;$dir=is_string($file)?realpath(dirname($file)):false;$root=realpath(__DIR__);$web=realpath($_SERVER['DOCUMENT_ROOT']??__DIR__);
+  if(!$dir||!$root||!$web||$dir===$root||$dir===$web||str_starts_with($dir,$root.DIRECTORY_SEPARATOR)||str_starts_with($dir,$web.DIRECTORY_SEPARATOR)||is_link($file))return false;
+  $old=umask(0077);try{return file_put_contents($file,json_encode(['phone'=>$phone,'code'=>$code],JSON_THROW_ON_ERROR)."\n",FILE_APPEND|LOCK_EX)!==false;}finally{umask($old);}
+ }
+ $var=defined('MV_AUTH_MSG91_VARIABLE')&&is_string(MV_AUTH_MSG91_VARIABLE)&&preg_match('/^[A-Za-z][A-Za-z0-9_]{0,30}$/D',MV_AUTH_MSG91_VARIABLE)?MV_AUTH_MSG91_VARIABLE:'OTP';
+ if($var==='mobiles')return false;
+ $payload=['template_id'=>MV_AUTH_MSG91_TEMPLATE,'short_url'=>'0','recipients'=>[['mobiles'=>substr($phone,1),$var=>$code]]];
+ $ch=curl_init('https://control.msg91.com/api/v5/flow');
+ curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>json_encode($payload,JSON_THROW_ON_ERROR),CURLOPT_HTTPHEADER=>['accept: application/json','content-type: application/json','authkey: '.MV_AUTH_MSG91_KEY],CURLOPT_RETURNTRANSFER=>true,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_CONNECTTIMEOUT_MS=>800,CURLOPT_TIMEOUT_MS=>1800,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2]);
+ $response=curl_exec($ch);$status=curl_getinfo($ch,CURLINFO_RESPONSE_CODE);curl_close($ch);
+ $data=is_string($response)?json_decode($response,true):null;return $status===200&&is_array($data)&&($data['type']??null)==='success';
+}
+function mv_auth_otp_purpose($v){if(!in_array($v,['signup','reset','attach'],true))err('Invalid verification purpose');return $v;}
+function mv_auth_otp_challenge($purpose){
+ $purpose=mv_auth_otp_purpose($purpose);$device=mv_auth_device();rl('otp-pow-ip:'.($_SERVER['REMOTE_ADDR']??''),30,600);rl('otp-pow-device:'.$device,20,600);
+ $seed=bin2hex(random_bytes(16));$expires=time()+180;$payload=$seed.'.'.$expires;
+ return ['challenge'=>$payload.'.'.mv_auth_digest('pow',$purpose.'|'.$device.'|'.$payload),'difficulty'=>14];
+}
+function mv_auth_otp_proof($challenge,$nonce,$purpose,$device){
+ if(!is_string($challenge)||!preg_match('/^([a-f0-9]{32})\.([0-9]{10})\.([a-f0-9]{64})$/D',$challenge,$m)||!is_string($nonce)||!preg_match('/^[0-9]{1,10}$/D',$nonce))err('Verification challenge expired. Please retry.');
+ $payload=$m[1].'.'.$m[2];if((int)$m[2]<time()||(int)$m[2]>time()+180||!hash_equals(mv_auth_digest('pow',$purpose.'|'.$device.'|'.$payload),$m[3]))err('Verification challenge expired. Please retry.');
+ $hash=hash('sha256',$challenge.':'.$nonce);if(!preg_match('/^000[0-3]/D',$hash))err('Verification challenge not solved.');
+ return hash('sha256',$challenge);
+}
+function mv_auth_otp_send($in,$uid){
+ $purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
+ if(!empty($in['website']))err('Unable to send verification code.');
+ $phone=mv_auth_phone($in['phone']??null);$blind=mv_auth_phone_index($phone);$device=mv_auth_device();
+ $pow=mv_auth_otp_proof($in['challenge']??null,$in['nonce']??null,$purpose,$device);
+ $ip=mv_auth_digest('ip',$_SERVER['REMOTE_ADDR']??'');$prefix=mv_auth_digest('prefix',substr($phone,0,6));
+ rl('otp-number-hour:'.$blind,4,3600);rl('otp-number-day:'.$blind,8,86400);rl('otp-ip-hour:'.$ip,12,3600);rl('otp-ip-day:'.$ip,30,86400);rl('otp-device-hour:'.$device,8,3600);rl('otp-device-day:'.$device,20,86400);rl('otp-prefix:'.$prefix,40,3600);
+ $cap=defined('MV_AUTH_SMS_HOURLY_CAP')?max(1,min(1000,(int)MV_AUTH_SMS_HOURLY_CAP)):100;
+ rl('otp-global-hour',$cap,3600);
+ if(q('SELECT 1 FROM mv_auth_otp_requests WHERE pow_hash=?',[$pow])->fetchColumn())err('Verification challenge already used.');
+ $recent=q('SELECT COUNT(*) n,MAX(created) last FROM mv_auth_otp_requests WHERE phone_blind_idx=? AND created>UNIX_TIMESTAMP()-3600',[$blind])->fetch();
+ $wait=min(120,30*(1+max(0,(int)$recent['n']-1)));$elapsed=time()-(int)$recent['last'];if($recent['last']&&$elapsed<$wait){header('Retry-After: '.($wait-$elapsed));err('Please wait before requesting another code.',429);}
+ rl('otp-cooldown:'.$blind,1,30);
+ $id=bin2hex(random_bytes(16));$code=str_pad((string)random_int(0,999999),6,'0',STR_PAD_LEFT);$h=mv_auth_digest('otp-code',$id.'|'.$code);
+ q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,expires,created) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()+300,UNIX_TIMESTAMP())',[$id,$purpose,$blind,$h,$device,$ip,$pow]);
+ $beg=hrtime(true);
+ $eligible=$purpose!=='reset'||(bool)q('SELECT 1 FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[$blind])->fetchColumn();
+ $delivered=false;try{if($eligible)$delivered=mv_auth_sms_send($phone,$code);}catch(Throwable $e){error_log('Mayuric OTP transport failed');}
+ unset($code);if($delivered){q('UPDATE mv_auth_otp_requests SET delivery=1 WHERE id=?',[$id]);q('UPDATE mv_auth_otp_requests SET expires=0,grant_expires=0 WHERE phone_blind_idx=? AND purpose=? AND device_hash=? AND id<>? AND consumed_at IS NULL',[$blind,$purpose,$device,$id]);}
+ if($purpose==='reset')usleep((int)max(0,2000000-(hrtime(true)-$beg)/1000));
+ elseif(!$delivered)err('Could not send a verification code. Please try again later.',503);
+ if(random_int(1,20)===1)q('DELETE FROM mv_auth_otp_requests WHERE created<UNIX_TIMESTAMP()-86400 ORDER BY created LIMIT 100');
+ return ['request_id'=>$id,'resend_after'=>min(120,30*(1+(int)$recent['n'])),'message'=>$purpose==='reset'?"If an account matches, we've sent a code.":'Verification code requested.'];
+}
+function mv_auth_otp_verify($in,$uid){
+ global $db;$id=$in['request_id']??null;$code=$in['code']??null;$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
+ if(!is_string($id)||!preg_match('/^[a-f0-9]{32}$/D',$id)||!is_string($code)||!preg_match('/^[0-9]{6}$/D',$code))err('Enter the six-digit code.');
+ $device=mv_auth_device();rl('otp-verify-device:'.$device,30,600);rl('otp-verify-ip:'.($_SERVER['REMOTE_ADDR']??''),60,600);
+ $db->beginTransaction();$r=q('SELECT * FROM mv_auth_otp_requests WHERE id=? FOR UPDATE',[$id])->fetch();
+ if(!$r||$r['device_hash']!==$device||$r['purpose']!==$purpose||$r['verified_at']!==null||$r['consumed_at']!==null||(int)$r['expires']<=time()||(int)$r['attempts']>=(int)$r['max_attempts'])err('Code expired or invalid. Request a new code.',400);
+ $matched=hash_equals($r['code_hmac'],mv_auth_digest('otp-code',$id.'|'.$code));if(!$matched||!(int)$r['delivery']){
+  $left=max(0,(int)$r['max_attempts']-(int)$r['attempts']-1);q('UPDATE mv_auth_otp_requests SET attempts=attempts+1 WHERE id=?',[$id]);$db->commit();err($left?'That code is wrong. '.$left.' tries left.':'Too many attempts. Request a new code.',400);
+ }
+ $grant=bin2hex(random_bytes(32));q('UPDATE mv_auth_otp_requests SET verified_at=UNIX_TIMESTAMP(),grant_hash=?,grant_expires=UNIX_TIMESTAMP()+? WHERE id=?',[hash('sha256',$grant),$purpose==='reset'?600:900,$id]);$db->commit();return ['grant'=>$grant,'expires_in'=>$purpose==='reset'?600:900];
+}
+function mv_auth_grant_lock($grant,$phone,$purpose){
+ if(!is_string($grant)||!preg_match('/^[a-f0-9]{64}$/D',$grant))err('Verify your phone first.',403);
+ $r=q('SELECT * FROM mv_auth_otp_requests WHERE grant_hash=? FOR UPDATE',[hash('sha256',$grant)])->fetch();
+ if(!$r||$r['purpose']!==$purpose||$r['device_hash']!==mv_auth_device()||$r['phone_blind_idx']!==mv_auth_phone_index($phone)||$r['verified_at']===null||$r['consumed_at']!==null||(int)$r['grant_expires']<=time())err('Phone verification expired. Please verify again.',403);
+ return $r;
+}
+function mv_auth_unique_username(){
+ return (bool)q("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND NON_UNIQUE=0 GROUP BY INDEX_NAME HAVING COUNT(*)=1 AND MAX(COLUMN_NAME)='username' AND MAX(COALESCE(SUB_PART,0))=0")->fetchColumn();
+}
+function mv_auth_new_password($value,$username,$phone=''){
+ $pw=mv_auth_password($value,true);$lower=strtolower($pw);
+ if(!preg_match('/[a-z]/i',$pw)||!preg_match('/[0-9]/',$pw)||in_array($lower,['password','password123','12345678','qwerty123','admin123','letmein123','welcome123','mayuric123','iloveyou','123456789'],true))err('Use a stronger password with letters and numbers.');
+ if(($username!==''&&str_contains($lower,strtolower($username)))||($phone!==''&&str_contains($lower,substr($phone,-10))))err('Password must not contain your username or phone number.');
+ return $pw;
+}
+function mv_auth_dob($v,$age){
+ if(!is_string($v)||!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$v))err('Enter your date of birth.');
+ $d=DateTimeImmutable::createFromFormat('!Y-m-d',$v,new DateTimeZone('UTC'));$now=new DateTimeImmutable('today',new DateTimeZone('UTC'));
+ if(!$d||$d->format('Y-m-d')!==$v||$d>$now||$d->diff($now)->y>120)err('Enter a valid date of birth.');
+ if($d->diff($now)->y<$age)err('Mayuric is currently available to people aged '.$age.' and older.');
+ return $v;
+}
+function mv_auth_signup_verified($in){
+ global $db;
+ $policy=mv_auth_policy();if(!$policy['signup_enabled'])err('Account creation is temporarily unavailable. Please try again later.',503);
+ mv_auth_phone_schema();mv_auth_tokens_init();if(!mv_auth_unique_username())err('Account creation temporarily unavailable.',503);
+ $un=$in['username']??null;if(($reason=mv_auth_username_rule($un))!==null)err($reason);
+ $nm=is_string($in['name']??null)?trim($in['name']):'';if($nm===''||mb_strlen($nm)>40)err('Enter your name (max 40 characters).');
+ $phone=mv_auth_phone($in['phone']??null);$dob=mv_auth_dob($in['dob']??null,$policy['min_age']);$pw=mv_auth_new_password($in['password']??null,$un,$phone);
+ if(($in['consent']??null)!==true||($in['consent_version']??null)!==$policy['consent_version'])err('Review and accept the current terms and privacy notices.');
+ $hash=password_hash($pw,PASSWORD_DEFAULT);$db->beginTransaction();
+ try{
+ $grant=mv_auth_grant_lock($in['grant']??null,$phone,'signup');
+ if(q('SELECT 1 FROM users WHERE username=?',[$un])->fetchColumn())err('That username was just taken.',409);
+ if(q('SELECT 1 FROM mv_auth_phone_accounts WHERE phone_blind_idx=?',[mv_auth_phone_index($phone)])->fetchColumn())err('This number cannot be used for a new account. Try logging in or resetting your password.',409);
+ q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,$hash]);$id=(int)$db->lastInsertId();
+ q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,dob,verified_at) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$id,mv_auth_phone_index($phone),mv_auth_phone_box($phone),$dob]);
+ q('INSERT INTO mv_auth_consents(user_id,consent_version,created,ip_hash) VALUES(?,?,UNIX_TIMESTAMP(),?)',[$id,$policy['consent_version'],mv_auth_digest('ip',$_SERVER['REMOTE_ADDR']??'')]);
+ q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$token=mv_auth_issue($id);$db->commit();
+ }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username or phone was just taken. Please review your details.',409);throw $e;}
+ mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);return ['ok'=>1];
+}
+function mv_auth_reset_verified($in){
+ global $db;mv_auth_phone_require();mv_auth_tokens_init();$phone=mv_auth_phone($in['phone']??null);rl('otp-reset-device:'.mv_auth_device(),5,600);
+ $db->beginTransaction();$grant=mv_auth_grant_lock($in['grant']??null,$phone,'reset');
+ $u=q('SELECT u.id,u.username,u.pass FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=? FOR UPDATE',[mv_auth_phone_index($phone)])->fetch();
+ if(!$u)err('Unable to reset your password.',403);
+ $pw=mv_auth_new_password($in['password']??null,$u['username'],$phone);if(password_verify($pw,$u['pass']))err('Choose a password different from your current password.');
+ q('UPDATE users SET pass=? WHERE id=?',[password_hash($pw,PASSWORD_DEFAULT),$u['id']]);q('DELETE FROM tokens WHERE user_id=?',[$u['id']]);
+ q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE phone_blind_idx=? AND purpose="reset" AND consumed_at IS NULL',[$grant['phone_blind_idx']]);
+ $token=mv_auth_issue($u['id']);$db->commit();mv_auth_bind($u['id'],$token);mv_auth_cookie('mv_chat_grant','',1,true);
+ try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$u['id']]);}catch(Throwable $e){}return ['ok'=>1];
+}
+function mv_auth_attach_verified($in,$uid){
+ global $db;if(!$uid)err('Please log in',401);mv_auth_phone_require();$phone=mv_auth_phone($in['phone']??null);$password=mv_auth_password($in['password']??null);rl('otp-attach:'.$uid,5,600);
+ $db->beginTransaction();$grant=mv_auth_grant_lock($in['grant']??null,$phone,'attach');$hash=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
+ if(!is_string($hash)||!password_verify($password,$hash))err('Current password is incorrect.',403);
+ if(q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn())err('Your account already has a verified phone.',409);
+ try{q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,verified_at) VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,mv_auth_phone_index($phone),mv_auth_phone_box($phone)]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('This number cannot be used.',409);throw $e;}
+ q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$db->commit();return ['ok'=>1];
+}

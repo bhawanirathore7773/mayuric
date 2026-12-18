@@ -75,10 +75,10 @@ class AuthHTTP(unittest.TestCase):
         self.assertEqual(request("logout",{},{"Cookie":cookie},native=False)[0],200)
     def test_02_signup_and_logout(self):
         creds={"username":"native_signup","name":"Native Test","password":PASSWORD}
-        status,a,_=request("m_signup",creds)
+        self.assertEqual(request("m_signup",creds)[0],426)
+        status,a,_=request("m_login",{"username":"e2e_outsider","password":PASSWORD})
         self.assertEqual(status,200)
-        self.assertEqual(request("m_signup",creds)[0],409)
-        self.assertEqual(request("me",headers=bearer(a))[1]["me"]["username"],"native_signup")
+        self.assertEqual(request("me",headers=bearer(a))[1]["me"]["username"],"e2e_outsider")
         body,headers=refresh(a)
         self.assertEqual(request("m_logout",body,headers)[0],200)
         self.assertEqual(request("m_logout",body,headers)[0],200)

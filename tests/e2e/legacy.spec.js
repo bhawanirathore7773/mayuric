@@ -18,7 +18,8 @@ async function call(ctx,a,{data,params={},status=200,multipart,headers={},accoun
 const json=async(c,a,o)=> (await call(c,a,o)).json();
 async function fresh(browser){
  const c=await browser.newContext({baseURL:base}),username='reg_'+key().slice(0,12);
- await call(c,'signup',{data:{username,name:username,password}});
+ require('node:child_process').execFileSync('php',[require('node:path').join(__dirname,'fixture.php'),'auth-account',username]);
+ await call(c,'login',{data:{username,password}});
  const me=(await json(c,'me')).me;return {c,id:Number(me.id),username};
 }
 async function image(page){return Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').fillRect(0,0,64,64);return c.toDataURL('image/png').split(',')[1]}),'base64')}

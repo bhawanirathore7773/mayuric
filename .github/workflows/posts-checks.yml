@@ -196,6 +196,14 @@ jobs:
           <?php
           define('DB_HOST','127.0.0.1');
           define('MV_PUBLIC_BASE_URL','https://preview.example.test/');
+          define('MV_AUTH_PHONE_ENABLED',true);
+          define('APP_ENV','dev');
+          define('MV_AUTH_MASTER_KEY',hash('sha256','mayuric disposable CI only key'));
+          define('MV_AUTH_SMS_LOG',dirname(__DIR__).'/mayuric-private/otp-test.log');
+          define('MV_AUTH_CONSENT_VERSION','test-v1');
+          define('MV_AUTH_TERMS_URL','https://preview.example.test/terms');
+          define('MV_AUTH_PRIVACY_URL','https://preview.example.test/privacy');
+          define('MV_AUTH_GUIDELINES_URL','https://preview.example.test/guidelines');
           define('DB_NAME','mayuric_e2e');
           define('DB_USER','root');
           define('DB_PASS','ci_disposable_only');

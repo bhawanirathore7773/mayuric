@@ -233,19 +233,22 @@ function seen_t($w){global $uid;return (int)q('SELECT COALESCE(UNIX_TIMESTAMP(MA
 function deliv($w){global $uid;return (int)lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('SELECT COALESCE(MAX(id),0) FROM messages WHERE sender_id=? AND receiver_id=? AND (delivered_at IS NOT NULL OR read_at IS NOT NULL)',[$uid,$w])->fetchColumn());}
 function touch_seen(){global $uid;q('UPDATE users SET last_seen=NOW() WHERE id=? AND (last_seen IS NULL OR last_seen<NOW()-INTERVAL 5 SECOND)',[$uid]);}
 if($a==='signup'){
- rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);
- $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$nm=is_string($in['name']??null)?trim($in['name']):'';$pw=mv_auth_password($in['password']??null,true);
- if(($reason=mv_auth_username_rule($un))!==null)err($reason);
- if($nm===''||mb_strlen($nm)>40)err('Enter your name (max 40 characters)');
- if(q('SELECT 1 FROM users WHERE username=?',[$un])->fetch())err('Username already taken');
- try{q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,password_hash($pw,PASSWORD_DEFAULT)]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('That username was just taken.',409);throw $e;}
- $nid=(int)$db->lastInsertId();try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$nid]);}catch(Throwable $e){}start($nid);out(['ok'=>1]);
+ rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);out(mv_auth_signup_verified($in));
+}
+if($a==='auth_config'){if($post)err('GET required',405);out(mv_auth_policy());}
+if(in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify','auth_password_reset','auth_phone_attach'],true)){
+ if(!$post)err('POST required',405);mv_auth_phone_require();
+ if($a==='auth_otp_challenge'){if(($in['purpose']??null)==='attach'&&!$uid)err('Please log in',401);out(mv_auth_otp_challenge($in['purpose']??null));}
+ if($a==='auth_otp_send')out(mv_auth_otp_send($in,$uid));
+ if($a==='auth_otp_verify')out(mv_auth_otp_verify($in,$uid));
+ if($a==='auth_password_reset')out(mv_auth_reset_verified($in));
+ out(mv_auth_attach_verified($in,$uid));
 }
 if($a==='login'){
  $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null);
  $ip=$_SERVER['REMOTE_ADDR']??'';
  rl('lg:'.$ip,40,600);rl('lu:'.substr($un,0,80),12,600);rl('lgdevice:'.mv_auth_device(),30,600);rl('lgglobal',1000,60);
- $r=preg_match('/^[a-z0-9_.]{3,20}$/D',$un)?q('SELECT id,pass FROM users WHERE username=?',[$un])->fetch():false;
+ $r=mv_auth_login_row($un);
  mv_auth_verify_login($r,$pw);start($r['id'],$r['pass']);out(['ok'=>1]);
 }
 if($a==='auth_user_check'){
@@ -272,6 +275,7 @@ switch($a){
 case 'me':
  $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
  if(!$m)out(['me'=>null]);
+ $m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if($m['phone_available']){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
  touch_seen();
  out(['me'=>$m,'last_id'=>(int)q('SELECT COALESCE(MAX(id),0) FROM messages WHERE receiver_id=?',[$uid])->fetchColumn(),'unread'=>unread(),'nu'=>nunread(),'mr'=>mreq_count()]);
 case 'profile':

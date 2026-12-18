@@ -4,6 +4,10 @@ if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if(getenv('MV_E2E_CONFIRM')!=='DISPOSABLE_CI'||getenv('CI')!=='true')throw new RuntimeException('CI only');
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
 
+if(($argv[1]??'')==='auth-account'){
+ $un=$argv[2]??'';if(!preg_match('/^reg_[a-f0-9]{12}$/D',$un))throw new RuntimeException('Invalid test account');
+ $db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)')->execute([$un,$un,password_hash('Disposable!123',PASSWORD_DEFAULT)]);exit;
+}
 if(($argv[1]??'')==='navigation-accounts'){
  $suffix=$argv[2]??'';if(!preg_match('/^[a-f0-9]{10}$/D',$suffix))throw new RuntimeException('Invalid navigation fixture');
  $db->beginTransaction();
