@@ -23,6 +23,23 @@ async function fresh(browser){
  const me=(await json(c,'me')).me;return {c,id:Number(me.id),username};
 }
 async function image(page){return Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').fillRect(0,0,64,64);return c.toDataURL('image/png').split(',')[1]}),'base64')}
+test('auth controls expose password visibility, ASCII validation and responsive wizard progress',async({page})=>{
+ await page.goto('/');
+ const toggle=page.getByRole('button',{name:'Show password',exact:true}),pass=page.locator('#authpass');
+ await pass.fill('Temporary!123');await expect(pass).toHaveAttribute('type','password');
+ await toggle.click();await expect(pass).toHaveAttribute('type','text');await expect(toggle).toHaveAttribute('aria-pressed','true');await expect(toggle).toHaveAccessibleName('Hide password');
+ await toggle.click();await expect(pass).toHaveAttribute('type','password');
+ await page.getByRole('button',{name:'Create new account'}).click();
+ await expect(page.getByRole('progressbar',{name:'Progress'})).toHaveAttribute('aria-valuenow','1');
+ const input=page.locator('#wiz-user'),status=page.locator('#wiz-name-state');
+ await input.fill('Kumar');await expect(status).toContainText('ASCII');await expect(input).toHaveValue('Kumar');
+ await input.fill('12.34');await expect(status).toContainText('at least one letter');
+ await input.fill('4dm1n');await expect(status).toContainText('reserved');
+ await input.fill('mayuric_support');await expect(status).toContainText('reserved');
+ await page.setViewportSize({width:320,height:640});
+ expect(await page.locator('.mv-auth-shell').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+ await page.getByRole('button',{name:'Back to login'}).click();await expect(page.getByRole('heading',{name:'Welcome back'})).toBeVisible();
+});
 test('login authenticates only and username availability is public and read-only',async({browser})=>{
  const c=await browser.newContext({baseURL:base});const username='unknown_'+key().slice(0,8);
  try{

@@ -82,6 +82,6 @@ function mvRecoveryView(mode){
    box.append(form);root.append(box);
   }
  }
- if(mode==='public'){const load=()=>run(async()=>{title('Account recovery','Checking service availability…');const p=await api('auth_config');if(!alive())return;if(p.recovery_enabled)start();else{title('Account recovery unavailable','Lost-phone recovery is not enabled. Contact the official support channel.');root.append(button('Back to login',()=>authView('login')))}});root.append(button('Check availability',load));load()}
+ if(mode==='public'){const load=()=>run(async()=>{title('Account recovery','Checking service availability…');let p;try{p=await api('auth_config')}catch(e){if(alive())root.append(button('Retry',load));throw e}if(!alive())return;if(p.recovery_enabled)start();else{title('Account recovery unavailable','Lost-phone recovery is not enabled. Contact the official support channel.');root.append(button('Back to login',()=>authView('login')))}});root.append(button('Check availability',load));load()}
  else run(mode==='owner'?loadOwner:loadReviewer);
 }

@@ -71,3 +71,5 @@ Enabled-recovery browser acceptance test added to disposable CI: attach existing
 
 ## F8/F9 increment
 New usernames remain intentionally ASCII-only; Unicode homoglyphs, fullwidth letters, zero-width characters and letterless separator combinations are rejected without transliteration. Reserved-name skeleton adds common ASCII digit substitutions and specific service impersonation variants. Existing accounts are not renamed or blocked from login. This is not a global Unicode UTS #39 skeleton collision registry for all users. The shared auth password visibility control and safe DOM element helper are reused; accessible focus outlines, native select/textarea controls, checkbox sizing, responsive narrow layout, reduced motion and recovery availability loading are strengthened. Server remains authoritative for dynamic reserved names. Added regression assertions; no deployment.
+
+Browser acceptance coverage adds accessible password toggle, Unicode non-transliteration, reserved variants, wizard progress semantics and narrow 320px viewport overflow check. Recovery policy loading errors expose an explicit retry. Existing asset budgets retained. Results pending.

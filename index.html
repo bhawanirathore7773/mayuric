@@ -364,7 +364,7 @@ function mvUsernameRule(value){
  if(!/^[a-z0-9_.]{3,20}$/.test(value))return 'Use 3–20 ASCII letters (a–z), numbers, underscores or periods.';
  if(/^[_.]|[_.]$|[_.]{2}/.test(value))return 'Separators cannot be first, last or consecutive.';
  if(!/[a-z]/.test(value))return 'Username must contain at least one letter.';
- const norm=s=>s.replace(/rn/g,'m').replace(/[l1]/g,'i').replace(/0/g,'o').replace(/[_.]/g,'');
+ const norm=s=>s.replace(/rn/g,'m').replace(/vv/g,'w').replace(/cl/g,'d').replace(/[l103457]/g,c=>({l:'i',1:'i',0:'o',3:'e',4:'a',5:'s',7:'t'})[c]).replace(/[_.]/g,'');
  if(['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'].some(x=>norm(x)===norm(value)))return 'This username is reserved.';
  if(/(?:fuck|shit|bitch|cunt)/i.test(value))return 'Choose a different username.';
  return '';
@@ -373,7 +373,7 @@ let mvAuthLoading=null,mvAuthViewSequence=0;
 function mvLoadAuth(){
  if(mvAuthLoading)return mvAuthLoading;
  const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=2';
- const script=document.createElement('script');script.src='auth-m1.js?v=10';script.async=true;
+ const script=document.createElement('script');script.src='auth-m1.js?v=11';script.async=true;
  const load=node=>new Promise((resolve,reject)=>{node.onload=resolve;node.onerror=()=>reject(Error('Could not load authentication. Try again.'));document.head.append(node)});
  mvAuthLoading=Promise.all([load(css),load(script)]).catch(e=>{css.remove();script.remove();mvAuthLoading=null;throw e});return mvAuthLoading;
 }
