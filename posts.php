@@ -1830,6 +1830,25 @@ function p_search_term($raw){
 }
 function p_discovery_public_where($uid){return p_vis($uid).' AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND a.act=1'.p_feed_exclusions('p_explore',$uid);}
 function p_search_prefix($term){return str_replace(['!','%','_'],['!!','!%','!_'],$term).'%';}
+// Bounded account discovery: relevance dominates relationship signals.
+function p_ranked_accounts($uid,$term){
+ $term=mb_strtolower(ltrim($term,'@'),'UTF-8');if($term==='')return [];
+ $esc=fn($x)=>str_replace(['!','%','_'],['!!','!%','!_'],$x);
+ $like='%'.$esc($term).'%';$prefix=$esc($term).'%';
+ $fuzzy=preg_match('/^[a-z0-9_.]{3,20}$/D',$term)===1;
+ $first=$fuzzy?$esc($term[0]).'%':$prefix;
+ $second=$fuzzy?$esc($term[1]).'%':$prefix;
+ $rows=q("SELECT a.id,a.username,a.name,a.avatar,a.priv,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=a.id),0) rel,COALESCE((SELECT status+1 FROM follows WHERE follower_id=a.id AND followee_id=?),0) incoming_rel FROM users a WHERE a.act=1 AND a.id<>? AND (a.username LIKE ? ESCAPE '!' OR a.name LIKE ? ESCAPE '!' OR a.username LIKE ? ESCAPE '!' OR a.username LIKE ? ESCAPE '!') AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=? AND b.blocked=a.id) OR (b.blocked=? AND b.blocker=a.id)) ORDER BY (a.username=?) DESC,(a.username LIKE ? ESCAPE '!') DESC,(a.name LIKE ? ESCAPE '!') DESC,(a.username LIKE ? ESCAPE '!' OR a.name LIKE ? ESCAPE '!') DESC,a.username LIMIT 300",[$uid,$uid,$uid,$like,$like,$first,$second,$uid,$uid,$term,$prefix,$prefix,$like,$like])->fetchAll();
+ $ranked=[];foreach($rows as $a){
+  $un=strtolower($a['username']);$name=mb_strtolower($a['name'],'UTF-8');$score=0;
+  if($un===$term)$score=1000;elseif(str_starts_with($un,$term))$score=800;elseif($name===$term)$score=760;elseif(str_starts_with($name,$term))$score=700;elseif(str_contains($un,$term))$score=600;elseif(str_contains($name,$term))$score=500;
+  elseif($fuzzy){$d=min(levenshtein($term,$un),levenshtein($term,substr($un,0,strlen($term))));if($d<= (strlen($term)>=6?2:1))$score=350-$d*50;}
+  if(!$score)continue;
+  $a['_rank']=$score+((int)$a['rel']===2?20:0)+((int)$a['incoming_rel']===2?10:0);$ranked[]=$a;
+ }
+ usort($ranked,fn($a,$b)=>($b['_rank']<=>$a['_rank'])?:strcmp($a['username'],$b['username'])?:($a['id']<=>$b['id']));
+ return array_map(function($a){unset($a['_rank']);return $a;},array_slice($ranked,0,60));
+}
 function p_reel_search($uid){
  if(!p_reels_enabled())err('Reels unavailable',503);rl('reelsearch:'.$uid,60,60);
  $term=p_search_term($_GET['q']??'');$mode=$_GET['mode']??'';$cursor=$_GET['cursor']??'';
@@ -1849,10 +1868,10 @@ function p_reel_search($uid){
   $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);out(['items'=>$rows,'cursor'=>$more?$last['tag']:null]);
  }
  if($mode==='accounts'){
-  if($term==='')out(['items'=>[],'cursor'=>null]);if($cursor!==''&&!preg_match('/^[A-Za-z0-9_]{1,20}$/D',$cursor))err('Invalid search cursor');
-  $u=(int)$uid;$like='%'.p_search_prefix($term);
-  $rows=q("SELECT a.username,a.name,a.priv FROM users a WHERE a.act=1 AND a.id<>$u AND a.username>? AND (a.username LIKE ? ESCAPE '!' OR a.name LIKE ? ESCAPE '!') AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=$u AND b.blocked=a.id) OR (b.blocked=$u AND b.blocker=a.id)) ORDER BY a.username LIMIT 13",[$cursor,$like,$like])->fetchAll();
-  $more=count($rows)>12;if($more)array_pop($rows);$last=end($rows);out(['items'=>$rows,'cursor'=>$more?$last['username']:null]);
+  if($term==='')out(['items'=>[],'cursor'=>null]);
+  if($cursor!==''&&!preg_match('/^a:(?:12|24|36|48)$/D',$cursor))err('Invalid search cursor');
+  $offset=$cursor===''?0:(int)substr($cursor,2);$rows=p_ranked_accounts($uid,$term);
+  $items=array_slice($rows,$offset,12);out(['items'=>$items,'cursor'=>count($rows)>$offset+12?'a:'.($offset+12):null]);
  }
  // Catalogue is bounded to 500 approved tracks. Original sources are paged
  // separately in descending publish order and never expose storage paths.

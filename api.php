@@ -292,11 +292,32 @@ case 'profile':
  $u['gate']=$tid===$uid?'ok':msg_gate($tid);
  $u['story']=(int)(bool)q('SELECT 1 FROM stories s WHERE s.user_id=? AND '.mv_story_visible($uid).' LIMIT 1',[$tid])->fetch();
  out($u);
+case 'username_check':
+ if($post)err('GET required',405);
+ rl('usernamecheck:'.$uid,90,60);
+ $un=$_GET['username']??null;
+ if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))out(['status'=>'invalid']);
+ $current=q('SELECT username FROM users WHERE id=?',[$uid])->fetchColumn();
+ if($current===$un)out(['status'=>'unchanged']);
+ out(['status'=>q('SELECT 1 FROM users WHERE username=?',[$un])->fetchColumn()?'taken':'available']);
+case 'username_save':
+ if(!$post)err('POST required',405);
+ rl('usernamesave:'.$uid,5,1800);
+ $un=$in['username']??null;
+ if(!is_string($un)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$un))err('Username: 3-20 letters, numbers, _ or .');
+ // Require the database's single-column unique index, not just a preflight lookup.
+ $unique=q("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND NON_UNIQUE=0 GROUP BY INDEX_NAME HAVING COUNT(*)=1 AND MAX(COLUMN_NAME)='username' AND MAX(COALESCE(SUB_PART,0))=0")->fetchColumn();
+ if(!$unique)err('Username changes temporarily unavailable',503);
+ try{$db->beginTransaction();$old=q('SELECT username FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
+ if($old===$un){$db->commit();out(['username'=>$un]);}
+ if(q('SELECT 1 FROM users WHERE username=? AND id<>?',[$un,$uid])->fetchColumn())err('Username already taken',409);
+ q('UPDATE users SET username=? WHERE id=?',[$un,$uid]);$db->commit();
+ }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}
+ out(['username'=>$un]);
 case 'search':
  rl('q:'.$uid,40,10);
- $s=p_search_term($_GET['q']??'');if($s==='')out([]);
- $e=addcslashes($s,'%_\\');
- out(q('SELECT '.U.',priv,COALESCE((SELECT status+1 FROM follows WHERE follower_id=? AND followee_id=users.id),0) rel,COALESCE((SELECT status+1 FROM follows WHERE follower_id=users.id AND followee_id=?),0) incoming_rel FROM users WHERE id<>? AND (username LIKE ? OR name LIKE ?) AND id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND id NOT IN(SELECT blocker FROM blocks WHERE blocked=?) ORDER BY (username LIKE ?) DESC,username LIMIT 20',[$uid,$uid,$uid,"%$e%","%$e%",$uid,$uid,"$e%"])->fetchAll());
+ $s=p_search_term($_GET['q']??'');
+ out(p_ranked_accounts($uid,$s));
 case 'follow':
  if(!$post)err('POST required',405);rl('f:'.$uid,30,60);$t=(int)($in['id']??0);
  if($t===$uid||$t<1)err("You can't do that",403);
@@ -773,6 +794,13 @@ case 'sync':
  if($o&&empty($_GET['bg'])&&!q('SELECT 1 FROM chat_req WHERE sender=? AND target=? AND state=0',[$o,$uid])->fetch())q('UPDATE messages SET read_at=NOW() WHERE sender_id=? AND receiver_id=? AND read_at IS NULL',[$o,$uid]);
  $r=['msgs'=>q('SELECT '.MSG.' WHERE m.receiver_id=? AND m.id>? AND m.hid_r=0 AND (NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.locked=1) OR m.sender_id=?) ORDER BY m.id LIMIT 100',[$uid,$s,$o])->fetchAll(),'unread'=>unread()];
  try{$r['typers']=q('SELECT user_id FROM typing t WHERE to_id=? AND t.t>UNIX_TIMESTAMP()-6 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=t.to_id AND cp.peer_id=t.user_id AND cp.locked=1) LIMIT 100',[$uid])->fetchAll(PDO::FETCH_COLUMN);}catch(Throwable $e){$r['typers']=[];}
+ // Only fresh, unread messages from visible, accepted, non-archived conversations
+ // may appear in the foreground banner. Keep locked chat content out of the payload.
+ $r['banners']=[];
+ if(empty($_GET['bg'])&&$r['msgs']){
+  $ids=array_map('intval',array_column($r['msgs'],'id'));$idList=implode(',',$ids);
+  $r['banners']=q('SELECT m.id mid,m.sender_id id,u.username,u.name,u.avatar,m.body FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.id IN('.$idList.') AND m.receiver_id=? AND m.sender_id<>? AND m.deleted=0 AND m.hid_r=0 AND m.read_at IS NULL AND m.created_at>=NOW()-INTERVAL 45 SECOND AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=m.sender_id AND b.blocked=m.receiver_id) OR (b.blocked=m.sender_id AND b.blocker=m.receiver_id)) AND NOT EXISTS(SELECT 1 FROM chat_req c WHERE c.sender=m.sender_id AND c.target=m.receiver_id AND c.state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs c WHERE c.user_id=m.receiver_id AND c.peer_id=m.sender_id AND (c.locked=1 OR c.archived=1)) ORDER BY m.id DESC LIMIT 5',[$uid,$o])->fetchAll();
+ }
  $r['receipts']=q('SELECT receiver_id peer,MAX(id) seen_id,UNIX_TIMESTAMP(MAX(read_at)) seen_t FROM messages WHERE sender_id=? AND read_at>NOW()-INTERVAL 2 MINUTE AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=messages.sender_id AND cp.peer_id=messages.receiver_id AND cp.locked=1) GROUP BY receiver_id LIMIT 100',[$uid])->fetchAll();$r['locked_expired']=(int)$expired;$r['call']=cur_call();if($r['call']&&chat_locked($uid,(int)$r['call']['fr'])&&!chat_granted())$r['call']=null;$r['gcall']=gcall_incoming();$r['nu']=nunread();$r['mr']=mreq_count();
  if($r['msgs'])lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]));
  if($o){if(mv_sched_ready()&&!chat_locked($uid,$o)){$r['scheduled_sent']=q('SELECT '.MSG.' JOIN mv_chat_schedule z ON z.message_id=m.id WHERE z.sender_id=? AND z.peer_id=? AND z.state="sent" AND z.updated>UNIX_TIMESTAMP()-86400 AND m.hid_s=0 AND m.id>? ORDER BY m.id DESC LIMIT 50',[$uid,$o,max(0,(int)($_GET['lo']??0)-1)])->fetchAll();} $r['seen']=seen($o);$r['seen_t']=seen_t($o);
@@ -927,10 +955,13 @@ case 'avatar':
  if(!$post)err('POST required',405);
  $f=$_FILES['avatar']??null;
  $im=mv_decode_image($f,3000000);
- $w=imagesx($im);$h=imagesy($im);$s=min($w,$h);$o=imagecreatetruecolor(256,256);
- imagecopyresampled($o,$im,0,0,($w-$s)>>1,($h-$s)>>1,256,256,$s,$s);
- $n='u'.$uid.'_'.time().'.jpg';imagejpeg($o,__DIR__.'/uploads/'.$n,85);
- q('UPDATE users SET avatar=? WHERE id=?',[$n,$uid]);out(['avatar'=>$n]);
+ $w=imagesx($im);$h=imagesy($im);$s=min($w,$h);$size=min(1024,$s);$o=imagecreatetruecolor($size,$size);
+ imagefill($o,0,0,imagecolorallocate($o,255,255,255));
+ imagecopyresampled($o,$im,0,0,($w-$s)>>1,($h-$s)>>1,$size,$size,$s,$s);
+ $n='u'.$uid.'_'.bin2hex(random_bytes(8)).'.jpg';$path=__DIR__.'/uploads/'.$n;
+ if(!imagejpeg($o,$path,92)){@unlink($path);err('Photo storage unavailable',503);}
+ imagedestroy($im);imagedestroy($o);
+ try{q('UPDATE users SET avatar=? WHERE id=?',[$n,$uid]);}catch(Throwable $e){@unlink($path);throw $e;}out(['avatar'=>$n]);
 case 'password':
  rl('password:'.$uid,5,600);
  $token=mv_auth_change_password($uid,$in['old']??null,$in['new']??null,$_SESSION['device_hash']??null);
