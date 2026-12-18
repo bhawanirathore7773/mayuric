@@ -178,4 +178,15 @@ ok(password_verify('NewSecret!456',q('SELECT pass FROM users WHERE id=?',[$targe
 ok(q('SELECT phone_blind_idx FROM mv_auth_phone_accounts WHERE user_id=?',[$target])->fetchColumn()===mv_auth_phone_index($newPhone),'phone rotated');
 fails(fn()=>mv_recovery_redeem($redeem),403,'recovery receipt cannot be redeemed again');
 ok(mv_recovery_status($req)['state']==='completed','completed receipt tracking retained');
+$targetToken=mv_auth_token_hash(mv_auth_issue($target));$cancelPhone='+919876543212';
+$cancel=mv_recovery_create(['username'=>'recovery_target','phone'=>$cancelPhone,'grant'=>recoveryFixtureGrant($cancelPhone)]);
+ok(count(mv_recovery_pending($target)['items'])===1,'owner can see pending recovery');
+ok(mv_recovery_pending($ra)['items']===[],'pending recovery isolated by account');
+fails(fn()=>mv_recovery_cancel($ra,$ha,['request_id'=>$cancel['request_id'],'password'=>'Disposable!123']),404,'foreign account cannot cancel recovery');
+ok(mv_recovery_cancel($target,$targetToken,['request_id'=>$cancel['request_id'],'password'=>'NewSecret!456'])['ok'],'owner can cancel recovery');
+ok(mv_recovery_status($cancel)['state']==='rejected','cancelled request is closed');
+fails(fn()=>mv_recovery_decide($ra,$ha,array_replace($decision,['request_id'=>$cancel['request_id']])),404,'closed recovery cannot be approved');
+$unknown=mv_recovery_create(['username'=>'unknown_recovery','phone'=>'+919876543213','grant'=>recoveryFixtureGrant('+919876543213')]);
+ok($unknown['state']==='pending'&&mv_recovery_status($unknown)['state']==='pending','unknown account receives generic receipt');
+ok(count(mv_recovery_queue($ra)['items'])===0,'unknown account excluded from reviewer queue');
 ok(mv_audit_verify()['ok'],'recovery events preserve audit chain');

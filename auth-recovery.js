@@ -27,7 +27,7 @@ function mvRecoveryView(mode){
   formSubmit(form,'Verify code',async()=>{const r=await api('auth_otp_verify',{purpose:'recovery',request_id:request,code:code.value});code.value='';if(alive())await done(r.grant)});
  }
  function track(){
-  title('Track account recovery','Keep your private receipt safe. It works only in this browser with its original device cookie.');
+  title('Track account recovery','Enter the private receipt in the original browser. For support, share only the first 32-character request reference.');
   const form=newForm(),input=field(form,'Private recovery receipt','text',receipt?receipt.request_id+'.'+receipt.ticket:'');input.autocomplete='off';input.spellcheck=false;input.maxLength=97;
   formSubmit(form,'Check status',async()=>{receipt=parseReceipt(input.value);const r=await api('recovery_status',receipt);if(alive())showStatus(r)});
   root.append(button('Start a new request',start));
@@ -46,7 +46,8 @@ function mvRecoveryView(mode){
   title('Recover your account','Use this only if you lost your registered phone. Two independent reviews and a security hold are required. Do not send identity documents or passwords through chat.');
   const form=newForm(),username=field(form,'Existing username'),phone=field(form,'New mobile number','tel','+91');username.autocapitalize='none';username.maxLength=20;phone.autocomplete='tel';
   formSubmit(form,'Send verification code',async()=>{const un=username.value.trim().toLowerCase(),p=phone.value.trim();if(!/^[a-z0-9_.]{3,20}$/.test(un))throw Error('Enter your username.');const r=await send(p);if(alive()&&r)codeStep(p,r.request_id,async grant=>{receipt=await api('recovery_create',{username:un,phone:p,grant});if(!alive())return;
-   title('Request received','Copy the private receipt now. Do not share it. Keep this browser and its cookies; Mayuric cannot recover a lost receipt.');
+   title('Request received','Copy your private receipt now. Keep this browser and its cookies. Share only the request reference with official support, never the full receipt or OTP.');
+   root.append(el('p','Support reference: '+receipt.request_id));
    const value=el('textarea');value.readOnly=true;value.rows=4;value.className='mv-edit-input';value.value=receipt.request_id+'.'+receipt.ticket;value.setAttribute('aria-label','Private recovery receipt');
    root.append(value,button('Select receipt',()=>{value.focus();value.select()}),button('Track request',track));
   })});

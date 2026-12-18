@@ -15,7 +15,6 @@ function mvAuthView(mode='login'){
  catch(x){if(alive()){error.textContent=x.message;if(x.status===429&&x.retryAfter>0){const until=Date.now()+Math.min(x.retryAfter,86400)*1000;const tick=()=>{if(!alive()){clearInterval(countdown);countdown=0;return}const left=Math.max(0,Math.ceil((until-Date.now())/1000));if(!left){clearInterval(countdown);countdown=0;button.disabled=busy;button.textContent='Log in';error.textContent='You can try again now.'}else{button.disabled=true;button.textContent='Try again in '+left+'s'}};countdown=setInterval(tick,1000);tick()}}}
  finally{busy=false;if(alive()&&!countdown){button.disabled=false;button.textContent='Log in'}}};
 }
-// Signup and recovery share one device-bound verification flow. Never persist passwords, OTPs or grants.
 async function mvAuthPow(challenge,alive){
  if(!crypto.subtle)throw Error('Secure connection required for phone verification.');
  const enc=new TextEncoder();for(let i=0;i<1000000;i+=64){if(!alive())throw Error('Cancelled');
@@ -127,6 +126,6 @@ function mvOpenRecovery(mode){
  const account=me?.id,stamp=authGeneration,ticket=rt,root=mode==='public'?$('#app'):$('#pane');
  if(!root)return;const current=()=>me?.id===account&&authGeneration===stamp&&rt===ticket&&root.isConnected;
  root.innerHTML='<div class="empty">Loading recovery…</div>';
- if(!mvRecoveryModule)mvRecoveryModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-recovery.js?v=1';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Could not load recovery.'))};document.head.append(s)}).catch(e=>{mvRecoveryModule=null;throw e});
+ if(!mvRecoveryModule)mvRecoveryModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-recovery.js?v=2';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Could not load recovery.'))};document.head.append(s)}).catch(e=>{mvRecoveryModule=null;throw e});
  mvRecoveryModule.then(()=>{if(current())mvRecoveryView(mode)}).catch(e=>{if(current()){root.textContent=e.message;const b=document.createElement('button');b.textContent='Go back';b.onclick=()=>mode==='public'?authView('login'):mvStatusView(false);root.append(b)}});
 }
