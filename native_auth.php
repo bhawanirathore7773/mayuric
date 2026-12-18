@@ -166,6 +166,8 @@ function mv_native_login($in,$signup){
  $db->beginTransaction();
  try{
   if($signup){
+   mv_config_snapshot(true);if(!mv_config('signup_enabled'))err('Account creation is temporarily unavailable.',503);
+   if(($reason=mv_auth_username_rule($un))!==null)err($reason);
    if(mv_auth_name_taken($un,0,false))err('Username already taken',409);
    try{q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$name,$newHash]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}
    $uid=(int)$db->lastInsertId();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);

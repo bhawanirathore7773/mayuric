@@ -278,7 +278,10 @@ function mv_auth_rename($uid,$un){
  if(!mv_config('rename_enabled'))err('Username changes are temporarily unavailable.',503);
  global $db;if(($reason=mv_auth_username_rule($un))!==null)err($reason);if(!mv_auth_unique_username())err('Username changes temporarily unavailable',503);
  mv_auth_name_schema();mv_auth_cache_schema();$lock=mv_auth_name_lock();
- try{$db->beginTransaction();$old=q('SELECT username FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
+ try{$db->beginTransaction();mv_config_snapshot(true);
+ if(!mv_config('rename_enabled'))err('Username changes are temporarily unavailable.',503);
+ if(($reason=mv_auth_username_rule($un))!==null)err($reason);
+ $old=q('SELECT username FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
  if(!is_string($old))err('Please log in',401);
  if($old===$un){$db->commit();return ['username'=>$un];}
  $remaining=mv_auth_name_cooldown($uid);if($remaining)err('You can change your username again in '.max(1,(int)ceil($remaining/86400)).' days.',409);
@@ -348,9 +351,9 @@ function mv_auth_rewrap_batch($after,$limit,$apply=false){
  if(!mv_auth_phone_crypto_ready()||!is_int($after)||$after<0||!is_int($limit)||$limit<1||$limit>500)throw new InvalidArgumentException('Invalid rewrap request');
  [$active]=mv_auth_box_keyring();if($apply&&$active==='legacy')throw new RuntimeException('Select a versioned active encryption key');
  $rows=q('SELECT user_id,phone_blind_idx,phone_box FROM mv_auth_phone_accounts WHERE user_id>? ORDER BY user_id LIMIT '.$limit,[$after])->fetchAll();
- $r=['scanned'=>0,'eligible'=>0,'rewrapped'=>0,'changed_concurrently'=>0,'after'=>$after,'done'=>count($rows)<$limit];
+ $r=['scanned'=>0,'eligible'=>0,'rewrapped'=>0,'changed_concurrently'=>0,'after'=>$after,'done'=>count($rows)<$limit,'active_key'=>$active,'key_usage'=>[]];
  foreach($rows as $row){
-  $r['scanned']++;$r['after']=(int)$row['user_id'];[$id]=mv_auth_box_parts($row['phone_box']);$phone=mv_auth_phone_open($row['phone_box'],$row['phone_blind_idx']);
+  $r['scanned']++;$r['after']=(int)$row['user_id'];[$id]=mv_auth_box_parts($row['phone_box']);$phone=mv_auth_phone_open($row['phone_box'],$row['phone_blind_idx']);$r['key_usage'][$id]=($r['key_usage'][$id]??0)+1;
   try{if($id===$active)continue;$r['eligible']++;if($apply){$new=mv_auth_phone_box($phone);$n=q('UPDATE mv_auth_phone_accounts SET phone_box=? WHERE user_id=? AND phone_blind_idx=? AND phone_box=?',[$new,$row['user_id'],$row['phone_blind_idx'],$row['phone_box']])->rowCount();$r[$n?'rewrapped':'changed_concurrently']++;}}finally{sodium_memzero($phone);}
  }
  return $r;
@@ -472,6 +475,9 @@ function mv_auth_signup_verified($in){
  if(($in['consent']??null)!==true||($in['consent_version']??null)!==$policy['consent_version'])err('Review and accept the current terms and privacy notices.');
  $hash=password_hash($pw,PASSWORD_DEFAULT);mv_auth_name_schema();mv_auth_cache_schema();$lock=mv_auth_name_lock();$db->beginTransaction();
  try{
+ mv_config_snapshot(true);
+ if(!mv_auth_policy()['signup_enabled'])err('Account creation is temporarily unavailable. Please try again later.',503);
+ if(($reason=mv_auth_username_rule($un))!==null)err($reason);
  $grant=mv_auth_grant_lock($in['grant']??null,$phone,'signup');
  if(mv_auth_name_taken($un,0,false))err('That username was just taken.',409);
  if(q('SELECT 1 FROM mv_auth_phone_accounts WHERE phone_blind_idx=?',[mv_auth_phone_index($phone)])->fetchColumn())err('This number cannot be used for a new account. Try logging in or resetting your password.',409);
@@ -711,8 +717,9 @@ function mv_config_update($uid,$hash,$in){
  $key=$in['key']??null;$value=$in['value']??null;$rev=$in['revision']??null;
  if(!is_string($key)||!mv_config_valid($key,$value)||!is_string($rev)||!preg_match('/^(?:0|[1-9][0-9]{0,18})$/D',$rev))err('Invalid configuration value');
  $password=mv_auth_password($in['password']??null);mv_auth_tokens_init();mv_config_schema();
- $db->beginTransaction();
+ $nameLock=null;if(in_array($key,['reserved_extra','signup_enabled','rename_enabled','name_cache_enabled'],true)){mv_auth_cache_schema();$nameLock=mv_auth_name_lock();}
  try{
+  $db->beginTransaction();
   $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
   if(!is_string($pass)||!password_verify($password,$pass)||mv_auth_token_user($hash)!==(int)$uid)err('Password or session is invalid',403);
   mv_config_require_admin($uid);
@@ -724,9 +731,10 @@ function mv_config_update($uid,$hash,$in){
   if($old!==$value){
    q('UPDATE app_config SET config_value=?,revision=revision+1,updated_by=?,updated_at=UNIX_TIMESTAMP() WHERE config_key=?',[json_encode($value,JSON_THROW_ON_ERROR),$uid,$key]);
    mv_audit_append('user',$uid,'config_change',$uid,['reason_code'=>$key,'outcome'=>hash('sha256',json_encode($old,JSON_THROW_ON_ERROR)),'ref'=>hash('sha256',json_encode($value,JSON_THROW_ON_ERROR))]);
+   if($nameLock!==null)mv_auth_cache_bump();
   }
   $db->commit();$mvConfigSnapshot=null;return mv_config_list($uid);
- }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}finally{if($nameLock!==null)mv_auth_name_unlock($nameLock);}
 }
 function mv_config_otp_purpose($purpose){if(!mv_config($purpose.'_enabled')||$purpose==='recovery'&&!mv_recovery_enabled())err('This service is temporarily unavailable. Please try again later.',503);}
 
@@ -795,21 +803,30 @@ function mv_recovery_queue($uid){
  mv_recovery_require_reviewer($uid);mv_recovery_schema();
  return ['items'=>q("SELECT r.id,u.username,r.state,r.created,r.expires,r.approved_at,(r.first_reviewer IS NOT NULL) first_reviewed,COALESCE(r.first_reviewer=?,0) reviewed_by_you FROM mv_auth_recovery r JOIN users u ON u.id=r.user_id WHERE r.state IN('pending','approved') AND r.expires>UNIX_TIMESTAMP() ORDER BY r.created,r.id LIMIT 50",[$uid])->fetchAll()];
 }
+function mv_recovery_lock_users($ids){
+ global $db;if(!$db->inTransaction())throw new LogicException('Recovery locks require a transaction');
+ $ids=array_values(array_unique(array_filter(array_map('intval',$ids),fn($v)=>$v>0)));sort($ids,SORT_NUMERIC);
+ foreach($ids as $id)if(!q('SELECT id FROM users WHERE id=? FOR UPDATE',[$id])->fetchColumn())err('Recovery request unavailable',404);
+}
 function mv_recovery_decide($uid,$hash,$in){
  global $db;mv_recovery_require_reviewer($uid);mv_recovery_init();
  $id=mv_recovery_id($in['request_id']??null);$decision=$in['decision']??null;$ref=$in['evidence_ref']??null;
  if(!in_array($decision,['approve','reject'],true)||!is_string($ref)||!preg_match('/^[A-Za-z0-9_-]{8,64}$/D',$ref)||($in['independent_verified']??null)!==true)err('Independent review and a private evidence reference are required.');
- $password=mv_auth_password($in['password']??null);$db->beginTransaction();
+ $password=mv_auth_password($in['password']??null);
+ $hint=q('SELECT user_id,first_reviewer,second_reviewer FROM mv_auth_recovery WHERE id=?',[$id])->fetch();
+ if(!$hint||!$hint['user_id'])err('Recovery request unavailable',404);
+ $db->beginTransaction();
  try{
+  mv_recovery_lock_users([$uid,$hint['user_id'],$hint['first_reviewer'],$hint['second_reviewer']]);
   $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
   if(!is_string($pass)||!password_verify($password,$pass)||mv_auth_token_user($hash)!==(int)$uid)err('Password or session is invalid',403);
   mv_recovery_require_reviewer($uid);
   $r=q('SELECT * FROM mv_auth_recovery WHERE id=? FOR UPDATE',[$id])->fetch();if(!$r||!$r['user_id']||!in_array($r['state'],['pending','approved'],true)||(int)$r['expires']<=time())err('Recovery request unavailable',404);
   $target=(int)$r['user_id'];if($target===(int)$uid)err('Cannot review your own account',403);
-  q('SELECT id FROM users WHERE id=? FOR UPDATE',[$target]);
+  if((int)$hint['user_id']!==$target||(int)$hint['first_reviewer']!==(int)$r['first_reviewer']||(int)$hint['second_reviewer']!==(int)$r['second_reviewer'])err('Request changed. Reload before reviewing.',409);
   $evidence=mv_auth_digest('recovery-evidence',$ref);
   if($decision==='reject'){
-   q("UPDATE mv_auth_recovery SET state='rejected' WHERE id=?",[$id]);$result='rejected';
+   q("UPDATE mv_auth_recovery SET state='rejected',old_phone_hash=NULL,new_phone_hash=?,sess_ver=NULL,first_ref=NULL,second_ref=NULL WHERE id=?",[str_repeat('0',64),$id]);$result='rejected';
   }else{
    if($r['state']!=='pending'||!mv_recovery_target_valid($target,$r['old_phone_hash'],$r['sess_ver'],$r['new_phone_hash']))err('Request no longer eligible',409);
    if(!$r['first_reviewer']){q('UPDATE mv_auth_recovery SET first_reviewer=?,first_ref=? WHERE id=?',[$uid,$evidence,$id]);$result='first_review';}
@@ -834,19 +851,22 @@ function mv_recovery_cancel($uid,$hash,$in){
  try{
   $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
   if(!$pass||!password_verify($password,$pass)||mv_auth_token_user($hash)!==(int)$uid)err('Password or session is invalid',403);
-  if(!q("UPDATE mv_auth_recovery SET state='rejected' WHERE id=? AND user_id=? AND state IN('pending','approved')",[$id,$uid])->rowCount())err('Recovery request unavailable',404);
+  if(!q("UPDATE mv_auth_recovery SET state='rejected',old_phone_hash=NULL,new_phone_hash=?,sess_ver=NULL,first_ref=NULL,second_ref=NULL WHERE id=? AND user_id=? AND state IN('pending','approved')",[str_repeat('0',64),$id,$uid])->rowCount())err('Recovery request unavailable',404);
   mv_audit_append('user',$uid,'recovery_cancel',$uid,['ref'=>$id]);mv_system_insert($uid,'rec_upd',$id);$db->commit();return ['ok'=>true];
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
 function mv_recovery_redeem($in){
  global $db;mv_recovery_init();rl('recovery-redeem:'.mv_auth_device(),6,600);
  $phone=mv_auth_phone($in['phone']??null);$new=mv_auth_phone_index($phone);
+ $hint=mv_recovery_lookup($in);if($hint['state']!=='approved'||!$hint['user_id']||(int)$hint['expires']<=time()||(int)$hint['approved_at']+86400>time()||$hint['new_phone_hash']!==$new)err('Recovery is not ready or has expired.',403);
  $db->beginTransaction();
  try{
+  $grant=mv_auth_grant_lock($in['grant']??null,$phone,'recovery');
+  mv_recovery_lock_users([$hint['user_id'],$hint['first_reviewer'],$hint['second_reviewer']]);
   $r=mv_recovery_lookup($in,true);$uid=(int)$r['user_id'];
+  if($uid!==(int)$hint['user_id']||(int)$r['first_reviewer']!==(int)$hint['first_reviewer']||(int)$r['second_reviewer']!==(int)$hint['second_reviewer'])err('Recovery is no longer approved.',403);
   if($r['state']!=='approved'||!$uid||(int)$r['expires']<=time()||(int)$r['approved_at']+86400>time()||$r['new_phone_hash']!==$new)err('Recovery is not ready or has expired.',403);
   if(!$r['first_reviewer']||!$r['second_reviewer']||$r['first_reviewer']===$r['second_reviewer']||!mv_recovery_reviewer($r['first_reviewer'])||!mv_recovery_reviewer($r['second_reviewer'])||mv_account_status($r['first_reviewer'])['status']!=='active'||mv_account_status($r['second_reviewer'])['status']!=='active')err('Recovery is no longer approved.',403);
-  $grant=mv_auth_grant_lock($in['grant']??null,$phone,'recovery');
   if((int)$grant['created']<(int)$r['approved_at']+86400)err('Request a fresh verification code after the security hold.',403);
   $u=q('SELECT username,pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetch();
   if(!$u||!mv_recovery_target_valid($uid,$r['old_phone_hash'],$r['sess_ver'],$new))err('Recovery is no longer eligible.',403);
@@ -856,8 +876,8 @@ function mv_recovery_redeem($in){
   mv_auth_rotate_all($uid);
   try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$uid]);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
   q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE phone_blind_idx IN (?,?) AND consumed_at IS NULL',[$r['old_phone_hash'],$new]);
-  q("UPDATE mv_auth_recovery SET state='completed' WHERE id=?",[$r['id']]);
-  q("UPDATE mv_auth_recovery SET state='rejected' WHERE user_id=? AND id<>? AND state IN('pending','approved')",[$uid,$r['id']]);
+  q("UPDATE mv_auth_recovery SET state='completed',old_phone_hash=NULL,new_phone_hash=?,sess_ver=NULL,first_ref=NULL,second_ref=NULL WHERE id=?",[str_repeat('0',64),$r['id']]);
+  q("UPDATE mv_auth_recovery SET state='rejected',old_phone_hash=NULL,new_phone_hash=?,sess_ver=NULL,first_ref=NULL,second_ref=NULL WHERE user_id=? AND id<>? AND state IN('pending','approved')",[str_repeat('0',64),$uid,$r['id']]);
   mv_audit_append('user',$uid,'recovery_complete',$uid,['ref'=>$r['id']]);mv_system_insert($uid,'pw_chg');mv_system_insert($uid,'rec_upd',$r['id']);
   $db->commit();
   // No automatic login, no disclosure of the old phone, and no plaintext recovery grant.
@@ -877,9 +897,21 @@ function mv_auth_retention($limit=500,$apply=false){
  'mv_auth_consents'=>"NOT EXISTS(SELECT 1 FROM users u WHERE u.id=mv_auth_consents.user_id)",
  'mv_auth_login_failures'=>"updated<UNIX_TIMESTAMP()-86400 AND locked_until<UNIX_TIMESTAMP()"
  ];
- $out=[];foreach($rules as $table=>$where){
+ $scrubWhere="(state IN('completed','rejected') OR expires<=UNIX_TIMESTAMP()) AND (old_phone_hash IS NOT NULL OR new_phone_hash<>? OR sess_ver IS NOT NULL OR first_ref IS NOT NULL OR second_ref IS NOT NULL)";
+ $zero=str_repeat('0',64);$out=[];
+ try{$out['recovery_scrubbed']=$apply?q('UPDATE mv_auth_recovery SET old_phone_hash=NULL,new_phone_hash=?,sess_ver=NULL,first_ref=NULL,second_ref=NULL WHERE '.$scrubWhere.' LIMIT '.$limit,[$zero,$zero])->rowCount():(int)q('SELECT COUNT(*) FROM (SELECT 1 FROM mv_auth_recovery WHERE '.$scrubWhere.' LIMIT '.$limit.') eligible',[$zero])->fetchColumn();}
+ catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;$out['recovery_scrubbed']=0;}
+ foreach($rules as $table=>$where){
   try{$out[$table]=$apply?q('DELETE FROM '.$table.' WHERE '.$where.' LIMIT '.$limit)->rowCount():(int)q('SELECT COUNT(*) FROM (SELECT 1 FROM '.$table.' WHERE '.$where.' LIMIT '.$limit.') eligible')->fetchColumn();}
   catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;$out[$table]=0;}
  }
  return ['mode'=>$apply?'apply':'dry-run','limit_per_table'=>$limit,'counts'=>$out];
+}
+
+function mv_auth_cache_invalidate($apply=false){
+ global $db;
+ $before=mv_auth_cache_epoch();if(!$apply)return ['mode'=>'dry-run','epoch'=>$before];
+ mv_auth_cache_schema();$lock=mv_auth_name_lock();
+ try{$db->beginTransaction();$before=mv_auth_cache_epoch();mv_auth_cache_bump();$db->commit();return ['mode'=>'apply','previous_epoch'=>$before,'epoch'=>mv_auth_cache_epoch()];}
+ catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}finally{mv_auth_name_unlock($lock);}
 }

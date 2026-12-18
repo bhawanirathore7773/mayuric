@@ -230,3 +230,20 @@ $db->beginTransaction();fails(fn()=>mv_auth_grant_lock($attachGrant,$attachPhone
 $db->beginTransaction();ok(mv_auth_grant_lock($attachGrant,$attachPhone,'attach',$ra)['id']===$attachId,'attach grant usable by intended account');$db->rollBack();
 ok(mv_config_valid('otp_ttl_seconds',120)&&!mv_config_valid('otp_ttl_seconds',301),'OTP lifetime bounded');
 ok(mv_config_valid('otp_max_attempts',3)&&!mv_config_valid('otp_max_attempts',6),'OTP attempts bounded');
+
+// Key usage, retention minimization and configuration generation consistency.
+$inventory=mv_auth_rewrap_batch(0,500);
+ok($inventory['active_key']==='k2'&&($inventory['key_usage']['k2']??0)>=1,'verified inventory counts versioned ciphertext');
+$legacyKey=mv_auth_box_key('k1');$nonce=random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+$oldVersion='v2:k1:'.base64_encode($nonce.sodium_crypto_secretbox($newPhone,$nonce,$legacyKey));sodium_memzero($legacyKey);
+ok(mv_auth_phone_open($oldVersion,$stableIndex)===$newPhone,'previous versioned key decrypts');
+$raw=base64_decode(explode(':',$box,3)[2],true);$raw[strlen($raw)-1]=chr(ord($raw[strlen($raw)-1])^1);
+try{mv_auth_phone_open('v2:k2:'.base64_encode($raw),$stableIndex);throw new LogicException('Tampered box accepted');}catch(RuntimeException $cryptoError){ok(true,'tampered ciphertext denied');}
+foreach([$req,$cancel] as $closed){$row=q('SELECT old_phone_hash,new_phone_hash,sess_ver,first_ref,second_ref FROM mv_auth_recovery WHERE id=?',[$closed['request_id']])->fetch();ok($row['old_phone_hash']===null&&$row['new_phone_hash']===str_repeat('0',64)&&$row['sess_ver']===null&&$row['first_ref']===null&&$row['second_ref']===null,'terminal recovery metadata minimized');}
+$epoch=mv_auth_cache_epoch();ok(mv_auth_cache_invalidate()['epoch']===$epoch&&mv_auth_cache_epoch()===$epoch,'cache invalidation preview is read-only');
+ok(mv_auth_cache_invalidate(true)['epoch']!==$epoch,'operator invalidates generation');
+$cfgToken=mv_auth_token_hash(mv_auth_issue($uid));$epoch=mv_auth_cache_epoch();$cfg=mv_config_snapshot(true)['reserved_extra'];
+mv_config_update($uid,$cfgToken,['key'=>'reserved_extra','value'=>array_merge($cfg['value'],['newreserved']),'revision'=>$cfg['revision'],'password'=>'newpassword123']);
+ok(mv_auth_cache_epoch()!==$epoch,'policy update invalidates username generation atomically');
+ok(mv_auth_username_rule('newreserved')==='This username is reserved.','fresh reserved policy enforced');
+ok(mv_audit_verify()['ok'],'audit chain remains valid after policy update');

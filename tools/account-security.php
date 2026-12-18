@@ -23,6 +23,10 @@ try{
   if($after===false||$limit===false)throw new RuntimeException('Invalid batch');
   echo json_encode(mv_auth_rewrap_batch($after,$limit,count($argv)===6),JSON_THROW_ON_ERROR).PHP_EOL;exit;
  }
+ if($command==='invalidate-name-cache'&&(count($argv)===3||count($argv)===4)){
+  if(count($argv)===4&&$argv[3]!=='--apply')throw new RuntimeException('Invalid mode');
+  echo json_encode(mv_auth_cache_invalidate(count($argv)===4),JSON_THROW_ON_ERROR).PHP_EOL;exit;
+ }
  if($command==='purge-auth'&&(count($argv)===4||count($argv)===5)){
   if(count($argv)===5&&$argv[4]!=='--apply')throw new RuntimeException('Invalid mode');
   $limit=filter_var($argv[3],FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>1000]]);
