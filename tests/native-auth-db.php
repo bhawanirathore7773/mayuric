@@ -52,6 +52,11 @@ ok(mv_auth_otp_purpose('attach')==='attach','other OTP purposes remain available
 mv_config_update($uid,$adminHash,['key'=>'reset_enabled','value'=>true,'revision'=>'1','password'=>'newpassword123']);
 mv_config_update($uid,$adminHash,['key'=>'otp_global_hour','value'=>10,'revision'=>'0','password'=>'newpassword123']);
 ok(mv_config('otp_global_hour')===10,'SMS ceiling is configurable');
+$cfgToken=$adminHash;$epoch=mv_auth_cache_epoch();$cfg=mv_config_snapshot(true)['reserved_extra'];
+mv_config_update($uid,$cfgToken,['key'=>'reserved_extra','value'=>array_merge($cfg['value'],['newreserved']),'revision'=>$cfg['revision'],'password'=>'newpassword123']);
+ok(mv_auth_cache_epoch()!==$epoch,'policy update invalidates username generation atomically');
+ok(mv_auth_username_rule('newreserved')==='This username is reserved.','fresh reserved policy enforced');
+ok(mv_audit_verify()['ok'],'audit chain remains valid after policy update');
 ok(mv_audit_verify()['ok'],'configuration edits audited');ok((int)q('SELECT sess_ver FROM users WHERE id=?',[$uid])->fetchColumn()===$version+1,'password change increments session version');
 fails(fn()=>mv_native_access('Bearer '.$d['access_token'],$id),401,'password change revokes native access');
 fails(fn()=>mv_native_refresh($d['refresh_token'],$id),401,'password change revokes refresh');
@@ -242,8 +247,4 @@ try{mv_auth_phone_open('v2:k2:'.base64_encode($raw),$stableIndex);throw new Logi
 foreach([$req,$cancel] as $closed){$row=q('SELECT old_phone_hash,new_phone_hash,sess_ver,first_ref,second_ref FROM mv_auth_recovery WHERE id=?',[$closed['request_id']])->fetch();ok($row['old_phone_hash']===null&&$row['new_phone_hash']===str_repeat('0',64)&&$row['sess_ver']===null&&$row['first_ref']===null&&$row['second_ref']===null,'terminal recovery metadata minimized');}
 $epoch=mv_auth_cache_epoch();ok(mv_auth_cache_invalidate()['epoch']===$epoch&&mv_auth_cache_epoch()===$epoch,'cache invalidation preview is read-only');
 ok(mv_auth_cache_invalidate(true)['epoch']!==$epoch,'operator invalidates generation');
-$cfgToken=mv_auth_token_hash(mv_auth_issue($uid));$epoch=mv_auth_cache_epoch();$cfg=mv_config_snapshot(true)['reserved_extra'];
-mv_config_update($uid,$cfgToken,['key'=>'reserved_extra','value'=>array_merge($cfg['value'],['newreserved']),'revision'=>$cfg['revision'],'password'=>'newpassword123']);
-ok(mv_auth_cache_epoch()!==$epoch,'policy update invalidates username generation atomically');
-ok(mv_auth_username_rule('newreserved')==='This username is reserved.','fresh reserved policy enforced');
-ok(mv_audit_verify()['ok'],'audit chain remains valid after policy update');
+
