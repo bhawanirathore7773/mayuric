@@ -18,7 +18,9 @@ function mv_auth_tokens_init(){
  try{q('SELECT sess_ver FROM users LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S22')throw $e;mv_auth_add_version('users');}
  try{q('SELECT sess_ver FROM tokens LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S22')throw $e;mv_auth_add_version('tokens');}
  try{q('SELECT token_hash FROM mv_auth_sessions LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;
- q('CREATE TABLE IF NOT EXISTS mv_auth_sessions(token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,session_ref CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,user_id INT UNSIGNED NOT NULL,device_label VARCHAR(80) NOT NULL,device_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,created BIGINT UNSIGNED NOT NULL,last_seen BIGINT UNSIGNED NOT NULL,KEY user_seen(user_id,last_seen),KEY device_lookup(user_id,device_hash),CONSTRAINT mv_auth_sessions_user_fk FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB');}
+ $idType=strtolower((string)q("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='id'")->fetchColumn());
+ if(!preg_match('/^(?:tinyint|smallint|mediumint|int|bigint)(?:\([0-9]{1,3}\))?(?: unsigned)?$/D',$idType))throw new RuntimeException('Unsupported users.id type for session metadata');
+ q('CREATE TABLE IF NOT EXISTS mv_auth_sessions(token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,session_ref CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,user_id '.$idType.' NOT NULL,device_label VARCHAR(80) NOT NULL,device_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,created BIGINT UNSIGNED NOT NULL,last_seen BIGINT UNSIGNED NOT NULL,KEY user_seen(user_id,last_seen),KEY device_lookup(user_id,device_hash),CONSTRAINT mv_auth_sessions_user_fk FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB');}
  $ready=true;
 }
 function mv_auth_add_version($table){
@@ -214,7 +216,7 @@ function mv_auth_rename($uid,$un){
 }
 function mv_auth_device(){
  static $memo=null;if($memo!==null)return $memo;$value=$_COOKIE['mv_auth_device']??null;
- if(!is_string($value)||!preg_match('/^[a-f0-9]{64}$/D',$value)){$value=bin2hex(random_bytes(32));mv_auth_cookie('mv_auth_device',$value,time()+31536000,true);}
+ if(!is_string($value)||!preg_match('/^[a-f0-9]{64}$/D',$value)){$value=bin2hex(random_bytes(32));if(PHP_SAPI!=='cli')mv_auth_cookie('mv_auth_device',$value,time()+31536000,true);}
  return $memo=hash('sha256',$value);
 }
 
