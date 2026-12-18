@@ -238,6 +238,7 @@ if($uid&&!in_array($a,['login','signup','logout','auth_config','auth_user_check'
  $recovery=in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify'],true)&&($in['purpose']??null)==='reset'||$a==='auth_password_reset';
  if(!$recovery)$mvStatus=mv_account_guard($uid,$a);
  if($a==='account_status'){if($post)err('GET required',405);out($mvStatus);}
+ if($a==='system_notifs'){if($post)err('GET required',405);rl('systemnotifs:'.$uid,30,60);out(['items'=>mv_system_rows($uid)]);}
  if($a==='me'&&isset($mvStatus)&&mv_account_full_block($mvStatus['status'])){
   $m=q('SELECT id,username,name FROM users WHERE id=?',[$uid])->fetch();$m['account_status']=$mvStatus;out(['me'=>$m,'last_id'=>0,'unread'=>0,'nu'=>0,'mr'=>0]);
  }
@@ -402,6 +403,7 @@ case 'notifs':
      foreach($rows as &$n)if(isset($links[$n['id']]))$n['comment_id']=$links[$n['id']];unset($n);
    }
  }
+ foreach($rows as &$n){$system=mv_system_notification($n);if($system!==null){$n['system']=$system;$n['data']='';}}unset($n);
  out($rows);
 case 'notif_read':
  if(array_key_exists('id',$in)||array_key_exists('through',$in)){
@@ -836,6 +838,9 @@ case 'push_unsub':
  out(['ok'=>1]);
 case 'push_test':out(['result'=>push_to($uid)]);
 case 'notif':
+ // Prioritize critical notices independently of social quiet/mute preferences.
+ $critical=q('SELECT type,actor FROM notifs WHERE user_id=? AND actor=0 AND read_at IS NULL AND type IN('.mv_system_types_sql(true).') AND created>=UNIX_TIMESTAMP()-86400 ORDER BY created DESC,id DESC LIMIT 1',[$uid])->fetch();
+ if($critical&&($template=mv_system_notification($critical)))out(['n'=>1,'name'=>'Mayuric','body'=>'You have an important account update. Open Mayuric to review.','h'=>$template['route'],'tag'=>'system-critical','private'=>1]);
  try{q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]);}catch(Throwable $e){}
  $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
  if($cl&&chat_locked($uid,(int)$cl['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'Incoming call','private'=>1,'h'=>'#/home']);
@@ -851,7 +856,7 @@ case 'notif':
  if(!$r){$gm=q('SELECT g.gk,g.name,m.body,s.name sname,s.avatar savatar FROM gmsgs m JOIN cgroups g ON g.id=m.group_id JOIN gmembers b ON b.group_id=m.group_id AND b.user_id=? LEFT JOIN users s ON s.id=m.sender_id WHERE m.id>b.last_read AND m.sender_id<>? AND m.sys=0 AND m.deleted=0 ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
   if($gm){if(preg_match('/^\[\[reel:[A-Za-z0-9]{11}\]\]$/D',$gm['body']))$gm['body']='Shared reel';if(preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$gm['body'],$pm))out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['sname']?:$gm['name'],'avatar'=>$gm['savatar'],'body'=>'sent you a post in '.$gm['name'],'post_thumb'=>mv_push_post_thumb($pm[1],$uid),'tag'=>'group-'.$gm['gk']]);out(['n'=>1,'id'=>0,'h'=>'#/g/'.$gm['gk'],'name'=>$gm['name'],'body'=>$gm['sname'].': '.(preg_match('/^\[\[img:/',$gm['body'])?'📷 Photo':mb_substr($gm['body'],0,100))]);}}
  {$n=q('SELECT n.type,n.data,n.actor,n.created t,u.name,u.avatar FROM notifs n LEFT JOIN users u ON u.id=n.actor WHERE n.user_id=? AND n.read_at IS NULL AND NOT (n.type IN("mreq","maccept") AND EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=n.user_id AND cp.peer_id=n.actor AND cp.archived=1))'.legacy_notif_where($uid).p_notif_where($uid).' ORDER BY n.created DESC,n.id DESC LIMIT 1',[$uid])->fetch();
-  if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(in_array($n['type'],['plike','pcomment','preply','pmention','pcmention','pquote','pcollab','prview100','prview1000'],true)){
+  if($n&&(!$r||(int)$n['t']>=(int)$r['t'])){if(($system=mv_system_notification($n))!==null)out(['n'=>1,'name'=>'Mayuric','body'=>'You have a new account update. Open Mayuric to review.','h'=>$system['route'],'tag'=>'system-update','private'=>1]);if(in_array($n['type'],['plike','pcomment','preply','pmention','pcmention','pquote','pcollab','prview100','prview1000'],true)){
     $parts=explode('/',(string)$n['data'],2);$pk=$parts[0];$comment=in_array($n['type'],['pcomment','preply','pcmention'],true)&&isset($parts[1])&&preg_match('/^[1-9][0-9]{0,18}$/D',$parts[1])?'/'.$parts[1]:'';
     $isReel=isset(mv_notif_reel_keys([$pk],$uid)[$pk]);$body=['plike'=>$isReel?'liked your Reel':'liked your post','pcomment'=>$isReel?'commented on your Reel':'commented on your post','preply'=>'replied to your comment','pmention'=>$isReel?'mentioned you in a Reel':'mentioned you in a post','pcmention'=>'mentioned you in a comment','pquote'=>$isReel?'created a response Reel':'quoted your post','pcollab'=>'invited you to collaborate','prview100'=>'Your Reel reached 100 views!','prview1000'=>'Your Reel reached 1,000 views!'][$n['type']];
     out(['n'=>1,'name'=>$n['name']?:'Mayuric','avatar'=>$n['avatar'],'body'=>$body,'post_thumb'=>($isReel||$n['type']==='plike')?mv_push_post_thumb($pk,$uid):null,'h'=>($isReel?'#/reels/':'#/p/').$pk.$comment,'tag'=>'post-'.$n['type'].'-'.str_replace('/','-',$n['data'])]);

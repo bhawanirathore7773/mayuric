@@ -1,5 +1,5 @@
 // Push-only worker. No fetch handler or Cache Storage writes for private API/media.
-function safePushRoute(h){return typeof h==='string'&&/^#\/(?:home|alerts|chats|dm\/[a-z0-9_.]{3,20}|g\/[a-f0-9]{16}|(?:p|reels)\/[A-Za-z0-9]{11}(?:\/[1-9]\d{0,18})?)$/.test(h)?h:'#/home'}
+function safePushRoute(h){return typeof h==='string'&&/^#\/(?:home|alerts|chats|edit\/(?:devices|status)|dm\/[a-z0-9_.]{3,20}|g\/[a-f0-9]{16}|(?:p|reels)\/[A-Za-z0-9]{11}(?:\/[1-9]\d{0,18})?)$/.test(h)?h:'#/home'}
 let notificationGeneration=0;
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(clients.claim()));

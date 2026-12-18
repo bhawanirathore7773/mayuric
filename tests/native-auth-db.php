@@ -11,7 +11,7 @@ define('MAYURIC_RATE_LIMIT',true);require dirname(__DIR__).'/rate_limit.php';
 define('MAYURIC_NATIVE_INTERNAL',true);define('MAYURIC_NATIVE_AUTH',true);require dirname(__DIR__).'/native_auth.php';
 $_SERVER['HTTPS']='on';$_SERVER['REMOTE_ADDR']='127.0.0.1';
 q("CREATE TABLE users(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,username VARCHAR(20) NOT NULL UNIQUE,name VARCHAR(80) NOT NULL,pass VARCHAR(255) NOT NULL) ENGINE=InnoDB");
-q("CREATE TABLE notifs(user_id INT UNSIGNED,type VARCHAR(12),created INT UNSIGNED) ENGINE=InnoDB");
+q("CREATE TABLE notifs(id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id INT UNSIGNED,type VARCHAR(12),actor INT UNSIGNED NOT NULL DEFAULT 0,data VARCHAR(40) NOT NULL DEFAULT '',created INT UNSIGNED,read_at INT UNSIGNED NULL) ENGINE=InnoDB");
 $server=['HTTP_X_MAYURIC_NATIVE'=>'1','HTTP_X_REQ'=>'1','CONTENT_TYPE'=>'application/json'];
 mv_native_guard('m_login',$server,true);fails(fn()=>mv_native_guard('m_login',$server,false),405,'no GET login');fails(fn()=>mv_native_guard('m_login',$server+['HTTP_COOKIE'=>'x'],true),403,'cookie isolation');fails(fn()=>mv_native_guard('m_login',$server+['HTTP_ORIGIN'=>'https://other.example'],true),403,'browser origin rejected');fails(fn()=>mv_native_guard('password',$server,true),403,'legacy mutation denied');
 fails(fn()=>mv_native_login(['username'=>'unknown','password'=>'password'],false),401,'login never signs up');
@@ -43,6 +43,12 @@ fails(fn()=>mv_account_guard($uid,'p_create'),403,'restricted post denied');ok(m
 mv_account_set_status($uid,'suspended',time()+3600,[],'test_policy',1);
 fails(fn()=>mv_native_access('Bearer '.$e['access_token'],$id),401,'suspension revokes native session');
 fails(fn()=>mv_account_guard($uid,'p_feed'),403,'suspended feed denied');ok(mv_account_guard($uid,'me')['status']==='suspended','suspended status access allowed');
+ok(mv_account_guard($uid,'system_notifs')['status']==='suspended','suspended system notices allowed');
+$notices=mv_system_rows($uid);ok(count(array_filter($notices,fn($n)=>$n['type']==='act_susp'&&$n['system']['critical']))===1,'status notification recorded atomically');
+ok(mv_system_notification(['type'=>'act_susp','actor'=>2])===null,'social actor cannot impersonate system');
+ok(mv_system_notification(['type'=>'pw_chg','actor'=>0,'data'=>'private text'])['body']!=='private text','system copy ignores stored data');
+ok(mv_system_rows($uid+999)===[],'system notices isolated by recipient');
+try{mv_system_insert($uid,'act_warn','https://untrusted.invalid');throw new LogicException('Unsafe ref accepted');}catch(InvalidArgumentException $refError){ok(true,'unsafe notification reference refused');}
 q('UPDATE users SET status_until=UNIX_TIMESTAMP()-1 WHERE id=?',[$uid]);ok(mv_account_status($uid)['status']==='active','timed suspension expires');
 $e=mv_native_login(['username'=>'alice','password'=>'newpassword123'],false);
 ok(mv_audit_verify($checkpoint)['ok'],'status events chained and original external checkpoint retained');

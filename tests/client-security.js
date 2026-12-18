@@ -13,6 +13,7 @@ console.log('PASS reaction renderer allows only known emoji');
 const routeLine=html.split('\n').find(l=>l.startsWith('function safePushRoute('));assert(routeLine);
 vm.runInContext(routeLine,context);
 for(const h of ['https://evil.invalid','javascript:alert(1)','#/dm/<script>','#/p/short',null])assert.equal(context.safePushRoute(h),'#/home');
+assert.equal(context.safePushRoute('#/edit/devices'),'#/edit/devices');assert.equal(context.safePushRoute('#/edit/status'),'#/edit/status');assert.equal(context.safePushRoute('#/edit/devices/secure'),'#/home');assert.equal(context.safePushRoute('#/edit/status?x=1'),'#/home');
 assert.equal(context.safePushRoute('#/dm/alice'),'#/dm/alice');assert.equal(context.safePushRoute('#/p/AbCdEf12345'),'#/p/AbCdEf12345');assert.equal(context.safePushRoute('#/p/AbCdEf12345/42'),'#/p/AbCdEf12345/42');for(const h of ['#/p/AbCdEf12345/0','#/p/AbCdEf12345/1/2','#/p/AbCdEf12345/42?x=1','#/p/AbCdEf12345/012'])assert.equal(context.safePushRoute(h),'#/home');
 assert.equal(context.safePushRoute('#/reels/AbCdEf12345'),'#/reels/AbCdEf12345');assert.equal(context.safePushRoute('#/reels/AbCdEf12345/9007199254740993'),'#/reels/AbCdEf12345/9007199254740993');for(const suffix of ['/0','/012','/1/2','/42?x=1'])assert.equal(context.safePushRoute('#/reels/AbCdEf12345'+suffix),'#/home');
 console.log('PASS browser notification route allowlist');

@@ -51,6 +51,12 @@ test('session list and revocation are scoped to owner and revoke all credentials
  try{
  await call(other,'login',{data:{username:a.username,password}});
  const sessions=(await json(a.c,'auth_sessions')).items;expect(sessions).toHaveLength(2);expect((await json(a.c,'account_status')).status).toBe('active');await call(a.c,'account_status',{data:{},status:405});
+ const security=(await json(a.c,'system_notifs')).items;expect(security.some(n=>n.type==='login_new'&&n.system.critical)).toBe(true);
+ expect((await json(a.c,'notifs')).some(n=>n.type==='login_new'&&n.system?.critical)).toBe(true);
+ await call(a.c,'p_prefs',{data:{hidden_words:'',quiet:true,notif_mask:0}});
+ expect((await json(a.c,'notifs')).some(n=>n.type==='login_new'&&n.system?.critical)).toBe(true);
+ const push=await json(a.c,'notif');expect(push.private).toBe(1);expect(push.h).toBe('#/edit/devices');expect(push.body).not.toContain(a.username);
+ await call(a.c,'system_notifs',{data:{},status:405});
  const remote=sessions.find(x=>!x.current_device);expect(remote.id).toMatch(/^[a-f0-9]{32}$/);
  await call(b.c,'auth_session_revoke',{data:{id:remote.id},status:404});
  await call(a.c,'auth_session_revoke',{data:{id:remote.id}});

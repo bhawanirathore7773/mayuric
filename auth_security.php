@@ -97,10 +97,48 @@ function mv_auth_session_revoke_all($uid,$current,$password){
  if(mv_auth_token_user($current)!==(int)$uid)err('Please log in',401);
  mv_auth_rotate_all($uid);mv_audit_append('user',$uid,'sessions_revoke_all',$uid);$db->commit();return ['ok'=>1];
 }
+// F4: fixed templates. References are opaque identifiers, never message text or routes.
+function mv_system_templates(){
+ return [
+ 'login_new'=>['New sign-in','A new sign-in was recorded. Review your logged-in devices.','security',true,'#/edit/devices'],
+ 'pw_chg'=>['Password changed','Your password was changed. Secure your account if this was not you.','security',true,'#/edit/devices'],
+ 'sec_alert'=>['Account security alert','Review your account security.','security',true,'#/edit/devices'],
+ 'act_warn'=>['Account warning','Review your account status for more information.','status',true,'#/edit/status'],
+ 'act_rest'=>['Account restricted','Some account features are temporarily or permanently unavailable.','status',true,'#/edit/status'],
+ 'act_susp'=>['Account suspended','Your account access is limited. Review your account status.','status',true,'#/edit/status'],
+ 'act_ban'=>['Account banned','Your account access has been limited. Review your account status.','status',true,'#/edit/status'],
+ 'act_lift'=>['Account access updated','Your account status has been updated.','status',true,'#/edit/status'],
+ 'cont_rm'=>['Content moderation update','A moderation decision has been recorded for your content.','status',true,'#/edit/status'],
+ 'apl_upd'=>['Appeal update','There is an update to your appeal.','support',true,'#/alerts'],
+ 'rep_ack'=>['Report received','Your report has been received.','support',false,'#/alerts'],
+ 'rep_upd'=>['Report update','There is an update to your report.','support',false,'#/alerts'],
+ 'ver_upd'=>['Verification update','There is an update to your verification request.','support',true,'#/alerts'],
+ 'tkt_rep'=>['Support reply','Support has replied to your request.','support',false,'#/alerts'],
+ 'tkt_upd'=>['Support update','There is an update to your support request.','support',false,'#/alerts'],
+ 'rec_upd'=>['Recovery update','There is an update to your account recovery request.','security',true,'#/edit/status'],
+ 'announce'=>['Mayuric announcement','There is an update from Mayuric.','general',false,'#/alerts']
+ ];
+}
+function mv_system_types_sql($criticalOnly=false){
+ $types=[];foreach(mv_system_templates() as $type=>$t)if(!$criticalOnly||$t[3])$types[]="'".$type."'";
+ return implode(',',$types);
+}
+function mv_system_notification($row){
+ $t=mv_system_templates()[$row['type']??'']??null;if(!$t||(int)($row['actor']??-1)!==0)return null;
+ return ['title'=>$t[0],'body'=>$t[1],'category'=>$t[2],'critical'=>$t[3],'route'=>$t[4]];
+}
+function mv_system_insert($uid,$type,$ref=''){
+ if(!isset(mv_system_templates()[$type])||!is_string($ref)||!preg_match('/^(?:[a-f0-9]{32}|[1-9][0-9]{0,18})?$/D',$ref))throw new InvalidArgumentException('Invalid system notification');
+ q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(?,?,0,?,UNIX_TIMESTAMP())',[$uid,$type,$ref]);
+}
+function mv_system_rows($uid){
+ $rows=q('SELECT id,type,actor,created t,read_at r FROM notifs WHERE user_id=? AND actor=0 AND type IN('.mv_system_types_sql().') ORDER BY created DESC,id DESC LIMIT 50',[$uid])->fetchAll();
+ foreach($rows as &$r)$r['system']=mv_system_notification($r);unset($r);return $rows;
+}
 function mv_auth_security_notice($uid,$type){
- if(!in_array($type,['login_new','pw_chg'],true))return;
- // Old installations may not have notifications initialized yet. Never fail credential issuance after commit.
- try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$type]);}catch(Throwable $e){error_log('Mayuric security notification unavailable');return;}
+ if(!isset(mv_system_templates()[$type]))return;
+ // Legacy deployments may not have notifications initialized. Never fail login after commit.
+ try{mv_system_insert($uid,$type);}catch(Throwable $e){error_log('Mayuric security notification unavailable');return;}
  if(function_exists('push_to')){try{push_to($uid);}catch(Throwable $e){error_log('Mayuric security push unavailable');}}
 }
 function mv_auth_known_device($uid,$device){
@@ -489,7 +527,7 @@ function mv_account_feature_allowed($state,$feature){
 }
 function mv_account_guard($uid,$action){
  $state=mv_account_status($uid);$status=$state['status'];
- if(mv_account_full_block($status)&&!in_array($action,['me','account_status','logout','p_reel_data_export','auth_sessions','auth_sessions_revoke_all'],true))err('Account access is limited. Review your account status.',403);
+ if(mv_account_full_block($status)&&!in_array($action,['me','account_status','system_notifs','logout','p_reel_data_export','auth_sessions','auth_sessions_revoke_all'],true))err('Account access is limited. Review your account status.',403);
  $feature=mv_account_action_feature($action);
  if($status==='restricted'&&$feature&&in_array($feature,$state['features'],true))err(ucfirst($feature).' is restricted'.($state['until']?' until '.gmdate('Y-m-d H:i',$state['until']).' UTC':'').'. Review your account status.',403);
  return $state;
@@ -506,6 +544,9 @@ function mv_account_set_status($uid,$status,$until,$features,$reason,$operator){
   q('UPDATE users SET status=?,status_until=?,status_reason_code=?,status_ref=?,status_features=? WHERE id=?',[$status,$until,$reason,$ref,implode(',',$features),$uid]);
   if(in_array($status,['suspended','banned','deactivated','pending_delete'],true))mv_auth_rotate_all($uid);
   mv_audit_append('operator',$operator,'account_status_change',$uid,['status'=>$status,'until'=>$until??0,'features'=>implode(',',$features),'reason_code'=>$reason,'ref'=>$ref]);
+  $notice=['active'=>'act_lift','restricted'=>'act_rest','suspended'=>'act_susp','banned'=>'act_ban','deactivated'=>'act_susp','pending_delete'=>'act_susp'][$status];
+  // State change and notification commit together. No raw reason in notification.
+  mv_system_insert($uid,$notice,$ref);
   $db->commit();return mv_account_status($uid);
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
