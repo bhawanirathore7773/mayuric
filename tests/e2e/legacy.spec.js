@@ -113,6 +113,73 @@ test('authorized configuration admin can edit a bounded setting through the acco
   await c.close();
  }
 });
+test('lost-phone recovery UI requires two reviews, a fresh OTP and revokes old access',async({browser})=>{
+ const admin=await browser.newContext({baseURL:base}),requester=await browser.newContext({baseURL:base}),reviewerA=await browser.newContext({baseURL:base}),reviewerB=await browser.newContext({baseURL:base});
+ let target=null,initial=null;
+ const fixture=(...args)=>require('node:child_process').execFileSync('php',[require('node:path').join(__dirname,'fixture.php'),...args]);
+ const phone=()=>'+918'+String(crypto.randomInt(100000000,1000000000));
+ const oldPhone=phone();let newPhone=phone();while(newPhone===oldPhone)newPhone=phone();
+ const readCode=number=>JSON.parse(require('node:fs').readFileSync(require('node:path').join(process.env.RUNNER_TEMP,'mayuric-private','otp-test.log'),'utf8').trim().split('\n').reverse().find(line=>JSON.parse(line).phone===number)).code;
+ async function grant(ctx,purpose,number){
+  const {challenge}=await json(ctx,'auth_otp_challenge',{data:{purpose}});let nonce=0;
+  while(!/^000[0-3]/.test(crypto.createHash('sha256').update(challenge+':'+nonce).digest('hex')))nonce++;
+  const r=await json(ctx,'auth_otp_send',{data:{purpose,phone:number,challenge,nonce:String(nonce),website:''}});
+  return (await json(ctx,'auth_otp_verify',{data:{purpose,request_id:r.request_id,code:readCode(number)}})).grant;
+ }
+ try{
+  await call(admin,'login',{data:{username:'e2e_owner',password}});
+  initial=(await json(admin,'admin_config_list')).items.find(x=>x.key==='recovery_enabled');
+  await call(admin,'admin_config_save',{data:{key:initial.key,value:true,revision:initial.revision,password}});
+  target=await fresh(browser);
+  await call(target.c,'auth_phone_attach',{data:{phone:oldPhone,grant:await grant(target.c,'attach',oldPhone),password}});
+  expect((await json(target.c,'me')).me.phone_verified).toBe(true);
+  const page=await requester.newPage();await page.goto('/');
+  await page.getByRole('button',{name:'Lost access to your phone?'}).click();
+  await page.getByLabel('Existing username').fill(target.username);
+  await page.getByLabel('New mobile number').fill(newPhone);
+  await page.getByRole('button',{name:'Send verification code'}).click();
+  await expect(page.getByLabel('Verification code')).toBeVisible({timeout:30000});
+  await page.getByLabel('Verification code').fill(readCode(newPhone));
+  await page.getByRole('button',{name:'Verify code'}).click();
+  await expect(page.getByRole('heading',{name:'Request received'})).toBeVisible();
+  const receipt=await page.getByLabel('Private recovery receipt').inputValue();expect(receipt).toMatch(/^[a-f0-9]{32}\.[a-f0-9]{64}$/);
+  const [requestId,ticket]=receipt.split('.');
+  expect(await page.evaluate(t=>JSON.stringify([location.href,{...localStorage},{...sessionStorage}]).includes(t),ticket)).toBe(false);
+  const foreign=await browser.newContext({baseURL:base});try{await call(foreign,'recovery_status',{data:{request_id:requestId,ticket},status:404})}finally{await foreign.close()}
+  await page.getByRole('button',{name:'Track request'}).click();await page.getByRole('button',{name:'Check status'}).click();
+  await expect(page.getByRole('heading',{name:'Awaiting independent review'})).toBeVisible();
+  async function review(ctx,username,evidence,expected){
+   await call(ctx,'login',{data:{username,password}});const reviewer=await ctx.newPage();await reviewer.goto('/#/edit/status');
+   await reviewer.getByRole('button',{name:'Account recovery review queue'}).click();
+   const card=reviewer.locator('#rec-body section').filter({hasText:requestId});
+   await card.getByLabel('Private evidence reference (opaque ID only)').fill(evidence);
+   await card.getByLabel('Current password').fill(password);
+   await card.getByRole('checkbox').check();await card.getByRole('button',{name:'Approve review'}).click();
+   await expect(reviewer.locator('#rec-feedback')).toHaveText(expected);
+   await reviewer.close();
+  }
+  await review(reviewerA,'e2e_follower','case-a-'+requestId,'First review recorded. A different reviewer is required.');
+  await page.getByRole('button',{name:'Refresh status'}).click();await expect(page.getByRole('heading',{name:'Awaiting independent review'})).toBeVisible();
+  await review(reviewerB,'e2e_outsider','case-b-'+requestId,'Decision recorded.');
+  await page.getByRole('button',{name:'Refresh status'}).click();await expect(page.getByRole('heading',{name:'Approved — security hold'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Verify new phone again'})).toHaveCount(0);
+  expect((await json(target.c,'recovery_pending')).items.some(r=>r.id===requestId)).toBe(true);
+  fixture('recovery-hold-age',requestId);fixture('auth-otp-age',newPhone.slice(3));
+  await page.getByRole('button',{name:'Refresh status'}).click();await page.getByRole('button',{name:'Verify new phone again'}).click();
+  await page.getByLabel('New mobile number').fill(newPhone);await page.getByRole('button',{name:'Send fresh code'}).click();
+  await expect(page.getByLabel('Verification code')).toBeVisible({timeout:30000});
+  await page.getByLabel('Verification code').fill(readCode(newPhone));await page.getByRole('button',{name:'Verify code'}).click();
+  await page.getByLabel('New password',{exact:true}).fill('Recovered!456');await page.getByLabel('Confirm new password').fill('Recovered!456');
+  await page.getByRole('button',{name:'Complete recovery'}).click();await expect(page.getByRole('heading',{name:'Recovery complete'})).toBeVisible();
+  expect((await json(target.c,'me')).me).toBeNull();
+  await call(requester,'login',{data:{username:newPhone,password:'Recovered!456'}});
+  expect((await json(requester,'me')).me.username).toBe(target.username);
+  expect((await json(requester,'system_notifs')).items.some(n=>n.type==='pw_chg'&&n.system.critical)).toBe(true);
+ }finally{
+  if(initial){const current=(await json(admin,'admin_config_list')).items.find(x=>x.key==='recovery_enabled');if(current.value!==initial.value)await call(admin,'admin_config_save',{data:{key:current.key,value:initial.value,revision:current.revision,password}})}
+  await Promise.all([admin.close(),requester.close(),reviewerA.close(),reviewerB.close(),target?.c.close()]);
+ }
+});
 test('username rename reserves released name, redirects profile and enforces cooldown',async({browser})=>{
  const a=await fresh(browser),b=await fresh(browser),next='rename_'+key().slice(0,10);
  try{

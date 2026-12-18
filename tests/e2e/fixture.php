@@ -4,6 +4,11 @@ if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if(getenv('MV_E2E_CONFIRM')!=='DISPOSABLE_CI'||getenv('CI')!=='true')throw new RuntimeException('CI only');
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
 
+if(($argv[1]??'')==='recovery-hold-age'){
+ $id=$argv[2]??'';if(!preg_match('/^[a-f0-9]{32}$/D',$id))throw new RuntimeException('Invalid disposable reference');
+ $s=$db->prepare("UPDATE mv_auth_recovery SET approved_at=UNIX_TIMESTAMP()-90000 WHERE id=? AND state='approved'");
+ $s->execute([$id]);if($s->rowCount()!==1)throw new RuntimeException('Missing approved disposable request');exit;
+}
 if(($argv[1]??'')==='auth-otp-age'){
  $phone=$argv[2]??'';if(!preg_match('/^[6-9][0-9]{9}$/D',$phone))throw new RuntimeException('Invalid disposable phone');
  $master=hash('sha256','mayuric disposable CI only key');$derived=hash_hmac('sha256','mayuric-auth-v1:phone-index',hex2bin($master),true);$blind=hash_hmac('sha256','+91'.$phone,$derived);

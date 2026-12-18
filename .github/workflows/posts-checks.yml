@@ -203,6 +203,8 @@ jobs:
           define('MV_AUTH_PHONE_ENABLED',true);
           define('APP_ENV','dev');
           define('MV_AUTH_CONFIG_ADMIN_IDS',[1]); // disposable E2E fixture owner only
+          define('MV_AUTH_RECOVERY_ENABLED',true); // disposable CI; database flag defaults off
+          define('MV_AUTH_RECOVERY_REVIEWER_IDS',[2,3]); // distinct disposable fixture accounts
           define('MV_AUTH_MASTER_KEY',hash('sha256','mayuric disposable CI only key'));
           define('MV_AUTH_SMS_LOG',dirname(__DIR__).'/mayuric-private/otp-test.log');
           define('MV_AUTH_CONSENT_VERSION','test-v1');
