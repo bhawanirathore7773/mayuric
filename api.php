@@ -270,7 +270,7 @@ if($a==='signup'){
 if($a==='auth_config'){if($post)err('GET required',405);out(mv_auth_policy());}
 if(in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify','auth_password_reset','auth_phone_attach'],true)){
  if(!$post)err('POST required',405);mv_auth_phone_require();if(($in['purpose']??null)==='recovery'&&$uid)err('Log out before starting account recovery.',409);
- if($a==='auth_otp_challenge'){if(($in['purpose']??null)==='attach'&&!$uid)err('Please log in',401);out(mv_auth_otp_challenge($in['purpose']??null));}
+ if($a==='auth_otp_challenge'){if(($in['purpose']??null)==='attach'&&!$uid)err('Please log in',401);out(mv_auth_otp_challenge($in['purpose']??null,$uid));}
  if($a==='auth_otp_send')out(mv_auth_otp_send($in,$uid));
  if($a==='auth_otp_verify')out(mv_auth_otp_verify($in,$uid));
  if($a==='auth_password_reset')out(mv_auth_reset_verified($in));

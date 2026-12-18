@@ -220,3 +220,13 @@ mv_auth_retention(500,true);
 ok(!q('SELECT 1 FROM mv_auth_recovery WHERE id=?',[$unknown['request_id']])->fetchColumn(),'aged recovery removed');
 ok((bool)q('SELECT 1 FROM mv_auth_recovery WHERE id=?',[$req['request_id']])->fetchColumn(),'recent completed receipt retained');
 ok(mv_audit_verify()['ok'],'retention preserves audit chain');
+
+ok(mv_auth_otp_device('attach',$ra)!==mv_auth_otp_device('attach',$rb),'attach OTP scoped to account as well as device');
+ok(mv_auth_otp_device('recovery',$ra)===mv_auth_device(),'anonymous recovery device remains compatible');
+fails(fn()=>mv_auth_otp_device('attach',0),401,'anonymous attach proof denied');
+$attachPhone='+919876543214';$attachId=bin2hex(random_bytes(16));$attachGrant=bin2hex(random_bytes(32));
+q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,expires,created,delivery,verified_at,grant_hash,grant_expires) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()+300,UNIX_TIMESTAMP(),1,UNIX_TIMESTAMP(),?,UNIX_TIMESTAMP()+900)',[$attachId,'attach',mv_auth_phone_index($attachPhone),str_repeat('a',64),mv_auth_otp_device('attach',$ra),str_repeat('b',64),hash('sha256',$attachId),hash('sha256',$attachGrant)]);
+$db->beginTransaction();fails(fn()=>mv_auth_grant_lock($attachGrant,$attachPhone,'attach',$rb),403,'attach grant cannot cross accounts');
+$db->beginTransaction();ok(mv_auth_grant_lock($attachGrant,$attachPhone,'attach',$ra)['id']===$attachId,'attach grant usable by intended account');$db->rollBack();
+ok(mv_config_valid('otp_ttl_seconds',120)&&!mv_config_valid('otp_ttl_seconds',301),'OTP lifetime bounded');
+ok(mv_config_valid('otp_max_attempts',3)&&!mv_config_valid('otp_max_attempts',6),'OTP attempts bounded');

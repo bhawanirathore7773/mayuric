@@ -259,7 +259,7 @@ function mv_auth_cache_set($key,$v){
  try{if(!@chmod($tmp,0600))return;if(@file_put_contents($tmp,json_encode($entry,JSON_THROW_ON_ERROR))!==false)@rename($tmp,$path);}finally{if(is_file($tmp))@unlink($tmp);}
 }
 function mv_auth_name_taken($name,$owner=0,$cache=false){
- global $db;$epoch=$cache&&!$owner&&!$db->inTransaction()?mv_auth_cache_epoch():null;
+ global $db;$epoch=$cache&&!$owner&&!$db->inTransaction()&&mv_config('name_cache_enabled')?mv_auth_cache_epoch():null;
  $key=$epoch!==null?mv_auth_cache_key($name,$epoch):null;if($key!==null){$v=mv_auth_cache_get($key);if($v!==null)return $v;}
  $taken=(bool)q('SELECT 1 FROM users WHERE username=? AND id<>? LIMIT 1',[$name,$owner])->fetchColumn();
  if(!$taken){$history=mv_auth_name_history($name);$taken=$history&&(int)$history['owner_id']!==$owner;}
@@ -387,8 +387,13 @@ function mv_auth_sms_send($phone,$code){
  $data=is_string($response)?json_decode($response,true):null;return $status===200&&is_array($data)&&($data['type']??null)==='success';
 }
 function mv_auth_otp_purpose($v){if(!in_array($v,['signup','reset','attach','recovery'],true))err('Invalid verification purpose');mv_config_otp_purpose($v);return $v;}
-function mv_auth_otp_challenge($purpose){
- $purpose=mv_auth_otp_purpose($purpose);$device=mv_auth_device();rl('otp-pow-ip:'.($_SERVER['REMOTE_ADDR']??''),30,600);rl('otp-pow-device:'.$device,20,600);
+function mv_auth_otp_device($purpose,$uid=0){
+ $device=mv_auth_device();if($purpose!=='attach')return $device;
+ if(!$uid)err('Please log in',401);
+ return mv_auth_digest('attach-device',$device.'|'.(int)$uid);
+}
+function mv_auth_otp_challenge($purpose,$uid=0){
+ $purpose=mv_auth_otp_purpose($purpose);$device=mv_auth_otp_device($purpose,$uid);rl('otp-pow-ip:'.($_SERVER['REMOTE_ADDR']??''),30,600);rl('otp-pow-device:'.mv_auth_device(),20,600);
  $seed=bin2hex(random_bytes(16));$expires=time()+180;$payload=$seed.'.'.$expires;
  return ['challenge'=>$payload.'.'.mv_auth_digest('pow',$purpose.'|'.$device.'|'.$payload),'difficulty'=>14];
 }
@@ -401,10 +406,10 @@ function mv_auth_otp_proof($challenge,$nonce,$purpose,$device){
 function mv_auth_otp_send($in,$uid){
  mv_security_schema();$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
  if(!empty($in['website']))err('Unable to send verification code.');
- $phone=mv_auth_phone($in['phone']??null);$blind=mv_auth_phone_index($phone);$device=mv_auth_device();
+ $phone=mv_auth_phone($in['phone']??null);$blind=mv_auth_phone_index($phone);$device=mv_auth_otp_device($purpose,$uid);
  $pow=mv_auth_otp_proof($in['challenge']??null,$in['nonce']??null,$purpose,$device);
  $ip=mv_auth_digest('ip',$_SERVER['REMOTE_ADDR']??'');$prefix=mv_auth_digest('prefix',substr($phone,0,6));
- rl('otp-number-hour:'.$blind,mv_config('otp_number_hour'),3600);rl('otp-number-day:'.$blind,mv_config('otp_number_day'),86400);rl('otp-ip-hour:'.$ip,mv_config('otp_ip_hour'),3600);rl('otp-ip-day:'.$ip,mv_config('otp_ip_day'),86400);rl('otp-device-hour:'.$device,mv_config('otp_device_hour'),3600);rl('otp-device-day:'.$device,mv_config('otp_device_day'),86400);rl('otp-prefix:'.$prefix,mv_config('otp_prefix_hour'),3600);
+ rl('otp-number-hour:'.$blind,mv_config('otp_number_hour'),3600);rl('otp-number-day:'.$blind,mv_config('otp_number_day'),86400);rl('otp-ip-hour:'.$ip,mv_config('otp_ip_hour'),3600);rl('otp-ip-day:'.$ip,mv_config('otp_ip_day'),86400);rl('otp-device-hour:'.mv_auth_device(),mv_config('otp_device_hour'),3600);rl('otp-device-day:'.mv_auth_device(),mv_config('otp_device_day'),86400);rl('otp-prefix:'.$prefix,mv_config('otp_prefix_hour'),3600);
  $cap=mv_config('otp_global_hour');
  rl('otp-global-hour',$cap,3600);
  if(q('SELECT 1 FROM mv_auth_otp_requests WHERE pow_hash=?',[$pow])->fetchColumn())err('Verification challenge already used.');
@@ -412,7 +417,7 @@ function mv_auth_otp_send($in,$uid){
  $wait=min(120,30*(1+max(0,(int)$recent['n']-1)));$elapsed=time()-(int)$recent['last'];if($recent['last']&&$elapsed<$wait){header('Retry-After: '.($wait-$elapsed));err('Please wait before requesting another code.',429);}
  rl('otp-cooldown:'.$blind,1,30);
  $id=bin2hex(random_bytes(16));$code=str_pad((string)random_int(0,999999),6,'0',STR_PAD_LEFT);$h=mv_auth_digest('otp-code',$id.'|'.$code);
- q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,expires,created) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()+300,UNIX_TIMESTAMP())',[$id,$purpose,$blind,$h,$device,$ip,$pow]);
+ q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,max_attempts,expires,created) VALUES(?,?,?,?,?,?,?,?,UNIX_TIMESTAMP()+?,UNIX_TIMESTAMP())',[$id,$purpose,$blind,$h,$device,$ip,$pow,mv_config('otp_max_attempts'),mv_config('otp_ttl_seconds')]);
  $beg=hrtime(true);
  $eligible=$purpose!=='reset'||(bool)q('SELECT 1 FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[$blind])->fetchColumn();
  $delivered=false;try{if($eligible)$delivered=mv_auth_sms_send($phone,$code);}catch(Throwable $e){error_log('Mayuric OTP transport failed');}
@@ -421,12 +426,12 @@ function mv_auth_otp_send($in,$uid){
  if($purpose==='reset')usleep((int)max(0,2000000-(hrtime(true)-$beg)/1000));
  elseif(!$delivered)err('Could not send a verification code. Please try again later.',503);
  if(random_int(1,20)===1)q('DELETE FROM mv_auth_otp_requests WHERE created<UNIX_TIMESTAMP()-86400 ORDER BY created LIMIT 100');
- return ['request_id'=>$id,'resend_after'=>min(120,30*(1+(int)$recent['n'])),'message'=>$purpose==='reset'?"If an account matches, we've sent a code.":'Verification code requested.'];
+ return ['request_id'=>$id,'expires_in'=>mv_config('otp_ttl_seconds'),'resend_after'=>min(120,30*(1+(int)$recent['n'])),'message'=>$purpose==='reset'?"If an account matches, we've sent a code.":'Verification code requested.'];
 }
 function mv_auth_otp_verify($in,$uid){
  global $db;mv_security_schema();$id=$in['request_id']??null;$code=$in['code']??null;$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
  if(!is_string($id)||!preg_match('/^[a-f0-9]{32}$/D',$id)||!is_string($code)||!preg_match('/^[0-9]{6}$/D',$code))err('Enter the six-digit code.');
- $device=mv_auth_device();rl('otp-verify-device:'.$device,30,600);rl('otp-verify-ip:'.($_SERVER['REMOTE_ADDR']??''),60,600);
+ $device=mv_auth_otp_device($purpose,$uid);rl('otp-verify-device:'.mv_auth_device(),30,600);rl('otp-verify-ip:'.($_SERVER['REMOTE_ADDR']??''),60,600);
  $db->beginTransaction();$r=q('SELECT * FROM mv_auth_otp_requests WHERE id=? FOR UPDATE',[$id])->fetch();
  if(!$r||$r['device_hash']!==$device||$r['purpose']!==$purpose||$r['verified_at']!==null||$r['consumed_at']!==null||(int)$r['expires']<=time()||(int)$r['attempts']>=(int)$r['max_attempts'])err('Code expired or invalid. Request a new code.',400);
  $matched=hash_equals($r['code_hmac'],mv_auth_digest('otp-code',$id.'|'.$code));if(!$matched||!(int)$r['delivery']){
@@ -434,11 +439,11 @@ function mv_auth_otp_verify($in,$uid){
  }
  $grant=bin2hex(random_bytes(32));q('UPDATE mv_auth_otp_requests SET verified_at=UNIX_TIMESTAMP(),grant_hash=?,grant_expires=UNIX_TIMESTAMP()+? WHERE id=?',[hash('sha256',$grant),$purpose==='reset'?600:900,$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'verified']);$db->commit();return ['grant'=>$grant,'expires_in'=>$purpose==='reset'?600:900];
 }
-function mv_auth_grant_lock($grant,$phone,$purpose){
+function mv_auth_grant_lock($grant,$phone,$purpose,$uid=0){
  mv_config_otp_purpose($purpose);
  if(!is_string($grant)||!preg_match('/^[a-f0-9]{64}$/D',$grant))err('Verify your phone first.',403);
  $r=q('SELECT * FROM mv_auth_otp_requests WHERE grant_hash=? FOR UPDATE',[hash('sha256',$grant)])->fetch();
- if(!$r||$r['purpose']!==$purpose||$r['device_hash']!==mv_auth_device()||$r['phone_blind_idx']!==mv_auth_phone_index($phone)||$r['verified_at']===null||$r['consumed_at']!==null||(int)$r['grant_expires']<=time())err('Phone verification expired. Please verify again.',403);
+ if(!$r||$r['purpose']!==$purpose||$r['device_hash']!==mv_auth_otp_device($purpose,$uid)||$r['phone_blind_idx']!==mv_auth_phone_index($phone)||$r['verified_at']===null||$r['consumed_at']!==null||(int)$r['grant_expires']<=time())err('Phone verification expired. Please verify again.',403);
  return $r;
 }
 function mv_auth_unique_username(){
@@ -490,7 +495,7 @@ function mv_auth_reset_verified($in){
 }
 function mv_auth_attach_verified($in,$uid){
  global $db;if(!$uid)err('Please log in',401);mv_auth_phone_require();$phone=mv_auth_phone($in['phone']??null);$password=mv_auth_password($in['password']??null);rl('otp-attach:'.$uid,5,600);
- $db->beginTransaction();$grant=mv_auth_grant_lock($in['grant']??null,$phone,'attach');$hash=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
+ $db->beginTransaction();$grant=mv_auth_grant_lock($in['grant']??null,$phone,'attach',$uid);$hash=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
  if(!is_string($hash)||!password_verify($password,$hash))err('Current password is incorrect.',403);
  if(q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn())err('Your account already has a verified phone.',409);
  try{q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,verified_at) VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,mv_auth_phone_index($phone),mv_auth_phone_box($phone)]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('This number cannot be used.',409);throw $e;}
@@ -640,6 +645,9 @@ function mv_config_specs(){
  'attach_enabled'=>['flag',true,'Add verified phone','Pause new phone attachments'],
  'rename_enabled'=>['flag',true,'Username changes','Pause profile username changes'],
  'recovery_enabled'=>['flag',false,'Lost-phone recovery','Requires protected server opt-in and two independent reviewers'],
+ 'name_cache_enabled'=>['flag',true,'Username availability cache','Disable cached availability without disabling signup'],
+ 'otp_max_attempts'=>['int',5,'OTP attempts per request','Only stricter than the existing maximum',3,5],
+ 'otp_ttl_seconds'=>['int',300,'OTP validity (seconds)','Applies only to newly issued codes',120,300],
  'otp_global_hour'=>['int',$cap,'SMS attempts per hour','Global maximum',1,$cap],
  'otp_number_hour'=>['int',4,'SMS per number / hour','Abuse protection',1,4],
  'otp_number_day'=>['int',8,'SMS per number / day','Abuse protection',1,8],
