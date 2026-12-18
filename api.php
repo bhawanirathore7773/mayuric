@@ -411,8 +411,9 @@ case 'notif_read':
   if(array_key_exists('id',$in)&&array_key_exists('through',$in))err('Invalid notification acknowledgement');
   $single=array_key_exists('id',$in);$raw=$in[$single?'id':'through'];
   if((!is_int($raw)&&!is_string($raw))||!preg_match('/^[1-9][0-9]{0,18}$/D',(string)$raw)||filter_var($raw,FILTER_VALIDATE_INT)===false)err('Invalid notification identifier');
-  q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND id'.($single?'=':'<=').'? AND read_at IS NULL',[$uid,(int)$raw]);
- }else q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND read_at IS NULL',[$uid]);
+  $protect=$single?'':' AND NOT (actor=0 AND type IN('.mv_system_types_sql(true).'))';
+  q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND id'.($single?'=':'<=').'? AND read_at IS NULL'.$protect,[$uid,(int)$raw]);
+ }else q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND read_at IS NULL AND NOT (actor=0 AND type IN('.mv_system_types_sql(true).'))',[$uid]);
  out(['ok'=>1,'nu'=>nunread()]);
 case 'reqs':
  $rq=q('SELECT x.id,x.username,x.name,x.avatar,(SELECT body FROM messages WHERE sender_id=r.sender AND receiver_id=? AND deleted=0 ORDER BY id DESC LIMIT 1) body,r.created t FROM chat_req r JOIN users x ON x.id=r.sender WHERE r.target=? AND r.state=0 AND x.id NOT IN(SELECT blocked FROM blocks WHERE blocker=?) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=r.target AND cp.peer_id=r.sender AND cp.locked=1) ORDER BY r.created DESC',[$uid,$uid,$uid])->fetchAll();foreach($rq as &$r1)$r1['tk']=thread_tk($uid,(int)$r1['id']);unset($r1);out($rq);
