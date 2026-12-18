@@ -1,7 +1,7 @@
 # M1 authentication implementation — release HOLD
 
 ## Runtime
-Update api.php, auth_security.php, native_auth.php and index.html together. No secret or live configuration is included. Existing sessions and usernames remain usable. Browser login never creates users. New browser signup fails closed unless phone verification and owner-approved policy URLs are configured. Native HTTP signup returns 426 until the native verified signup flow is implemented; native login and existing sessions remain supported.
+Update api.php, auth_security.php, native_auth.php, index.html, auth-m1.js, auth-m1.css and profile-edit.css together. Authentication assets load only on login/signup/recovery/phone attachment; profile editor CSS is separately budgeted. No secret or live configuration is included. Existing sessions and usernames remain usable. Browser login never creates users. New browser signup fails closed unless phone verification and owner-approved policy URLs are configured. Native HTTP signup returns 426 until the native verified signup flow is implemented; native login and existing sessions remain supported.
 
 ## Configuration (protected config.php, do not commit)
 - MV_AUTH_PHONE_ENABLED: true after staging verification.

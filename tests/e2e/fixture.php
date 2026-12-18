@@ -4,6 +4,12 @@ if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 if(getenv('MV_E2E_CONFIRM')!=='DISPOSABLE_CI'||getenv('CI')!=='true')throw new RuntimeException('CI only');
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_e2e;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
 
+if(($argv[1]??'')==='auth-otp-age'){
+ $phone=$argv[2]??'';if(!preg_match('/^[6-9][0-9]{9}$/D',$phone))throw new RuntimeException('Invalid disposable phone');
+ $master=hash('sha256','mayuric disposable CI only key');$derived=hash_hmac('sha256','mayuric-auth-v1:phone-index',hex2bin($master),true);$blind=hash_hmac('sha256','+91'.$phone,$derived);
+ $db->prepare('UPDATE mv_auth_otp_requests SET created=UNIX_TIMESTAMP()-3601 WHERE phone_blind_idx=?')->execute([$blind]);
+ $db->prepare('DELETE FROM mv_rate_windows WHERE bucket=?')->execute([hash('sha256','30:otp-cooldown:'.$blind)]);exit;
+}
 if(($argv[1]??'')==='auth-account'){
  $un=$argv[2]??'';if(!preg_match('/^reg_[a-f0-9]{12}$/D',$un))throw new RuntimeException('Invalid test account');
  $db->prepare('INSERT INTO users(username,name,pass) VALUES(?,?,?)')->execute([$un,$un,password_hash('Disposable!123',PASSWORD_DEFAULT)]);exit;

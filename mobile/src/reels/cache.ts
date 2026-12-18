@@ -11,8 +11,9 @@ export function preloadDepth(r:Resources,slow:boolean,pressure:boolean){return p
 export function prediction(rows:Reel[],index:number,direction:number,depth:number){const result:string[]=[];for(let i=1;i<=Math.max(0,Math.min(2,depth));i++){const row=rows[index+i*(direction<0?-1:1)];if(row)result.push(row.pk)}return result}
 export function revision(v:unknown):v is {revision:string;bytes:number}{if(!v||typeof v!=='object')return false;const x=v as Record<string,unknown>;return typeof x.revision==='string'&&/^[a-f0-9]{64}$/.test(x.revision)&&typeof x.bytes==='number'&&Number.isSafeInteger(x.bytes)&&x.bytes>0&&x.bytes<=MAX_VIDEO_BYTES}
 export function downloadEntry(v:Record<string,unknown>,pk:string,account:string,now:number):Entry{
- if(!/^[A-Za-z0-9]{11}$/.test(pk)||!validHandle(v.videoHandle,account)||!revision(v))throw Error('Invalid cached Reel');
- return {pk,handle:v.videoHandle as string,revision:v.revision,bytes:v.bytes,stored:now}
+ const handle=v.videoHandle;
+ if(!/^[A-Za-z0-9]{11}$/.test(pk)||!validHandle(handle,account)||!revision(v))throw Error('Invalid cached Reel');
+ return {pk,handle:handle as string,revision:v.revision,bytes:v.bytes,stored:now}
 }
 export function matches(e:Entry,v:unknown){return revision(v)&&e.revision===v.revision&&e.bytes===v.bytes}
 export class ReelCache{

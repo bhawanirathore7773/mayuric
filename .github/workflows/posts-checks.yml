@@ -36,6 +36,7 @@ jobs:
         run: find . -name '*.php' -not -path './.git/*' -print0 | xargs -0 -n1 php -l
       - name: Parse JavaScript
         run: |
+          node --check auth-m1.js
           node --check posts.js
           node --check reels.js
           node --check reels-studio.js

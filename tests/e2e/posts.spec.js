@@ -203,8 +203,24 @@ test('real signup, remember-cookie rehydration and cancellation fence',async({br
   const data=post('Cancelled browser attempt');
   expect((await (await req(restored,'p_publish_cancel',{data:{client_key:data.client_key}})).json()).state).toBe('cancelled');
   await req(restored,'p_create',{data,status:409});
-  await req(restored,'logout',{data:{}});
-  await req(ctx,'p_config',{status:401});
+  // A verified reset invalidates both the original browser and remember-cookie session.
+  const recovery=await browser.newContext({baseURL:base});
+  try{
+   const page2=await recovery.newPage();await restrictExternal(recovery);await page2.goto('/#/home');
+   await page2.getByRole('button',{name:'Forgot password?'}).click();await page2.locator('#wiz-phone').fill(phone);
+   // Resend cooldown is global for the number. Move the disposable test request outside the window.
+   networkFixture('auth-otp-age',phone);
+   await page2.getByRole('button',{name:'Send code',exact:true}).click();
+   await expect(page2.locator('.mv-otp-box').first()).toBeVisible({timeout:30000});
+   const resetOtp=JSON.parse(require('node:fs').readFileSync(otpLog,'utf8').trim().split('\n').reverse().find(line=>JSON.parse(line).phone==='+91'+phone)).code;
+   const wrong=resetOtp==='000000'?'111111':'000000';
+   await page2.locator('.mv-otp-box').first().fill(wrong);await expect(page2.locator('#mv-wiz-status')).toContainText('4 tries left');
+   await page2.locator('.mv-otp-box').first().fill(resetOtp);await expect(page2.locator('#wiz-pass')).toBeVisible();
+   await page2.locator('#wiz-pass').fill('Replacement!456');await page2.getByRole('button',{name:'Reset password'}).click();await expect(page2.locator('.mp-home')).toBeVisible();
+   await req(ctx,'p_config',{status:401});await req(restored,'p_config',{status:401});
+   await req(recovery,'logout',{data:{}});await req(recovery,'login',{data:{username:'+91'+phone,password:'Replacement!456'}});
+   expect((await (await req(recovery,'me')).json()).me.username).toBe(username);
+  }finally{await recovery.close()}
  }finally{await restored.close()}
 });
 test('Chromium actual network throttling and usable feed',async({page,browserName})=>{

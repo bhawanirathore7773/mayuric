@@ -130,7 +130,8 @@ function mv_auth_phone_schema(){
 }
 function mv_auth_phone_require(){if(!mv_auth_phone_enabled())err('Phone verification is temporarily unavailable. Please try again later.',503);mv_auth_phone_schema();}
 function mv_auth_login_row($identifier){
- if(preg_match('/^[a-z0-9_.]{3,20}$/D',$identifier))return q('SELECT id,pass FROM users WHERE username=?',[$identifier])->fetch();
+ if(preg_match('/^[a-z0-9_.]{3,20}$/D',$identifier)){$r=q('SELECT id,pass FROM users WHERE username=?',[$identifier])->fetch();if($r)return $r;}
+ if(preg_match('/^[6-9][0-9]{9}$/D',$identifier))$identifier='+91'.$identifier;
  if(preg_match('/^\+91[6-9][0-9]{9}$/D',$identifier)&&mv_auth_phone_enabled()){mv_auth_phone_schema();return q('SELECT u.id,u.pass FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[mv_auth_phone_index($identifier)])->fetch();}
  return false;
 }
