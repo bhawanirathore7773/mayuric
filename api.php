@@ -838,15 +838,15 @@ case 'push_unsub':
  out(['ok'=>1]);
 case 'push_test':out(['result'=>push_to($uid)]);
 case 'notif':
- // Prioritize critical notices independently of social quiet/mute preferences.
- $critical=q('SELECT type,actor FROM notifs WHERE user_id=? AND actor=0 AND read_at IS NULL AND type IN('.mv_system_types_sql(true).') AND created>=UNIX_TIMESTAMP()-86400 ORDER BY created DESC,id DESC LIMIT 1',[$uid])->fetch();
- if($critical&&($template=mv_system_notification($critical)))out(['n'=>1,'name'=>'Mayuric','body'=>'You have an important account update. Open Mayuric to review.','h'=>$template['route'],'tag'=>'system-critical','private'=>1]);
  try{q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]);}catch(Throwable $e){}
  $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
  if($cl&&chat_locked($uid,(int)$cl['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'Incoming call','private'=>1,'h'=>'#/home']);
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
  $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,u.avatar,m.body,(SELECT COUNT(*) FROM messages z WHERE z.receiver_id=? AND z.read_at IS NULL AND z.hid_r=0 AND z.deleted=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs ap WHERE ap.user_id=z.receiver_id AND ap.peer_id=z.sender_id AND ap.archived=1)) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
 
+ // Prioritize critical notices independently of social quiet/mute preferences.
+ $critical=q('SELECT type,actor FROM notifs WHERE user_id=? AND actor=0 AND read_at IS NULL AND type IN('.mv_system_types_sql(true).') AND created>=UNIX_TIMESTAMP()-86400 ORDER BY created DESC,id DESC LIMIT 1',[$uid])->fetch();
+ if(!$r&&$critical&&($template=mv_system_notification($critical)))out(['n'=>1,'name'=>'Mayuric','body'=>'You have an important account update. Open Mayuric to review.','h'=>$template['route'],'tag'=>'system-critical','private'=>1]);
  if($r)$r['h']='#/dm/'.$r['username'];
  if($r&&preg_match('/^\[\[post:([A-Za-z0-9]{11})\]\]$/D',$r['body'],$pm)){$r['body']='sent you a post';$r['post_thumb']=mv_push_post_thumb($pm[1],$uid);}
  if($r&&preg_match('/^\[\[reel:[A-Za-z0-9]{11}\]\]$/D',$r['body']))$r['body']='sent you a reel';

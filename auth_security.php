@@ -544,7 +544,7 @@ function mv_account_set_status($uid,$status,$until,$features,$reason,$operator){
   q('UPDATE users SET status=?,status_until=?,status_reason_code=?,status_ref=?,status_features=? WHERE id=?',[$status,$until,$reason,$ref,implode(',',$features),$uid]);
   if(in_array($status,['suspended','banned','deactivated','pending_delete'],true))mv_auth_rotate_all($uid);
   mv_audit_append('operator',$operator,'account_status_change',$uid,['status'=>$status,'until'=>$until??0,'features'=>implode(',',$features),'reason_code'=>$reason,'ref'=>$ref]);
-  $notice=['active'=>'act_lift','restricted'=>'act_rest','suspended'=>'act_susp','banned'=>'act_ban','deactivated'=>'act_susp','pending_delete'=>'act_susp'][$status];
+  $notice=['active'=>'act_lift','restricted'=>'act_rest','suspended'=>'act_susp','banned'=>'act_ban','deactivated'=>'act_lift','pending_delete'=>'act_lift'][$status];
   // State change and notification commit together. No raw reason in notification.
   mv_system_insert($uid,$notice,$ref);
   $db->commit();return mv_account_status($uid);
