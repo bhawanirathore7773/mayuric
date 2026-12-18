@@ -162,14 +162,16 @@ function mv_native_login($in,$signup){
  $row=$signup?null:mv_auth_login_row($un);
  if(!$signup)mv_auth_verify_login($row,$pw);
  $newHash=$signup?password_hash($pw,PASSWORD_DEFAULT):null;
+ $nameLock=null;if($signup){mv_auth_name_schema();mv_auth_cache_schema();$nameLock=mv_auth_name_lock();}
  $db->beginTransaction();
  try{
   if($signup){
+   if(mv_auth_name_taken($un,0,false))err('Username already taken',409);
    try{q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$name,$newHash]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}
    $uid=(int)$db->lastInsertId();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
   }else{$uid=(int)$row['id'];$hash=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();if(!is_string($hash)||!hash_equals($row['pass'],$hash))err('Please log in again',401);}
-  $result=mv_native_issue($uid);mv_audit_append('user',$uid,$signup?'signup':'login_success',$uid,['channel'=>'native']);$db->commit();
- }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+  $result=mv_native_issue($uid);mv_audit_append('user',$uid,$signup?'signup':'login_success',$uid,['channel'=>'native']);if($signup)mv_auth_cache_bump();$db->commit();
+ }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}finally{if($nameLock!==null)mv_auth_name_unlock($nameLock);}
  if($signup){try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$uid]);}catch(Throwable $e){}}
  if(!$signup)mv_auth_security_notice($uid,'login_new');return $result;
 }

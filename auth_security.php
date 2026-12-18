@@ -224,30 +224,46 @@ function mv_auth_name_cooldown($uid){
  try{$last=(int)q('SELECT COALESCE(MAX(released_at),0) FROM mv_auth_username_history WHERE owner_id=?',[$uid])->fetchColumn();return $last?max(0,$last+14*86400-time()):0;}
  catch(PDOException $e){if($e->getCode()==='42S02')return 0;throw $e;}
 }
-// Optional bounded shared cache: APCu, protected fixed-slot file cache, or no cache.
-function mv_auth_cache_key($name){return 'mv-auth-name-v1:'.(defined('DB_NAME')?DB_NAME:'default').':'.$name;}
+// Cache only public username availability; authoritative writes never trust it.
+function mv_auth_cache_schema(){
+ q('CREATE TABLE IF NOT EXISTS mv_auth_cache_epoch(id TINYINT UNSIGNED PRIMARY KEY,epoch BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB');
+ q('INSERT IGNORE INTO mv_auth_cache_epoch(id,epoch) VALUES(1,1)');
+}
+function mv_auth_cache_epoch(){
+ try{$v=q('SELECT epoch FROM mv_auth_cache_epoch WHERE id=1')->fetchColumn();return $v===false?null:(string)$v;}
+ catch(PDOException $e){if($e->getCode()==='42S02')return null;throw $e;}
+}
+function mv_auth_cache_bump(){global $db;if(!$db->inTransaction())throw new LogicException('Cache epoch must be updated with mutation');if(q('UPDATE mv_auth_cache_epoch SET epoch=epoch+1 WHERE id=1')->rowCount()!==1)throw new RuntimeException('Cache epoch unavailable');}
+function mv_auth_cache_key($name,$epoch=null){
+ $scope=defined('DB_NAME')?DB_NAME:'default';$host=defined('DB_HOST')?DB_HOST:'local';
+ return hash('sha256','mv-auth-name-v2|'.__DIR__.'|'.$host.'|'.$scope.'|'.$epoch.'|'.$name);
+}
+function mv_auth_cache_slot($key){return 'mv-auth-v2:'.substr($key,0,3);}
 function mv_auth_cache_path($key){
  if(!defined('MV_AUTH_CACHE_DIR')||!is_string(MV_AUTH_CACHE_DIR))return null;
  $dir=realpath(MV_AUTH_CACHE_DIR);$root=realpath(__DIR__);$web=realpath($_SERVER['DOCUMENT_ROOT']??__DIR__)?:$root;
- if(!$dir||!$root||$dir===$root||$dir===$web||str_starts_with($dir,$root.DIRECTORY_SEPARATOR)||str_starts_with($dir,$web.DIRECTORY_SEPARATOR)||!is_writable($dir))return null;
- return $dir.'/name-'.substr(hash('sha256',$key),0,3).'.json';
+ if(!$dir||!$root||!$web||$dir===$root||$dir===$web||str_starts_with($dir,$root.DIRECTORY_SEPARATOR)||str_starts_with($dir,$web.DIRECTORY_SEPARATOR)||!is_writable($dir)||((fileperms($dir)&0077)!==0))return null;
+ return $dir.'/name-v2-'.substr($key,0,3).'.json';
+}
+function mv_auth_cache_unpack($entry,$key){
+ return is_array($entry)&&($entry['key']??null)===$key&&is_int($entry['expires']??null)&&$entry['expires']>time()&&is_bool($entry['value']??null)?$entry['value']:null;
 }
 function mv_auth_cache_get($key){
- if(function_exists('apcu_enabled')&&apcu_enabled()){$ok=false;$v=apcu_fetch($key,$ok);return $ok&&is_bool($v)?$v:null;}
- $path=mv_auth_cache_path($key);if(!$path||is_link($path)||!is_file($path))return null;$raw=@file_get_contents($path,false,null,0,1024);$v=is_string($raw)?json_decode($raw,true):null;
- return is_array($v)&&($v['key']??null)===$key&&($v['expires']??0)>time()&&is_bool($v['value']??null)?$v['value']:null;
+ if(function_exists('apcu_enabled')&&apcu_enabled()){$ok=false;$v=apcu_fetch(mv_auth_cache_slot($key),$ok);return $ok?mv_auth_cache_unpack($v,$key):null;}
+ $path=mv_auth_cache_path($key);if(!$path||is_link($path)||!is_file($path)||((fileperms($path)&0077)!==0))return null;$raw=@file_get_contents($path,false,null,0,1024);return mv_auth_cache_unpack(is_string($raw)?json_decode($raw,true):null,$key);
 }
 function mv_auth_cache_set($key,$v){
- if(function_exists('apcu_enabled')&&apcu_enabled()){apcu_store($key,$v,3);return;}
+ $entry=['key'=>$key,'value'=>(bool)$v,'expires'=>time()+3];
+ if(function_exists('apcu_enabled')&&apcu_enabled()){apcu_store(mv_auth_cache_slot($key),$entry,3);return;}
  $path=mv_auth_cache_path($key);if(!$path||is_link($path))return;$tmp=@tempnam(dirname($path),'mv-auth-');if(!$tmp)return;
- try{@chmod($tmp,0600);if(@file_put_contents($tmp,json_encode(['key'=>$key,'value'=>$v,'expires'=>time()+3]))!==false)@rename($tmp,$path);}finally{if(is_file($tmp))@unlink($tmp);}
+ try{if(!@chmod($tmp,0600))return;if(@file_put_contents($tmp,json_encode($entry,JSON_THROW_ON_ERROR))!==false)@rename($tmp,$path);}finally{if(is_file($tmp))@unlink($tmp);}
 }
-function mv_auth_cache_del($key){if(function_exists('apcu_enabled')&&apcu_enabled()){apcu_delete($key);return;}$path=mv_auth_cache_path($key);if($path&&!is_link($path))@unlink($path);}
 function mv_auth_name_taken($name,$owner=0,$cache=false){
- $key=mv_auth_cache_key($name);if($cache&&!$owner){$v=mv_auth_cache_get($key);if($v!==null)return $v;}
+ global $db;$epoch=$cache&&!$owner&&!$db->inTransaction()?mv_auth_cache_epoch():null;
+ $key=$epoch!==null?mv_auth_cache_key($name,$epoch):null;if($key!==null){$v=mv_auth_cache_get($key);if($v!==null)return $v;}
  $taken=(bool)q('SELECT 1 FROM users WHERE username=? AND id<>? LIMIT 1',[$name,$owner])->fetchColumn();
  if(!$taken){$history=mv_auth_name_history($name);$taken=$history&&(int)$history['owner_id']!==$owner;}
- if($cache&&!$owner)mv_auth_cache_set($key,(bool)$taken);return (bool)$taken;
+ if($key!==null)mv_auth_cache_set($key,(bool)$taken);return (bool)$taken;
 }
 function mv_auth_username_check($name,$suggest=true,$owner=0){
  $reason=mv_auth_username_rule($name);if($reason!==null)return ['ok'=>true,'available'=>false,'reason'=>$reason,'suggestions'=>[]];
@@ -261,7 +277,7 @@ function mv_auth_username_check($name,$suggest=true,$owner=0){
 function mv_auth_rename($uid,$un){
  if(!mv_config('rename_enabled'))err('Username changes are temporarily unavailable.',503);
  global $db;if(($reason=mv_auth_username_rule($un))!==null)err($reason);if(!mv_auth_unique_username())err('Username changes temporarily unavailable',503);
- mv_auth_name_schema();$lock=mv_auth_name_lock();
+ mv_auth_name_schema();mv_auth_cache_schema();$lock=mv_auth_name_lock();
  try{$db->beginTransaction();$old=q('SELECT username FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
  if(!is_string($old))err('Please log in',401);
  if($old===$un){$db->commit();return ['username'=>$un];}
@@ -270,7 +286,7 @@ function mv_auth_rename($uid,$un){
  q('UPDATE users SET username=? WHERE id=?',[$un,$uid]);
  q('DELETE FROM mv_auth_username_history WHERE username=? AND owner_id=?',[$un,$uid]);
  q('INSERT INTO mv_auth_username_history(username,owner_id,released_at,expires) VALUES(?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+2592000) ON DUPLICATE KEY UPDATE owner_id=VALUES(owner_id),released_at=VALUES(released_at),expires=VALUES(expires)',[strtolower($old),$uid]);
- $db->commit();mv_auth_cache_del(mv_auth_cache_key(strtolower($old)));mv_auth_cache_del(mv_auth_cache_key($un));
+ mv_auth_cache_bump();$db->commit();
  return ['username'=>$un,'cooldown_seconds'=>14*86400];
  }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}finally{mv_auth_name_unlock($lock);}
 }
@@ -297,7 +313,48 @@ function mv_auth_key($context){return hash_hmac('sha256','mayuric-auth-v1:'.$con
 function mv_auth_digest($context,$value){return hash_hmac('sha256',$value,mv_auth_key($context));}
 function mv_auth_phone($v){if(!is_string($v)||!preg_match('/^\+91[6-9][0-9]{9}$/D',$v))err('Enter a valid 10-digit Indian mobile number.');return $v;}
 function mv_auth_phone_index($v){return mv_auth_digest('phone-index',$v);}
-function mv_auth_phone_box($v){$nonce=random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);return base64_encode($nonce.sodium_crypto_secretbox($v,$nonce,mv_auth_key('phone-encryption')));}
+function mv_auth_box_keyring(){
+ $keys=defined('MV_AUTH_BOX_KEYS')?MV_AUTH_BOX_KEYS:[];$active=defined('MV_AUTH_BOX_ACTIVE')?MV_AUTH_BOX_ACTIVE:'legacy';
+ if(!is_array($keys)||count($keys)>8||!is_string($active))throw new RuntimeException('Invalid encryption keyring');
+ foreach($keys as $id=>$key)if(!is_string($id)||!preg_match('/^[a-z][a-z0-9_-]{0,15}$/D',$id)||$id==='legacy'||!is_string($key)||!preg_match('/^[a-f0-9]{64}$/D',$key)||$key===MV_AUTH_MASTER_KEY)throw new RuntimeException('Invalid encryption keyring');
+ if(count(array_unique($keys))!==count($keys)||($active!=='legacy'&&!isset($keys[$active])))throw new RuntimeException('Invalid active encryption key');
+ return [$active,$keys];
+}
+function mv_auth_box_key($id){
+ if($id==='legacy')return mv_auth_key('phone-encryption');
+ [, $keys]=mv_auth_box_keyring();if(!isset($keys[$id]))throw new RuntimeException('Encryption key unavailable');
+ return hash_hmac('sha256','mayuric-auth-v2:phone-encryption',hex2bin($keys[$id]),true);
+}
+function mv_auth_phone_box($v){
+ if(!is_string($v)||!preg_match('/^\+91[6-9][0-9]{9}$/D',$v))throw new InvalidArgumentException('Invalid phone plaintext');
+ [$id]=mv_auth_box_keyring();$nonce=random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);$key=mv_auth_box_key($id);
+ try{$box=base64_encode($nonce.sodium_crypto_secretbox($v,$nonce,$key));return $id==='legacy'?$box:'v2:'.$id.':'.$box;}finally{sodium_memzero($key);}
+}
+function mv_auth_box_parts($box){
+ if(!is_string($box)||strlen($box)>256)throw new RuntimeException('Invalid encrypted phone');
+ $id='legacy';if(str_starts_with($box,'v2:')){if(!preg_match('/^v2:([a-z][a-z0-9_-]{0,15}):([A-Za-z0-9+\/=]+)$/D',$box,$m)||$m[1]==='legacy')throw new RuntimeException('Invalid encrypted phone');$id=$m[1];$box=$m[2];}
+ $raw=base64_decode($box,true);
+ if($raw===false||strlen($raw)!==SODIUM_CRYPTO_SECRETBOX_NONCEBYTES+SODIUM_CRYPTO_SECRETBOX_MACBYTES+13||base64_encode($raw)!==$box)throw new RuntimeException('Invalid encrypted phone');
+ return [$id,$raw];
+}
+function mv_auth_phone_open($box,$expectedIndex){
+ [$id,$raw]=mv_auth_box_parts($box);$key=mv_auth_box_key($id);
+ try{$phone=sodium_crypto_secretbox_open(substr($raw,SODIUM_CRYPTO_SECRETBOX_NONCEBYTES),substr($raw,0,SODIUM_CRYPTO_SECRETBOX_NONCEBYTES),$key);}finally{sodium_memzero($key);}
+ if($phone===false||!preg_match('/^\+91[6-9][0-9]{9}$/D',$phone)||!is_string($expectedIndex)||!hash_equals($expectedIndex,mv_auth_phone_index($phone)))throw new RuntimeException('Encrypted phone integrity check failed');
+ return $phone;
+}
+// Read-only dry run or bounded compare-and-swap rewrap. No plaintext or key output.
+function mv_auth_rewrap_batch($after,$limit,$apply=false){
+ if(!mv_auth_phone_crypto_ready()||!is_int($after)||$after<0||!is_int($limit)||$limit<1||$limit>500)throw new InvalidArgumentException('Invalid rewrap request');
+ [$active]=mv_auth_box_keyring();if($apply&&$active==='legacy')throw new RuntimeException('Select a versioned active encryption key');
+ $rows=q('SELECT user_id,phone_blind_idx,phone_box FROM mv_auth_phone_accounts WHERE user_id>? ORDER BY user_id LIMIT '.$limit,[$after])->fetchAll();
+ $r=['scanned'=>0,'eligible'=>0,'rewrapped'=>0,'changed_concurrently'=>0,'after'=>$after,'done'=>count($rows)<$limit];
+ foreach($rows as $row){
+  $r['scanned']++;$r['after']=(int)$row['user_id'];[$id]=mv_auth_box_parts($row['phone_box']);$phone=mv_auth_phone_open($row['phone_box'],$row['phone_blind_idx']);
+  try{if($id===$active)continue;$r['eligible']++;if($apply){$new=mv_auth_phone_box($phone);$n=q('UPDATE mv_auth_phone_accounts SET phone_box=? WHERE user_id=? AND phone_blind_idx=? AND phone_box=?',[$new,$row['user_id'],$row['phone_blind_idx'],$row['phone_box']])->rowCount();$r[$n?'rewrapped':'changed_concurrently']++;}}finally{sodium_memzero($phone);}
+ }
+ return $r;
+}
 function mv_auth_phone_schema(){
  static $ready=false;if($ready)return;
  try{q('SELECT grant_hash FROM mv_auth_otp_requests LIMIT 0');q('SELECT phone_blind_idx FROM mv_auth_phone_accounts LIMIT 0');q('SELECT consent_version FROM mv_auth_consents LIMIT 0');}
@@ -308,7 +365,7 @@ function mv_auth_phone_schema(){
  }
  $ready=true;
 }
-function mv_auth_phone_require(){if(!mv_auth_phone_enabled())err('Phone verification is temporarily unavailable. Please try again later.',503);mv_auth_phone_schema();}
+function mv_auth_phone_require(){if(!mv_auth_phone_enabled())err('Phone verification is temporarily unavailable. Please try again later.',503);mv_auth_box_keyring();mv_auth_phone_schema();}
 function mv_auth_login_row($identifier){
  if(preg_match('/^[a-z0-9_.]{3,20}$/D',$identifier)){$r=q('SELECT id,pass FROM users WHERE username=?',[$identifier])->fetch();if($r)return $r;}
  if(preg_match('/^[6-9][0-9]{9}$/D',$identifier))$identifier='+91'.$identifier;
@@ -408,7 +465,7 @@ function mv_auth_signup_verified($in){
  $nm=is_string($in['name']??null)?trim($in['name']):'';if($nm===''||mb_strlen($nm)>40)err('Enter your name (max 40 characters).');
  $phone=mv_auth_phone($in['phone']??null);$dob=mv_auth_dob($in['dob']??null,$policy['min_age']);$pw=mv_auth_new_password($in['password']??null,$un,$phone);
  if(($in['consent']??null)!==true||($in['consent_version']??null)!==$policy['consent_version'])err('Review and accept the current terms and privacy notices.');
- $hash=password_hash($pw,PASSWORD_DEFAULT);mv_auth_name_schema();$lock=mv_auth_name_lock();$db->beginTransaction();
+ $hash=password_hash($pw,PASSWORD_DEFAULT);mv_auth_name_schema();mv_auth_cache_schema();$lock=mv_auth_name_lock();$db->beginTransaction();
  try{
  $grant=mv_auth_grant_lock($in['grant']??null,$phone,'signup');
  if(mv_auth_name_taken($un,0,false))err('That username was just taken.',409);
@@ -416,9 +473,9 @@ function mv_auth_signup_verified($in){
  q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$nm,$hash]);$id=(int)$db->lastInsertId();
  q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,dob,verified_at) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$id,mv_auth_phone_index($phone),mv_auth_phone_box($phone),$dob]);
  q('INSERT INTO mv_auth_consents(user_id,consent_version,created,ip_hash) VALUES(?,?,UNIX_TIMESTAMP(),?)',[$id,$policy['consent_version'],mv_auth_digest('ip',$_SERVER['REMOTE_ADDR']??'')]);
- q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$token=mv_auth_issue($id);mv_audit_append('user',$id,'signup',$id);$db->commit();
+ q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$token=mv_auth_issue($id);mv_audit_append('user',$id,'signup',$id);mv_auth_cache_bump();$db->commit();
  }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username or phone was just taken. Please review your details.',409);throw $e;}finally{mv_auth_name_unlock($lock);}
- mv_auth_cache_del(mv_auth_cache_key($un));mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);return ['ok'=>1];
+ mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);return ['ok'=>1];
 }
 function mv_auth_reset_verified($in){
  global $db;mv_auth_phone_require();mv_auth_tokens_init();$phone=mv_auth_phone($in['phone']??null);rl('otp-reset-device:'.mv_auth_device(),5,600);
@@ -798,4 +855,23 @@ function mv_recovery_redeem($in){
   // No automatic login, no disclosure of the old phone, and no plaintext recovery grant.
   return ['ok'=>true];
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+}
+
+// Retain expired recovery receipts for a bounded appeal window; audit chain is separate.
+// Each fixed SQL predicate is also used for the apply path, with a fresh evaluation.
+function mv_auth_retention($limit=500,$apply=false){
+ if(!is_int($limit)||$limit<1||$limit>1000)throw new InvalidArgumentException('Invalid retention batch');
+ $rules=[
+ 'mv_auth_recovery'=>"expires<UNIX_TIMESTAMP()-2592000 OR (user_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM users u WHERE u.id=mv_auth_recovery.user_id))",
+ 'mv_auth_otp_requests'=>"created<UNIX_TIMESTAMP()-86400 AND COALESCE(grant_expires,0)<UNIX_TIMESTAMP() AND expires<UNIX_TIMESTAMP()",
+ 'mv_auth_sessions'=>"NOT EXISTS(SELECT 1 FROM tokens t WHERE t.h=mv_auth_sessions.token_hash AND t.user_id=mv_auth_sessions.user_id AND t.exp>UNIX_TIMESTAMP())",
+ 'mv_auth_phone_accounts'=>"NOT EXISTS(SELECT 1 FROM users u WHERE u.id=mv_auth_phone_accounts.user_id)",
+ 'mv_auth_consents'=>"NOT EXISTS(SELECT 1 FROM users u WHERE u.id=mv_auth_consents.user_id)",
+ 'mv_auth_login_failures'=>"updated<UNIX_TIMESTAMP()-86400 AND locked_until<UNIX_TIMESTAMP()"
+ ];
+ $out=[];foreach($rules as $table=>$where){
+  try{$out[$table]=$apply?q('DELETE FROM '.$table.' WHERE '.$where.' LIMIT '.$limit)->rowCount():(int)q('SELECT COUNT(*) FROM (SELECT 1 FROM '.$table.' WHERE '.$where.' LIMIT '.$limit.') eligible')->fetchColumn();}
+  catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;$out[$table]=0;}
+ }
+ return ['mode'=>$apply?'apply':'dry-run','limit_per_table'=>$limit,'counts'=>$out];
 }

@@ -190,3 +190,33 @@ $unknown=mv_recovery_create(['username'=>'unknown_recovery','phone'=>'+919876543
 ok($unknown['state']==='pending'&&mv_recovery_status($unknown)['state']==='pending','unknown account receives generic receipt');
 ok(count(mv_recovery_queue($ra)['items'])===0,'unknown account excluded from reviewer queue');
 ok(mv_audit_verify()['ok'],'recovery events preserve audit chain');
+
+// Legacy ciphertext compatibility, key rotation, bound integrity and retention.
+$legacyBox=q('SELECT phone_box FROM mv_auth_phone_accounts WHERE user_id=?',[$target])->fetchColumn();
+$stableIndex=mv_auth_phone_index($newPhone);
+ok(mv_auth_phone_open($legacyBox,$stableIndex)===$newPhone,'legacy encrypted phone opens');
+define('MV_AUTH_BOX_KEYS',['k1'=>hash('sha256','disposable old box key'),'k2'=>hash('sha256','disposable new box key')]);define('MV_AUTH_BOX_ACTIVE','k2');
+$box=mv_auth_phone_box($newPhone);ok(str_starts_with($box,'v2:k2:')&&mv_auth_phone_open($box,$stableIndex)===$newPhone,'versioned ciphertext roundtrip');
+ok(mv_auth_phone_box($newPhone)!==$box,'random nonce per encryption');
+ok(mv_auth_phone_index($newPhone)===$stableIndex,'blind index stable across box rotation');
+try{mv_auth_phone_open($box,str_repeat('f',64));throw new LogicException('Wrong blind index accepted');}catch(RuntimeException $cryptoError){ok(true,'phone box bound to blind index');}
+try{mv_auth_phone_open(str_replace('v2:k2:','v2:k9:',$box),$stableIndex);throw new LogicException('Unknown key accepted');}catch(RuntimeException $cryptoError){ok(true,'unknown key rejected');}
+$dry=mv_auth_rewrap_batch(0,500);ok($dry['eligible']>=1&&$dry['rewrapped']===0,'rewrap dry run read-only');
+ok(q('SELECT phone_box FROM mv_auth_phone_accounts WHERE user_id=?',[$target])->fetchColumn()===$legacyBox,'dry run preserves stored ciphertext');
+ok(mv_auth_rewrap_batch(0,500,true)['rewrapped']>=1,'legacy ciphertext rewrapped');
+ok(mv_auth_phone_open(q('SELECT phone_box FROM mv_auth_phone_accounts WHERE user_id=?',[$target])->fetchColumn(),$stableIndex)===$newPhone,'rewrapped ciphertext preserves phone');
+ok(mv_auth_rewrap_batch(0,500,true)['eligible']===0,'rewrap idempotent');
+ok((int)mv_auth_login_row($newPhone)['id']===$target,'phone login lookup preserved');
+$epoch=mv_auth_cache_epoch();$cacheKey=mv_auth_cache_key('alice',$epoch);
+$db->beginTransaction();mv_auth_cache_bump();$db->rollBack();ok(mv_auth_cache_epoch()===$epoch,'cache epoch rollback');
+$db->beginTransaction();mv_auth_cache_bump();$db->commit();ok(mv_auth_cache_key('alice',mv_auth_cache_epoch())!==$cacheKey,'committed mutation invalidates old generation');
+ok(mv_auth_cache_unpack(['key'=>$cacheKey,'value'=>false,'expires'=>time()+3],$cacheKey)===false,'cache false preserved');
+ok(mv_auth_cache_unpack(['key'=>$cacheKey,'value'=>true,'expires'=>time()-1],$cacheKey)===null,'expired cache ignored');
+ok(mv_auth_cache_unpack(['key'=>$cacheKey,'value'=>true,'expires'=>time()+3],mv_auth_cache_key('alice',mv_auth_cache_epoch()))===null,'stale generation ignored');
+q('UPDATE mv_auth_recovery SET expires=UNIX_TIMESTAMP()-2592001 WHERE id=?',[$unknown['request_id']]);
+$dry=mv_auth_retention(500);ok($dry['counts']['mv_auth_recovery']>=1,'retention preview includes aged recovery');
+ok((bool)q('SELECT 1 FROM mv_auth_recovery WHERE id=?',[$unknown['request_id']])->fetchColumn(),'retention preview does not delete');
+mv_auth_retention(500,true);
+ok(!q('SELECT 1 FROM mv_auth_recovery WHERE id=?',[$unknown['request_id']])->fetchColumn(),'aged recovery removed');
+ok((bool)q('SELECT 1 FROM mv_auth_recovery WHERE id=?',[$req['request_id']])->fetchColumn(),'recent completed receipt retained');
+ok(mv_audit_verify()['ok'],'retention preserves audit chain');

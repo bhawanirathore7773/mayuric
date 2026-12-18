@@ -17,6 +17,18 @@ try{
   if(count($argv)===5){$rows=filter_var($argv[3],FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);if($rows===false)throw new RuntimeException('Invalid checkpoint row count');$checkpoint=['rows'=>$rows,'head'=>$argv[4]];}
   echo json_encode(mv_audit_verify($checkpoint),JSON_THROW_ON_ERROR).PHP_EOL;exit;
  }
+ if($command==='rewrap-phones'&&(count($argv)===5||count($argv)===6)){
+  if(count($argv)===6&&$argv[5]!=='--apply')throw new RuntimeException('Invalid mode');
+  $after=filter_var($argv[3],FILTER_VALIDATE_INT,['options'=>['min_range'=>0]]);$limit=filter_var($argv[4],FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>500]]);
+  if($after===false||$limit===false)throw new RuntimeException('Invalid batch');
+  echo json_encode(mv_auth_rewrap_batch($after,$limit,count($argv)===6),JSON_THROW_ON_ERROR).PHP_EOL;exit;
+ }
+ if($command==='purge-auth'&&(count($argv)===4||count($argv)===5)){
+  if(count($argv)===5&&$argv[4]!=='--apply')throw new RuntimeException('Invalid mode');
+  $limit=filter_var($argv[3],FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>1000]]);
+  if($limit===false)throw new RuntimeException('Invalid batch');
+  echo json_encode(mv_auth_retention($limit,count($argv)===5),JSON_THROW_ON_ERROR).PHP_EOL;exit;
+ }
  if($command!=='set-status'||count($argv)!==10||$argv[9]!=='--apply'||!ctype_digit($argv[3])||!ctype_digit($argv[4])||!ctype_digit($argv[6]))throw new RuntimeException('Usage');
  $features=$argv[7]==='-'?[]:explode(',',$argv[7]);
  echo json_encode(mv_account_set_status((int)$argv[4],$argv[5],(int)$argv[6]?:null,$features,$argv[8],(int)$argv[3]),JSON_THROW_ON_ERROR).PHP_EOL;
