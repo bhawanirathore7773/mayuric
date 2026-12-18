@@ -209,7 +209,7 @@ else $in=$post?(json_decode(file_get_contents('php://input'),true)?:[]):[];
 if(!is_array($in))err('Invalid request body');
 $uid=0;$auth=mv_auth_resolve($_SESSION,$_COOKIE['gs_rt']??null);
 if($auth){
- $uid=$auth['uid'];if($auth['regenerate']){if(!session_regenerate_id(true))err('Session renewal failed',503);$_SESSION=['uid'=>$uid,'device_hash'=>$auth['hash']];}
+ $uid=$auth['uid'];mv_auth_track_session($uid,$auth['hash']);if($auth['regenerate']){if(!session_regenerate_id(true))err('Session renewal failed',503);$_SESSION=['uid'=>$uid,'device_hash'=>$auth['hash']];}
 }else{
  // Keep an active anonymous PHP session for login; never promote an unbound UID.
  $_SESSION=[];if(isset($_COOKIE['gs_rt']))mv_auth_cookie('gs_rt','',1);
@@ -223,8 +223,8 @@ function start($id,$verifiedPass=null){
  try{
   $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$id])->fetchColumn();
   if(!is_string($pass)||($verifiedPass!==null&&!hash_equals($pass,$verifiedPass)))err('Please try logging in again',409);
-  mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);
-  $token=mv_auth_issue($id);$db->commit();mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);
+  $known=mv_auth_known_device($id,mv_auth_device());mv_auth_revoke_device($uid,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);
+  $token=mv_auth_issue($id);$db->commit();mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);if(!$known)mv_auth_security_notice($id,'login_new');
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
 function unread(){global $uid;return (int)q('SELECT COUNT(*) FROM messages m WHERE m.receiver_id=? AND m.hid_r=0 AND m.deleted=0 AND m.read_at IS NULL AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=? AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1)',[$uid,$uid])->fetchColumn()+gunread();}
@@ -263,6 +263,16 @@ if($a==='logout'){
  mv_auth_clear_session();out(['ok'=>1]);
 }
 if(!$uid){if($a==='me')out(['me'=>null]);err('Please log in',401);}
+if(in_array($a,['auth_sessions','auth_session_revoke','auth_sessions_revoke_all'],true)){
+ if($mvNativeRequest)err('Use the website account security screen.',403);
+ $current=$_SESSION['device_hash']??null;if(mv_auth_token_user($current)!==(int)$uid)err('Please log in',401);
+ if($a==='auth_sessions'){if($post)err('GET required',405);rl('session-list:'.$uid,30,60);out(mv_auth_session_list($uid,$current));}
+ if(!$post)err('POST required',405);rl('session-revoke:'.$uid,10,600);
+ if($a==='auth_session_revoke')out(mv_auth_session_revoke($uid,$current,$in['id']??null));
+ mv_auth_session_revoke_all($uid,$current,$in['password']??null);
+ try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$uid]);}catch(Throwable $e){}
+ mv_auth_clear_session();out(['ok'=>1]);
+}
 if($a!=='password'&&session_status()===PHP_SESSION_ACTIVE)session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
@@ -835,7 +845,7 @@ case 'notif':
     $parts=explode('/',(string)$n['data'],2);$pk=$parts[0];$comment=in_array($n['type'],['pcomment','preply','pcmention'],true)&&isset($parts[1])&&preg_match('/^[1-9][0-9]{0,18}$/D',$parts[1])?'/'.$parts[1]:'';
     $isReel=isset(mv_notif_reel_keys([$pk],$uid)[$pk]);$body=['plike'=>$isReel?'liked your Reel':'liked your post','pcomment'=>$isReel?'commented on your Reel':'commented on your post','preply'=>'replied to your comment','pmention'=>$isReel?'mentioned you in a Reel':'mentioned you in a post','pcmention'=>'mentioned you in a comment','pquote'=>$isReel?'created a response Reel':'quoted your post','pcollab'=>'invited you to collaborate','prview100'=>'Your Reel reached 100 views!','prview1000'=>'Your Reel reached 1,000 views!'][$n['type']];
     out(['n'=>1,'name'=>$n['name']?:'Mayuric','avatar'=>$n['avatar'],'body'=>$body,'post_thumb'=>($isReel||$n['type']==='plike')?mv_push_post_thumb($pk,$uid):null,'h'=>($isReel?'#/reels/':'#/p/').$pk.$comment,'tag'=>'post-'.$n['type'].'-'.str_replace('/','-',$n['data'])]);
-   }if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
+   }if(in_array($n['type'],['mreq','maccept'],true)&&chat_locked($uid,(int)$n['actor']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);$tx=['follow'=>'joined your squad','freq'=>'wants to join your squad','faccept'=>'accepted your squad request','mreq'=>'sent you a message request','maccept'=>'accepted your message request','smention'=>'mentioned you in their story','ginv'=>'invited you to join a group','welcome'=>'Welcome to Mayuric! 👋','login_new'=>'New sign-in to your account. Review your account security.','pw_chg'=>'Your Mayuric password was changed.'][$n['type']]??($n['type']==='milestone'?'🎉 Your squad just hit '.$n['data'].' people!':'New notification');
    out(['n'=>1,'id'=>0,'h'=>'#/alerts','name'=>$n['name']?:'Mayuric','body'=>$tx]);}}
  if($r&&chat_locked($uid,(int)$r['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'New message','private'=>1,'h'=>'#/home','tag'=>'private']);if($r)$r['tag']='chat-'.$r['id'];out($r?:['n'=>0]);
 case 'away':q('UPDATE users SET last_seen=NOW()-INTERVAL 2 MINUTE WHERE id=?',[$uid]);out(['ok'=>1]);

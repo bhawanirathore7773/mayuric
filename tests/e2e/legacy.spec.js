@@ -46,6 +46,23 @@ test('browser login challenges repeated failures without revealing accounts',asy
  expect((await json(c,'me')).me).toBeNull();
  }finally{await c.close()}
 });
+test('session list and revocation are scoped to owner and revoke all credentials',async({browser})=>{
+ const a=await fresh(browser),b=await fresh(browser),other=await browser.newContext({baseURL:base}),third=await browser.newContext({baseURL:base});
+ try{
+ await call(other,'login',{data:{username:a.username,password}});
+ const sessions=(await json(a.c,'auth_sessions')).items;expect(sessions).toHaveLength(2);
+ const remote=sessions.find(x=>!x.current_device);expect(remote.id).toMatch(/^[a-f0-9]{32}$/);
+ await call(b.c,'auth_session_revoke',{data:{id:remote.id},status:404});
+ await call(a.c,'auth_session_revoke',{data:{id:remote.id}});
+ expect((await json(other,'me')).me).toBeNull();
+ await call(third,'login',{data:{username:a.username,password}});
+ await call(a.c,'auth_sessions_revoke_all',{data:{password:'incorrect'},status:403});
+ expect((await json(third,'me')).me.username).toBe(a.username);
+ await call(a.c,'auth_sessions_revoke_all',{data:{password}});
+ expect((await json(a.c,'me')).me).toBeNull();expect((await json(third,'me')).me).toBeNull();
+ expect((await json(b.c,'me')).me.username).toBe(b.username);
+ }finally{await a.c.close();await b.c.close();await other.close();await third.close()}
+});
 test('username rename reserves released name, redirects profile and enforces cooldown',async({browser})=>{
  const a=await fresh(browser),b=await fresh(browser),next='rename_'+key().slice(0,10);
  try{
@@ -220,7 +237,7 @@ test('browser navigation: legacy chat and profile routes coexist with Posts and 
  expect(sw.scope).toBe(base+'/');expect(sw.script).toContain('/sw.js');
  const {tk}=await json(ctx,'thread',{params:{u:peer}});
  expect((await json(ctx,'messages',{params:{t:tk}})).peer.username).toBe(peer);
- await page.goto('/#/chat/'+tk);await expect(page.locator('#pane .ch')).toBeVisible();
+ await page.goto('/#/chat/'+tk);await expect(page.locator('#pane .ch')).toBeVisible();await expect(page.locator('#mv-phone-nudge')).toHaveCount(0);
  const input=page.getByRole('textbox',{name:'Message',exact:true});await expect(input).toBeVisible();
  const text='Browser DM '+key();
  await input.fill(text);await page.getByRole('button',{name:'Send',exact:true}).click();

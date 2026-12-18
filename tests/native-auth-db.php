@@ -32,8 +32,8 @@ fails(fn()=>mv_native_access('Bearer '.$b['access_token'],$id),401,'replayed fam
 $c=mv_native_login($input,false);$d=mv_native_login($input,false);
 mv_native_refresh($c['refresh_token'],$id,true);fails(fn()=>mv_native_access('Bearer '.$c['access_token'],$id),401,'logout revokes one device');
 ok(mv_native_access('Bearer '.$d['access_token'],$id)===$uid,'other device stays active');
-$legacy=mv_auth_issue($uid);$new=mv_auth_change_password($uid,'password123','newpassword123',mv_auth_token_hash($legacy));
-ok(mv_auth_token_user(mv_auth_token_hash($new))===$uid,'legacy password change remains functional');
+$legacy=mv_auth_issue($uid);$version=(int)q('SELECT sess_ver FROM users WHERE id=?',[$uid])->fetchColumn();$new=mv_auth_change_password($uid,'password123','newpassword123',mv_auth_token_hash($legacy));
+ok(mv_auth_token_user(mv_auth_token_hash($new))===$uid,'legacy password change remains functional');ok((int)q('SELECT sess_ver FROM users WHERE id=?',[$uid])->fetchColumn()===$version+1,'password change increments session version');
 fails(fn()=>mv_native_access('Bearer '.$d['access_token'],$id),401,'password change revokes native access');
 fails(fn()=>mv_native_refresh($d['refresh_token'],$id),401,'password change revokes refresh');
 $e=mv_native_login(['username'=>'alice','password'=>'newpassword123'],false);

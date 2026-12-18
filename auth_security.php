@@ -15,11 +15,19 @@ function mv_auth_tokens_init(){
  static $ready=false;if($ready)return;
  try{q('SELECT h FROM tokens LIMIT 0');}
  catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS tokens(h CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,exp INT UNSIGNED NOT NULL,KEY(user_id)) ENGINE=InnoDB');}
+ try{q('SELECT sess_ver FROM users LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S22')throw $e;mv_auth_add_version('users');}
+ try{q('SELECT sess_ver FROM tokens LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S22')throw $e;mv_auth_add_version('tokens');}
+ try{q('SELECT token_hash FROM mv_auth_sessions LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;
+ q('CREATE TABLE IF NOT EXISTS mv_auth_sessions(token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,session_ref CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,user_id INT UNSIGNED NOT NULL,device_label VARCHAR(80) NOT NULL,device_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,created BIGINT UNSIGNED NOT NULL,last_seen BIGINT UNSIGNED NOT NULL,KEY user_seen(user_id,last_seen),KEY device_lookup(user_id,device_hash),CONSTRAINT mv_auth_sessions_user_fk FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB');}
  $ready=true;
+}
+function mv_auth_add_version($table){
+ if(!in_array($table,['users','tokens'],true))throw new LogicException('Invalid version table');
+ try{q('ALTER TABLE '.$table.' ADD COLUMN sess_ver BIGINT UNSIGNED NOT NULL DEFAULT 0');}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}
 }
 function mv_auth_token_user($hash){
  if(!is_string($hash)||!preg_match('/^[a-f0-9]{64}$/D',$hash))return 0;
- mv_auth_tokens_init();return (int)q('SELECT t.user_id FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.h=? AND t.exp>UNIX_TIMESTAMP()',[$hash])->fetchColumn();
+ mv_auth_tokens_init();return (int)q('SELECT t.user_id FROM tokens t JOIN users u ON u.id=t.user_id WHERE t.h=? AND t.exp>UNIX_TIMESTAMP() AND t.sess_ver=u.sess_ver',[$hash])->fetchColumn();
 }
 // A bound PHP session is valid only while its device token is valid.
 function mv_auth_resolve($session,$cookie){
@@ -37,13 +45,67 @@ function mv_auth_password($value,$new=false){
  if($new&&(strlen($value)<8||strlen($value)>72))err('Password must be 8–72 bytes');
  return $value;
 }
+function mv_auth_device_label($native=false){
+ $ua=substr((string)($_SERVER['HTTP_USER_AGENT']??''),0,512);
+ $os=preg_match('/iPhone|iPad|iPod/i',$ua)?'iOS':(stripos($ua,'Android')!==false?'Android':(stripos($ua,'Windows')!==false?'Windows':(stripos($ua,'Macintosh')!==false?'macOS':(stripos($ua,'Linux')!==false?'Linux':'Unknown device'))));
+ if($native)return $os==='Unknown device'?'Mayuric app':'Mayuric app · '.$os;
+ $browser=preg_match('/Edg\//i',$ua)?'Edge':(preg_match('/Firefox|FxiOS/i',$ua)?'Firefox':(preg_match('/Chrome|CriOS/i',$ua)?'Chrome':(stripos($ua,'Safari')!==false?'Safari':'Browser')));
+ return $browser.' · '.$os;
+}
+function mv_auth_record_session($uid,$hash,$native=false,$device=null){
+ q('INSERT INTO mv_auth_sessions(token_hash,session_ref,user_id,device_label,device_hash,created,last_seen) VALUES(?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE last_seen=IF(last_seen<UNIX_TIMESTAMP()-60,UNIX_TIMESTAMP(),last_seen)',[$hash,bin2hex(random_bytes(16)),$uid,mv_auth_device_label($native),$device]);
+}
+function mv_auth_issue_anchor($uid,$hash,$lifetime,$native=false,$device=null){
+ q('INSERT INTO tokens(h,user_id,exp,sess_ver) SELECT ?,id,UNIX_TIMESTAMP()+?,sess_ver FROM users WHERE id=?',[$hash,$lifetime,$uid]);
+ mv_auth_record_session($uid,$hash,$native,$device);
+}
 function mv_auth_issue($uid){
- $token=bin2hex(random_bytes(32));q('INSERT INTO tokens(h,user_id,exp) VALUES(?,?,UNIX_TIMESTAMP()+7776000)',[hash('sha256',$token),$uid]);return $token;
+ mv_auth_tokens_init();$token=bin2hex(random_bytes(32));mv_auth_issue_anchor($uid,hash('sha256',$token),7776000,false,mv_auth_device());return $token;
+}
+function mv_auth_track_session($uid,$hash){
+ if(!is_string($hash))return;
+ // Legacy tokens receive metadata on first use. Limit writes to once per minute.
+ $s=q('SELECT last_seen FROM mv_auth_sessions WHERE token_hash=? AND user_id=?',[$hash,$uid])->fetchColumn();
+ if($s===false)mv_auth_record_session($uid,$hash,false,mv_auth_device());
+ elseif((int)$s<time()-60)q('UPDATE mv_auth_sessions SET last_seen=UNIX_TIMESTAMP() WHERE token_hash=? AND user_id=? AND last_seen<UNIX_TIMESTAMP()-60',[$hash,$uid]);
+}
+function mv_auth_rotate_all($uid){
+ q('UPDATE users SET sess_ver=sess_ver+1 WHERE id=?',[$uid]);
+ q('DELETE FROM tokens WHERE user_id=?',[$uid]);
+ q('DELETE FROM mv_auth_sessions WHERE user_id=?',[$uid]);
+}
+function mv_auth_session_list($uid,$current){
+ $rows=q('SELECT s.session_ref id,s.device_label label,s.created,s.last_seen,(s.token_hash=?) current_device FROM mv_auth_sessions s JOIN tokens t ON t.h=s.token_hash AND t.user_id=s.user_id JOIN users u ON u.id=t.user_id WHERE s.user_id=? AND t.exp>UNIX_TIMESTAMP() AND t.sess_ver=u.sess_ver ORDER BY current_device DESC,s.last_seen DESC LIMIT 100',[$current,$uid])->fetchAll();
+ foreach($rows as &$r)$r['current_device']=(bool)$r['current_device'];unset($r);return ['items'=>$rows,'limit'=>100];
+}
+function mv_auth_session_revoke($uid,$current,$ref){
+ global $db;if(!is_string($ref)||!preg_match('/^[a-f0-9]{32}$/D',$ref))err('Session not found',404);
+ $db->beginTransaction();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
+ if(mv_auth_token_user($current)!==(int)$uid)err('Please log in',401);
+ $hash=q('SELECT token_hash FROM mv_auth_sessions WHERE session_ref=? AND user_id=? FOR UPDATE',[$ref,$uid])->fetchColumn();
+ if(!$hash)err('Session not found',404);if(hash_equals($hash,$current))err('Use Log out for this device.',409);
+ q('DELETE FROM tokens WHERE h=? AND user_id=?',[$hash,$uid]);q('DELETE FROM mv_auth_sessions WHERE token_hash=? AND user_id=?',[$hash,$uid]);$db->commit();return ['ok'=>1];
+}
+function mv_auth_session_revoke_all($uid,$current,$password){
+ global $db;$password=mv_auth_password($password);$db->beginTransaction();
+ $row=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetch();
+ if(!$row||!password_verify($password,$row['pass']))err('Current password is incorrect.',403);
+ if(mv_auth_token_user($current)!==(int)$uid)err('Please log in',401);
+ mv_auth_rotate_all($uid);$db->commit();return ['ok'=>1];
+}
+function mv_auth_security_notice($uid,$type){
+ if(!in_array($type,['login_new','pw_chg'],true))return;
+ // Old installations may not have notifications initialized yet. Never fail credential issuance after commit.
+ try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,?,UNIX_TIMESTAMP())',[$uid,$type]);}catch(Throwable $e){error_log('Mayuric security notification unavailable');return;}
+ if(function_exists('push_to')){try{push_to($uid);}catch(Throwable $e){error_log('Mayuric security push unavailable');}}
+}
+function mv_auth_known_device($uid,$device){
+ return (bool)q('SELECT 1 FROM mv_auth_sessions WHERE user_id=? AND device_hash=? LIMIT 1',[$uid,$device])->fetchColumn();
 }
 function mv_auth_revoke_device($uid,$sessionHash,$cookie){
  $hash=mv_auth_token_hash($cookie);
  foreach(array_unique(array_filter([$sessionHash,$hash],fn($v)=>is_string($v)&&preg_match('/^[a-f0-9]{64}$/D',$v))) as $h){
-   if($uid)q('DELETE FROM tokens WHERE h=? AND user_id=?',[$h,$uid]);else q('DELETE FROM tokens WHERE h=?',[$h]);
+   if($uid){q('DELETE FROM tokens WHERE h=? AND user_id=?',[$h,$uid]);q('DELETE FROM mv_auth_sessions WHERE token_hash=? AND user_id=?',[$h,$uid]);}else{q('DELETE FROM tokens WHERE h=?',[$h]);q('DELETE FROM mv_auth_sessions WHERE token_hash=?',[$h]);}
  }
 }
 function mv_auth_bind($uid,$token){
@@ -64,7 +126,7 @@ function mv_auth_change_password($uid,$old,$new,$deviceHash){
    if(!is_string($pass)||!password_verify($old,$pass))err('Current password is wrong');
    if(mv_auth_token_user($deviceHash)!==(int)$uid)err('Please log in',401);
    q('UPDATE users SET pass=? WHERE id=?',[password_hash($new,PASSWORD_DEFAULT),$uid]);
-   q('DELETE FROM tokens WHERE user_id=?',[$uid]);$token=mv_auth_issue($uid);$db->commit();return $token;
+   mv_auth_rotate_all($uid);$token=mv_auth_issue($uid);$db->commit();mv_auth_security_notice($uid,'pw_chg');return $token;
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
 
@@ -300,10 +362,10 @@ function mv_auth_reset_verified($in){
  $u=q('SELECT u.id,u.username,u.pass FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=? FOR UPDATE',[mv_auth_phone_index($phone)])->fetch();
  if(!$u)err('Unable to reset your password.',403);
  $pw=mv_auth_new_password($in['password']??null,$u['username'],$phone);if(password_verify($pw,$u['pass']))err('Choose a password different from your current password.');
- q('UPDATE users SET pass=? WHERE id=?',[password_hash($pw,PASSWORD_DEFAULT),$u['id']]);q('DELETE FROM tokens WHERE user_id=?',[$u['id']]);
+ q('UPDATE users SET pass=? WHERE id=?',[password_hash($pw,PASSWORD_DEFAULT),$u['id']]);mv_auth_rotate_all($u['id']);
  q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE phone_blind_idx=? AND purpose="reset" AND consumed_at IS NULL',[$grant['phone_blind_idx']]);
  $token=mv_auth_issue($u['id']);$db->commit();mv_auth_bind($u['id'],$token);mv_auth_cookie('mv_chat_grant','',1,true);
- try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$u['id']]);mv_auth_login_reset_device(mv_auth_device(),$u['username'],$phone);}catch(Throwable $e){error_log('Mayuric post-reset cleanup failed');}return ['ok'=>1];
+ try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$u['id']]);mv_auth_login_reset_device(mv_auth_device(),$u['username'],$phone);}catch(Throwable $e){error_log('Mayuric post-reset cleanup failed');}mv_auth_security_notice($u['id'],'pw_chg');return ['ok'=>1];
 }
 function mv_auth_attach_verified($in,$uid){
  global $db;if(!$uid)err('Please log in',401);mv_auth_phone_require();$phone=mv_auth_phone($in['phone']??null);$password=mv_auth_password($in['password']??null);rl('otp-attach:'.$uid,5,600);

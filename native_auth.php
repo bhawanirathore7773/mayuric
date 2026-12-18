@@ -115,7 +115,7 @@ function mv_native_schema(){
 function mv_native_hash($token,$prefix){return is_string($token)&&preg_match('/^'.$prefix.'\.[a-f0-9]{64}$/D',$token)?hash('sha256',$token):null;}
 function mv_native_token($prefix){return $prefix.'.'.bin2hex(random_bytes(32));}
 function mv_native_account($expected,$uid){if(!is_string($expected)||$expected!==(string)$uid)err('Account changed. Refresh and try again.',409);}
-function mv_native_drop($sid,$anchor){q('DELETE FROM tokens WHERE h=?',[$anchor]);q('DELETE FROM mv_native_sessions WHERE sid=?',[$sid]);}
+function mv_native_drop($sid,$anchor){q('DELETE FROM tokens WHERE h=?',[$anchor]);q('DELETE FROM mv_auth_sessions WHERE token_hash=?',[$anchor]);q('DELETE FROM mv_native_sessions WHERE sid=?',[$sid]);}
 function mv_native_prune_user($uid){foreach(q('SELECT s.sid,s.anchor FROM mv_native_sessions s LEFT JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id AND t.exp>UNIX_TIMESTAMP() WHERE s.user_id=? AND (s.exp<=UNIX_TIMESTAMP() OR t.h IS NULL) LIMIT 25',[$uid])->fetchAll() as $row)mv_native_drop($row['sid'],$row['anchor']);}
 // Bounded global cleanup. Candidates are rechecked under the same user lock
 // as rotation/issuance; do not delete live legacy tokens or create schema here.
@@ -140,7 +140,7 @@ function mv_native_issue($uid){
  if((int)q('SELECT COUNT(*) FROM mv_native_sessions WHERE user_id=?',[$uid])->fetchColumn()>=20)err('Device session limit reached',409);
  $sid=bin2hex(random_bytes(16));$anchor=bin2hex(random_bytes(32));$at=mv_native_token('a');$rt=mv_native_token('r');
  // Anchor is a random hash with no disclosed preimage; cannot be used as a legacy cookie.
- q('INSERT INTO tokens(h,user_id,exp) VALUES(?,?,UNIX_TIMESTAMP()+'.MV_NATIVE_LIFETIME.')',[$anchor,$uid]);
+ mv_auth_issue_anchor($uid,$anchor,MV_NATIVE_LIFETIME,true);
  q('INSERT INTO mv_native_sessions(sid,user_id,anchor,access_h,access_exp,exp) VALUES(?,?,?,?,UNIX_TIMESTAMP()+'.MV_NATIVE_TTL.',UNIX_TIMESTAMP()+'.MV_NATIVE_LIFETIME.')',[$sid,$uid,$anchor,mv_native_hash($at,'a')]);
  q('INSERT INTO mv_native_refresh(h,sid) VALUES(?,?)',[mv_native_hash($rt,'r'),$sid]);
  return ['account_id'=>(string)$uid,'access_token'=>$at,'refresh_token'=>$rt,'expires_in'=>MV_NATIVE_TTL];
@@ -194,8 +194,8 @@ function mv_native_refresh($raw,$expected,$logout=false){
 function mv_native_access($header,$expected){
  if(!is_string($header)||!preg_match('/^Bearer (a\.[a-f0-9]{64})$/D',$header,$m))err('Sign in required',401);
  mv_native_schema();
- $uid=(int)q('SELECT s.user_id FROM mv_native_sessions s JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id JOIN users u ON u.id=s.user_id WHERE s.access_h=? AND s.access_exp>UNIX_TIMESTAMP() AND s.exp>UNIX_TIMESTAMP() AND t.exp>UNIX_TIMESTAMP()',[mv_native_hash($m[1],'a')])->fetchColumn();
- if(!$uid)err('Sign in required',401);mv_native_account($expected,$uid);return $uid;
+ $uid=(int)q('SELECT s.user_id FROM mv_native_sessions s JOIN tokens t ON t.h=s.anchor AND t.user_id=s.user_id JOIN users u ON u.id=s.user_id WHERE s.access_h=? AND s.access_exp>UNIX_TIMESTAMP() AND s.exp>UNIX_TIMESTAMP() AND t.exp>UNIX_TIMESTAMP() AND t.sess_ver=u.sess_ver',[mv_native_hash($m[1],'a')])->fetchColumn();
+ if(!$uid)err('Sign in required',401);mv_native_account($expected,$uid);q('UPDATE mv_auth_sessions s JOIN mv_native_sessions n ON n.anchor=s.token_hash SET s.last_seen=UNIX_TIMESTAMP() WHERE n.access_h=? AND s.user_id=? AND s.last_seen<UNIX_TIMESTAMP()-60',[mv_native_hash($m[1],'a'),$uid]);return $uid;
 }
 function mv_native_dispatch($a,$in,$server){
  if($a==='m_signup')err('Create your account on the Mayuric website with verified phone signup.',426);
