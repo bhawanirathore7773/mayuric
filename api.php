@@ -246,10 +246,10 @@ if(in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify','auth_pas
 }
 if($a==='login'){
  $un=is_string($in['username']??null)?strtolower(trim($in['username'])):'';$pw=mv_auth_password($in['password']??null);
- $ip=$_SERVER['REMOTE_ADDR']??'';
- rl('lg:'.$ip,40,600);rl('lu:'.substr($un,0,80),12,600);rl('lgdevice:'.mv_auth_device(),30,600);rl('lgglobal',1000,60);
- $r=mv_auth_login_row($un);
- mv_auth_verify_login($r,$pw);start($r['id'],$r['pass']);out(['ok'=>1]);
+ $ip=$_SERVER['REMOTE_ADDR']??'';$device=mv_auth_device();
+ rl('lg:'.$ip,40,600);rl('lu:'.substr($un,0,80),12,600);rl('lgdevice:'.$device,30,600);rl('lgglobal',1000,60);
+ $bucket=mv_auth_login_bucket($device,$un);mv_auth_login_escalation($bucket,$in);$r=mv_auth_login_row($un);
+ mv_auth_verify_login($r,$pw,$bucket);start($r['id'],$r['pass']);mv_auth_login_success($bucket);out(['ok'=>1]);
 }
 if($a==='auth_user_check'){
  if($post)err('GET required',405);

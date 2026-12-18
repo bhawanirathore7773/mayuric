@@ -9,7 +9,7 @@ function mvAuthView(mode='login'){
  $('#sw').onclick=()=>{if(!busy){clearInterval(countdown);authView('signup')}};
  $('#authforgot').onclick=()=>{if(!busy){clearInterval(countdown);authView('reset')}};
  form.onsubmit=async e=>{e.preventDefault();if(busy||countdown)return;busy=true;button.disabled=true;button.textContent='Logging in…';error.textContent='';
- try{await api('login',Object.fromEntries(new FormData(form)));broadcastAuthChange('login');await boot()}
+ try{const data=Object.fromEntries(new FormData(form));try{await api('login',data)}catch(e){if(e.status!==403||!e.challenge)throw e;button.textContent='Security check…';const nonce=await mvAuthPow(e.challenge,alive);if(!alive())return;button.textContent='Logging in…';await api('login',{...data,challenge:e.challenge,nonce})}broadcastAuthChange('login');await boot()}
  catch(x){if(alive()){error.textContent=x.message;if(x.status===429&&x.retryAfter>0){const until=Date.now()+Math.min(x.retryAfter,86400)*1000;const tick=()=>{if(!alive()){clearInterval(countdown);countdown=0;return}const left=Math.max(0,Math.ceil((until-Date.now())/1000));if(!left){clearInterval(countdown);countdown=0;button.disabled=busy;button.textContent='Log in';error.textContent='You can try again now.'}else{button.disabled=true;button.textContent='Try again in '+left+'s'}};countdown=setInterval(tick,1000);tick()}}}
  finally{busy=false;if(alive()&&!countdown){button.disabled=false;button.textContent='Log in'}}};
 }

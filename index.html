@@ -355,7 +355,7 @@ async function api(a,d,f,signal){
  if(d||f){o.method='POST';if(f)o.body=f;else{o.headers['Content-Type']='application/json';o.body=JSON.stringify(d)}}
  let r,j;try{r=await fetch('api.php?a='+a,o)}catch{throw Object.assign(new Error('No connection. Check your internet.'),{status:0})}try{j=await r.json()}catch{throw Object.assign(new Error(storyUploadHttpMessage(r.status)),{status:r.ok?0:r.status})}
  if(stamp!==authGeneration||account!==me?.id)throw new Error('Account changed');
- if(!r.ok){if(me&&(r.status===401||(r.status===409&&j.error==='Account changed. Refresh and try again.'))){authGeneration++;window.MVPosts?.logout({preservePending:r.status===401&&action!=='logout'});me=null;(r.status===401&&action!=='logout'?Promise.resolve():clearStoryDrafts()).finally(()=>location.reload())}throw Object.assign(new Error(j.error||'Something went wrong'),{status:r.status,retryAfter:Number(r.headers.get('Retry-After')||0)})}
+ if(!r.ok){if(me&&(r.status===401||(r.status===409&&j.error==='Account changed. Refresh and try again.'))){authGeneration++;window.MVPosts?.logout({preservePending:r.status===401&&action!=='logout'});me=null;(r.status===401&&action!=='logout'?Promise.resolve():clearStoryDrafts()).finally(()=>location.reload())}throw Object.assign(new Error(j.error||'Something went wrong'),{status:r.status,retryAfter:Number(r.headers.get('Retry-After')||0),challenge:typeof j.challenge==='string'&&/^[a-f0-9]{64}$/.test(j.challenge)?j.challenge:null})}
  return j}
 async function boot(){
  try{const r=await api('me');me=r.me;if(me){lastId=r.last_id;unread=r.unread;nu=r.nu||0;mr=r.mr||0}}catch{me=null}
@@ -389,7 +389,16 @@ function mvOpenPhoneAttach(){
 function shell(){
  $('#app').innerHTML='<div class="shell"><nav id="nav"></nav><section class="list" id="list"></section><section class="pane" id="pane"></section></div>';
  if(!location.hash)history.replaceState(null,'','#/home');
- route();poll();chkPush();window.MVPosts?.start()}
+ route();poll();chkPush();window.MVPosts?.start();mvLegacyPhoneNudge()}
+function mvLegacyPhoneNudge(){
+ $('#mv-phone-nudge')?.remove();if(!me?.phone_available||me.phone_verified||chatPrivateRoute)return;
+ const account=me.id,key='mv-phone-nudge:'+account;try{if(sessionStorage.getItem(key))return}catch{}
+ const el=document.createElement('aside');el.id='mv-phone-nudge';el.className='mv-phone-nudge';el.setAttribute('aria-label','Secure your account');
+ el.innerHTML='<div><b>Secure your account</b><small>Add a phone number so you can recover your account.</small></div><button type="button" data-add-phone>Add phone</button><button type="button" data-dismiss-phone aria-label="Dismiss">×</button>';
+ const dismiss=()=>{try{sessionStorage.setItem(key,'1')}catch{}el.remove()};
+ el.querySelector('[data-dismiss-phone]').onclick=dismiss;el.querySelector('[data-add-phone]').onclick=()=>{dismiss();if(me?.id===account)location.hash='#/edit/security'};
+ document.body.append(el);
+}
 function renderNav(tab=curTab){
  curTab=tab;document.title=(unread+nu?`(${unread+nu}) `:'')+'Mayuric';
  const navRoot=$('#nav');if(!navRoot)return;navRoot.innerHTML='<div class="brand">G</div>'+[['home','Home',HOME,0],['chats','Chats',C,unread],['search','Search',S,0],['me','Profile',P,0]].map(([k,l,p,b])=>`<a href="#/${k}" class="${tab===k?'on':''}"${tab===k?' aria-current="page"':''}>${ic(p)}<span>${l}</span>${b?`<i class="bdg">${b>99?'99+':b}</i>`:''}</a>`) .join('');window.MVPosts?.nav();updateHomeBell()}
@@ -473,7 +482,7 @@ function myProfile(draft=null){
  const refresh=()=>{pc.textContent=pb.value.length+' / 150';const changed=pn.value.trim()!==String(me.name??'')||pb.value.trim()!==String(me.bio??'');ps.disabled=saving||!changed||!pn.value.trim()};
  pn.addEventListener('input',()=>{status.textContent='';refresh()});pb.addEventListener('input',()=>{status.textContent='';refresh()});refresh();
  $('#editusername').onclick=()=>{if(!saving&&!pwBusy)editUsername({name:pn.value,bio:pb.value})};
- const attachBtn=$('#mv-phone-attach');if(attachBtn&&!me.phone_verified)attachBtn.onclick=()=>{if(!saving&&!pwBusy)mvOpenPhoneAttach()};
+ const attachBtn=$('#mv-phone-attach');if(attachBtn&&!me.phone_verified)attachBtn.onclick=()=>{if(!saving&&!pwBusy)mvOpenPhoneAttach()};if(location.hash==='#/edit/security')requestAnimationFrame(()=>$('#mv-security-title')?.scrollIntoView({block:'start'}));
  $('#mv-photo-button').onclick=$('#mv-photo-action').onclick=()=>$('#pf').click();
  $('#pf').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)cropProfilePhoto(f)};
  form.onsubmit=async e=>{e.preventDefault();if(ps.disabled||saving)return;const name=pn.value.trim(),bio=pb.value.trim();saving=true;ps.textContent='Saving…';refresh();status.textContent='';
@@ -540,7 +549,7 @@ async function cropProfilePhoto(file){
  }catch(e){d?.remove();toast(e.message||'Could not open photo')}finally{if(!d?.open)URL.revokeObjectURL(url)}
 }
 async function logout(){
- clearMessageBanner();if(logoutBusy)return;logoutBusy=true;const button=$('#lo');if(button)button.disabled=true;
+ clearMessageBanner();$('#mv-phone-nudge')?.remove();if(logoutBusy)return;logoutBusy=true;const button=$('#lo');if(button)button.disabled=true;
  let reg=null,sb=null;try{if('serviceWorker'in navigator){reg=await navigator.serviceWorker.getRegistration();sb=await reg?.pushManager.getSubscription()}}catch{}
  try{await api('logout',sb?{endpoint:sb.endpoint}:{})}catch(e){logoutBusy=false;if(button)button.disabled=false;toast('Log out failed. '+e.message);return}
  broadcastAuthChange('logout');authGeneration++;const draftCleanup=clearStoryDrafts();window.MVPosts?.logout();voiceCancel();typingIds.clear();me=peer=null;inbox=[];msgs=[];clearTimeout(pt);

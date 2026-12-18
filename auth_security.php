@@ -70,10 +70,10 @@ function mv_auth_change_password($uid,$old,$new,$deviceHash){
 
 // M1: shared login and username policy. Never create accounts from authentication.
 const MV_AUTH_DUMMY_HASH='$2y$12$zwC38BkVjPjqIrMvyA4uMOhqFnKIR.gNCiaH3EOPSjsydavYzuBEa';
-function mv_auth_verify_login($row,$pw){
+function mv_auth_verify_login($row,$pw,$bucket=null){
  $start=hrtime(true);
  $valid=password_verify($pw,is_array($row)&&is_string($row['pass']??null)?$row['pass']:MV_AUTH_DUMMY_HASH);
- if(!$row||!$valid){$elapsed=(hrtime(true)-$start)/1000;usleep((int)max(0,300000-$elapsed));err('Incorrect username or password.',401);}
+ if(!$row||!$valid){$extra=$bucket!==null?mv_auth_login_failure($bucket):0;$elapsed=(hrtime(true)-$start)/1000;usleep((int)max(0,300000+$extra-$elapsed));err('Incorrect username or password.',401);}
 }
 function mv_auth_reserved(){
  return ['admin','administrator','mayuric','support','help','security','official','verified','moderator','staff','team','root','system','null','undefined','api','www','login','signup','settings','instagram','whatsapp','facebook','meta'];
@@ -151,9 +151,9 @@ function mv_auth_rename($uid,$un){
  }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}finally{mv_auth_name_unlock($lock);}
 }
 function mv_auth_device(){
- $value=$_COOKIE['mv_auth_device']??null;
+ static $memo=null;if($memo!==null)return $memo;$value=$_COOKIE['mv_auth_device']??null;
  if(!is_string($value)||!preg_match('/^[a-f0-9]{64}$/D',$value)){$value=bin2hex(random_bytes(32));mv_auth_cookie('mv_auth_device',$value,time()+31536000,true);}
- return hash('sha256',$value);
+ return $memo=hash('sha256',$value);
 }
 
 // M1 phone verification. Keys and provider credentials are supplied only by protected config.php.
@@ -303,7 +303,7 @@ function mv_auth_reset_verified($in){
  q('UPDATE users SET pass=? WHERE id=?',[password_hash($pw,PASSWORD_DEFAULT),$u['id']]);q('DELETE FROM tokens WHERE user_id=?',[$u['id']]);
  q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE phone_blind_idx=? AND purpose="reset" AND consumed_at IS NULL',[$grant['phone_blind_idx']]);
  $token=mv_auth_issue($u['id']);$db->commit();mv_auth_bind($u['id'],$token);mv_auth_cookie('mv_chat_grant','',1,true);
- try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$u['id']]);}catch(Throwable $e){}return ['ok'=>1];
+ try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$u['id']]);mv_auth_login_reset_device(mv_auth_device(),$u['username'],$phone);}catch(Throwable $e){error_log('Mayuric post-reset cleanup failed');}return ['ok'=>1];
 }
 function mv_auth_attach_verified($in,$uid){
  global $db;if(!$uid)err('Please log in',401);mv_auth_phone_require();$phone=mv_auth_phone($in['phone']??null);$password=mv_auth_password($in['password']??null);rl('otp-attach:'.$uid,5,600);
@@ -312,4 +312,37 @@ function mv_auth_attach_verified($in,$uid){
  if(q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn())err('Your account already has a verified phone.',409);
  try{q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,verified_at) VALUES(?,?,?,UNIX_TIMESTAMP())',[$uid,mv_auth_phone_index($phone),mv_auth_phone_box($phone)]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('This number cannot be used.',409);throw $e;}
  q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);$db->commit();return ['ok'=>1];
+}
+
+// Per-device/identifier login escalation. Unknown accounts follow the same state machine.
+function mv_auth_login_state_init(){
+ static $ready=false;if($ready)return;
+ try{q('SELECT bucket FROM mv_auth_login_failures LIMIT 0');}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;
+ q('CREATE TABLE IF NOT EXISTS mv_auth_login_failures(bucket CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,failures TINYINT UNSIGNED NOT NULL DEFAULT 0,updated BIGINT UNSIGNED NOT NULL,locked_until BIGINT UNSIGNED NOT NULL DEFAULT 0,challenge CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,challenge_expires BIGINT UNSIGNED NOT NULL DEFAULT 0,KEY expiry(updated)) ENGINE=InnoDB');}$ready=true;
+}
+function mv_auth_login_bucket($device,$identifier){return hash('sha256','mv-login-v1|'.$device.'|'.substr($identifier,0,80));}
+function mv_auth_login_escalation($bucket,$in){
+ global $db;mv_auth_login_state_init();
+ if(random_int(1,30)===1)q('DELETE FROM mv_auth_login_failures WHERE updated<UNIX_TIMESTAMP()-86400 ORDER BY updated LIMIT 100');
+ $db->beginTransaction();
+ q('INSERT IGNORE INTO mv_auth_login_failures(bucket,updated) VALUES(?,UNIX_TIMESTAMP())',[$bucket]);
+ $r=q('SELECT *,UNIX_TIMESTAMP() now_ts FROM mv_auth_login_failures WHERE bucket=? FOR UPDATE',[$bucket])->fetch();$now=(int)$r['now_ts'];
+ if((int)$r['locked_until']>$now){$db->commit();header('Retry-After: '.((int)$r['locked_until']-$now));err('Too many attempts. Try again later or reset your password.',429);}
+ if((int)$r['locked_until']!==0||(int)$r['updated']<$now-900){q('UPDATE mv_auth_login_failures SET failures=0,locked_until=0,challenge=NULL,challenge_expires=0,updated=? WHERE bucket=?',[$now,$bucket]);$r['failures']=0;$r['challenge']=null;}
+ if((int)$r['failures']>=3){
+ $challenge=$in['challenge']??null;$nonce=$in['nonce']??null;
+ $valid=is_string($challenge)&&is_string($nonce)&&preg_match('/^[a-f0-9]{64}$/D',$challenge)&&preg_match('/^[0-9]{1,10}$/D',$nonce)&&is_string($r['challenge'])&&hash_equals($r['challenge'],$challenge)&&(int)$r['challenge_expires']>$now&&preg_match('/^000[0-3]/D',hash('sha256',$challenge.':'.$nonce));
+ if(!$valid){$new=bin2hex(random_bytes(32));q('UPDATE mv_auth_login_failures SET challenge=?,challenge_expires=?,updated=? WHERE bucket=?',[$new,$now+180,$now,$bucket]);$db->commit();out(['error'=>'Complete a security check to continue.','challenge'=>$new,'difficulty'=>14],403);}
+ q('UPDATE mv_auth_login_failures SET challenge=NULL,challenge_expires=0 WHERE bucket=?',[$bucket]);
+ }
+ $db->commit();
+}
+function mv_auth_login_failure($bucket){
+ global $db;$db->beginTransaction();$r=q('SELECT failures,UNIX_TIMESTAMP() now_ts FROM mv_auth_login_failures WHERE bucket=? FOR UPDATE',[$bucket])->fetch();
+ if(!$r){$db->commit();return 0;}
+ $n=min(8,(int)$r['failures']+1);$now=(int)$r['now_ts'];q('UPDATE mv_auth_login_failures SET failures=?,updated=?,locked_until=? WHERE bucket=?',[$n,$now,$n>=8?$now+900:0,$bucket]);$db->commit();return min(500000,max(0,$n-1)*75000);
+}
+function mv_auth_login_success($bucket){q('DELETE FROM mv_auth_login_failures WHERE bucket=?',[$bucket]);}
+function mv_auth_login_reset_device($device,$username,$phone){
+ mv_auth_login_state_init();foreach([$username,$phone,substr($phone,3)] as $id)mv_auth_login_success(mv_auth_login_bucket($device,strtolower($id)));
 }

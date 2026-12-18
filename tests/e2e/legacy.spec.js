@@ -35,6 +35,17 @@ test('login authenticates only and username availability is public and read-only
  expect((await json(c,'auth_user_check',{params:{u:'e2e_owner'}})).available).toBe(false);
  }finally{await c.close()}
 });
+test('browser login challenges repeated failures without revealing accounts',async({browser})=>{
+ const c=await browser.newContext({baseURL:base}),username='missing_'+key().slice(0,8);
+ try{
+ for(let i=0;i<3;i++)expect((await json(c,'login',{data:{username,password},status:401})).error).toBe('Incorrect username or password.');
+ const challenge=await json(c,'login',{data:{username,password},status:403});expect(challenge.challenge).toMatch(/^[a-f0-9]{64}$/);
+ let nonce=0;while(!/^000[0-3]/.test(crypto.createHash('sha256').update(challenge.challenge+':'+nonce).digest('hex')))nonce++;
+ await call(c,'login',{data:{username,password,challenge:challenge.challenge,nonce:String(nonce)},status:401});
+ await call(c,'login',{data:{username,password,challenge:challenge.challenge,nonce:String(nonce)},status:403});
+ expect((await json(c,'me')).me).toBeNull();
+ }finally{await c.close()}
+});
 test('username rename reserves released name, redirects profile and enforces cooldown',async({browser})=>{
  const a=await fresh(browser),b=await fresh(browser),next='rename_'+key().slice(0,10);
  try{
