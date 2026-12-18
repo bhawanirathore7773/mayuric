@@ -131,9 +131,28 @@ function mv_system_insert($uid,$type,$ref=''){
  if(!isset(mv_system_templates()[$type])||!is_string($ref)||!preg_match('/^(?:[a-f0-9]{32}|[1-9][0-9]{0,18})?$/D',$ref))throw new InvalidArgumentException('Invalid system notification');
  q('INSERT INTO notifs(user_id,type,actor,data,created) VALUES(?,?,0,?,UNIX_TIMESTAMP())',[$uid,$type,$ref]);
 }
-function mv_system_rows($uid){
- $rows=q('SELECT id,type,actor,created t,read_at r FROM notifs WHERE user_id=? AND actor=0 AND type IN('.mv_system_types_sql().') ORDER BY created DESC,id DESC LIMIT 50',[$uid])->fetchAll();
- foreach($rows as &$r)$r['system']=mv_system_notification($r);unset($r);return $rows;
+function mv_system_id($v){
+ if((!is_int($v)&&!is_string($v))||!preg_match('/^[1-9][0-9]{0,18}$/D',(string)$v)||filter_var($v,FILTER_VALIDATE_INT)===false)err('Invalid notification identifier');
+ return (int)$v;
+}
+function mv_system_rows($uid,$before=null,$limit=50){
+ $limit=max(1,min(51,(int)$limit));$params=[$uid];$cursor='';
+ if($before!==null){$cursor=' AND id<?';$params[]=mv_system_id($before);}
+ $rows=q('SELECT id,type,actor,created t,read_at r FROM notifs WHERE user_id=? AND actor=0 AND type IN('.mv_system_types_sql().')'.$cursor.' ORDER BY id DESC LIMIT '.$limit,$params)->fetchAll();
+ foreach($rows as &$r){$r['id']=(string)$r['id'];$r['system']=mv_system_notification($r);}unset($r);return $rows;
+}
+function mv_system_page($uid,$before=null){
+ $rows=mv_system_rows($uid,$before,51);$more=count($rows)>50;
+ if($more)array_pop($rows);
+ return ['items'=>$rows,'cursor'=>$more?$rows[count($rows)-1]['id']:null];
+}
+function mv_system_ack($uid,$in){
+ if(!is_array($in)||count($in)!==1||!array_key_exists('id',$in))err('Invalid notification acknowledgement');
+ $id=mv_system_id($in['id']);
+ $row=q('SELECT id FROM notifs WHERE user_id=? AND id=? AND actor=0 AND type IN('.mv_system_types_sql().')',[$uid,$id])->fetchColumn();
+ if(!$row)err('Notification unavailable',404);
+ q('UPDATE notifs SET read_at=UNIX_TIMESTAMP() WHERE user_id=? AND id=? AND actor=0 AND type IN('.mv_system_types_sql().') AND read_at IS NULL',[$uid,$id]);
+ return ['ok'=>true];
 }
 function mv_auth_security_notice($uid,$type){
  if(!isset(mv_system_templates()[$type]))return;
@@ -528,7 +547,7 @@ function mv_account_feature_allowed($state,$feature){
 }
 function mv_account_guard($uid,$action){
  $state=mv_account_status($uid);$status=$state['status'];
- if(mv_account_full_block($status)&&!in_array($action,['me','account_status','system_notifs','logout','p_reel_data_export','auth_sessions','auth_sessions_revoke_all'],true))err('Account access is limited. Review your account status.',403);
+ if(mv_account_full_block($status)&&!in_array($action,['me','account_status','system_notifs','system_notif_read','logout','p_reel_data_export','auth_sessions','auth_sessions_revoke_all'],true))err('Account access is limited. Review your account status.',403);
  $feature=mv_account_action_feature($action);
  if($status==='restricted'&&$feature&&in_array($feature,$state['features'],true))err(ucfirst($feature).' is restricted'.($state['until']?' until '.gmdate('Y-m-d H:i',$state['until']).' UTC':'').'. Review your account status.',403);
  return $state;

@@ -97,6 +97,11 @@ function mv_native_guard($a,$server,$post){
   if(in_array($a,MV_NATIVE_POST_WRITES,true)){if(!$post)err('POST required',405);if(!preg_match('~^application/json(?:\s*;|$)~i',(string)($server['CONTENT_TYPE']??'')))err('JSON required',415);return;}
   if(in_array($a,MV_NATIVE_POST_READS,true)){if($post)err('GET required',405);mv_native_post_query($a,$_GET);return;}
  }
+ if($a==='system_notif_read'){
+  if(!$post)err('POST required',405);
+  if(!preg_match('~^application/json(?:\s*;|$)~i',(string)($server['CONTENT_TYPE']??'')))err('JSON required',415);
+  return;
+ }
  if($post||!in_array($a,MV_NATIVE_READS,true))err('Native action unavailable',403);
 }
 function mv_native_body(){

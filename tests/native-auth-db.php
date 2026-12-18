@@ -48,6 +48,17 @@ $notices=mv_system_rows($uid);ok(count(array_filter($notices,fn($n)=>$n['type']=
 ok(mv_system_notification(['type'=>'act_susp','actor'=>2])===null,'social actor cannot impersonate system');
 ok(mv_system_notification(['type'=>'pw_chg','actor'=>0,'data'=>'private text'])['body']!=='private text','system copy ignores stored data');
 ok(mv_system_rows($uid+999)===[],'system notices isolated by recipient');
+$noticeId=$notices[0]['id'];
+fails(fn()=>mv_system_ack($uid+999,['id'=>$noticeId]),404,'foreign system acknowledgement rejected');
+fails(fn()=>mv_system_ack($uid,['id'=>$noticeId,'through'=>$noticeId]),400,'bulk system acknowledgement rejected');
+ok(mv_account_guard($uid,'system_notif_read')['status']==='suspended','suspended acknowledgement allowed');
+ok(mv_system_ack($uid,['id'=>$noticeId])['ok'],'owner acknowledges system notice');
+ok(mv_system_ack($uid,['id'=>$noticeId])['ok'],'acknowledgement idempotent');
+ok((bool)q('SELECT read_at FROM notifs WHERE id=?',[$noticeId])->fetchColumn(),'acknowledged notice retained');
+for($i=0;$i<52;$i++)mv_system_insert($uid,'announce');
+$page=mv_system_page($uid);ok(count($page['items'])===50&&is_string($page['cursor']),'system history bounded');
+$older=mv_system_page($uid,$page['cursor']);ok(count($older['items'])>0&&!array_intersect(array_column($page['items'],'id'),array_column($older['items'],'id')),'system cursor no overlap');
+fails(fn()=>mv_system_page($uid,'bad'),400,'invalid cursor rejected');
 try{mv_system_insert($uid,'act_warn','https://untrusted.invalid');throw new LogicException('Unsafe ref accepted');}catch(InvalidArgumentException $refError){ok(true,'unsafe notification reference refused');}
 q('UPDATE users SET status_until=UNIX_TIMESTAMP()-1 WHERE id=?',[$uid]);ok(mv_account_status($uid)['status']==='active','timed suspension expires');
 $e=mv_native_login(['username'=>'alice','password'=>'newpassword123'],false);

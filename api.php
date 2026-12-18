@@ -238,7 +238,8 @@ if($uid&&!in_array($a,['login','signup','logout','auth_config','auth_user_check'
  $recovery=in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify'],true)&&($in['purpose']??null)==='reset'||$a==='auth_password_reset';
  if(!$recovery)$mvStatus=mv_account_guard($uid,$a);
  if($a==='account_status'){if($post)err('GET required',405);out($mvStatus);}
- if($a==='system_notifs'){if($post)err('GET required',405);rl('systemnotifs:'.$uid,30,60);out(['items'=>mv_system_rows($uid)]);}
+ if($a==='system_notifs'){if($post)err('GET required',405);rl('systemnotifs:'.$uid,30,60);out(mv_system_page($uid,$_GET['before']??null));}
+ if($a==='system_notif_read'){if(!$post)err('POST required',405);rl('systemack:'.$uid,60,60);out(mv_system_ack($uid,$in));}
  if($a==='me'&&isset($mvStatus)&&mv_account_full_block($mvStatus['status'])){
   $m=q('SELECT id,username,name FROM users WHERE id=?',[$uid])->fetch();$m['account_status']=$mvStatus;out(['me'=>$m,'last_id'=>0,'unread'=>0,'nu'=>0,'mr'=>0]);
  }
