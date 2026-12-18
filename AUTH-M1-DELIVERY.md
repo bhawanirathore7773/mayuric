@@ -39,3 +39,5 @@ F4 follow-up: existing account, post and comment report paths now emit fixed rep
 
 ## F4 follow-up — account notification history
 Dedicated account updates view now accessible directly from Alerts. System-only history uses bounded ID-cursor pagination (50/page), explicit single-item read acknowledgement, recipient checks, and native API support. Restricted/suspended accounts may read and acknowledge their own system notices without access to social notifications. Reading retains the notice; no delete/mute endpoint added. UI distinguishes unread/important and provides retry and older-update controls. Pending: full native screens, module-specific support/appeal/verification/recovery destinations, external delivery, remaining F1–F3 cross-service enforcement. No deployment.
+
+Account status/notification history is now a separate lazy asset (`auth-status.js`); include it in public runtime inventory. Existing shared and authentication asset budgets retained; new status module has its own 7 KB raw / 3 KB gzip budget. Main Alerts rendering stays synchronous. No deployment.

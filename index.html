@@ -373,7 +373,7 @@ let mvAuthLoading=null,mvAuthViewSequence=0;
 function mvLoadAuth(){
  if(mvAuthLoading)return mvAuthLoading;
  const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=1';
- const script=document.createElement('script');script.src='auth-m1.js?v=5';script.async=true;
+ const script=document.createElement('script');script.src='auth-m1.js?v=6';script.async=true;
  const load=node=>new Promise((resolve,reject)=>{node.onload=resolve;node.onerror=()=>reject(Error('Could not load authentication. Try again.'));document.head.append(node)});
  mvAuthLoading=Promise.all([load(css),load(script)]).catch(e=>{css.remove();script.remove();mvAuthLoading=null;throw e});return mvAuthLoading;
 }
@@ -1034,9 +1034,8 @@ function drawAlerts(){
   +G.filter(g=>g[1].length).map(g=>`<div class="sec">${g[0]}</div>`+g[1].map(nrow).join('')).join('')
   +(notifs.length?'':'<div class="empty sm">🔔<br>You are all caught up</div>');$('#list').scrollTop=oldScroll;$('#list').querySelectorAll('.mp-post-notif a[href]').forEach(a=>a.addEventListener('click',()=>{if(location.hash==='#/alerts'){const state=history.state&&typeof history.state==='object'?history.state:{};history.replaceState({...state,mpAlertReturn:{account:me?.id,scroll:$('#list').scrollTop}},'',location.href)}}))}
 function mvSystemRow(n,limited=false){
- const s=n.system,h=safePushRoute(s.route),secure=h==='#/edit/devices',unread=limited?!n.r:n.new;
- const symbol=s.category==='security'?'<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/>':s.category==='status'?'<circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/>':'<path d="M4 5h16v12H9l-5 4V5Z"/>';
- return '<article class="mv-system-alert'+(unread?' unr':'')+'"><span class="mv-system-icon" aria-hidden="true">'+ic(symbol)+'</span><div class="mv-system-body"><small>'+(s.critical?'Important · ':'')+E(rtm(n.t))+(limited&&!n.r?' · Unread':'')+'</small><b>'+E(s.title)+'</b><p>'+E(s.body)+'</p>'+(!limited&&h!=='#/alerts'?'<div class="nact"><a class="fb" href="'+E(h)+'">'+(secure?'Review devices':'Review account status')+'</a>'+(secure?'<a class="fb" href="#/edit/devices/secure">Wasn’t me</a>':'')+'</div>':'')+(limited&&!n.r?'<div class="nact"><button type="button" class="fb" data-system-ack="'+E(n.id)+'">Mark as read</button></div>':'')+'</div></article>'
+ const s=n.system,h=safePushRoute(s.route),secure=h==='#/edit/devices';
+ return '<article class="mv-system-alert'+(n.new?' unr':'')+'"><div class="mv-system-body"><small>'+(s.critical?'Important · ':'')+E(rtm(n.t))+'</small><b>'+E(s.title)+'</b><p>'+E(s.body)+'</p>'+(!limited&&h!=='#/alerts'?'<div class="nact"><a class="fb" href="'+E(h)+'">'+(secure?'Review devices':'Review account status')+'</a>'+(secure?'<a class="fb" href="#/edit/devices/secure">Wasn’t me</a>':'')+'</div>':'')+'</div></article>'
 }
 function nrow(n){
  const postRow=window.MVPosts?.notif(n);if(postRow)return postRow;

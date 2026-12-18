@@ -37,6 +37,7 @@ jobs:
       - name: Parse JavaScript
         run: |
           node --check auth-m1.js
+          node --check auth-status.js
           node --check posts.js
           node --check reels.js
           node --check reels-studio.js
