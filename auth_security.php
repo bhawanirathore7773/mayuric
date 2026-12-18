@@ -689,7 +689,7 @@ function mv_recovery_init(){
 function mv_recovery_id($v){if(!is_string($v)||!preg_match('/^[a-f0-9]{32}$/D',$v))err('Recovery request unavailable',404);return $v;}
 function mv_recovery_ticket($v){if(!is_string($v)||!preg_match('/^[a-f0-9]{64}$/D',$v))err('Recovery request unavailable',404);return hash('sha256',$v);}
 function mv_recovery_target_valid($uid,$old,$version,$new){
- if(!$uid||mv_config_admin($uid)||mv_recovery_reviewer($uid)||mv_account_status($uid)['status']!=='active')return false;
+ if(!$uid||mv_config_admin($uid)||mv_recovery_reviewer($uid)||(defined('POST_MODERATOR_IDS')&&is_array(POST_MODERATOR_IDS)&&in_array((int)$uid,array_map('intval',POST_MODERATOR_IDS),true))||mv_account_status($uid)['status']!=='active')return false;
  $u=q('SELECT u.sess_ver,p.phone_blind_idx FROM users u JOIN mv_auth_phone_accounts p ON p.user_id=u.id WHERE u.id=?',[$uid])->fetch();
  return $u&&$u['phone_blind_idx']===$old&&(string)$u['sess_ver']===(string)$version&&$old!==$new&&!q('SELECT 1 FROM mv_auth_phone_accounts WHERE phone_blind_idx=?',[$new])->fetchColumn();
 }
@@ -758,6 +758,10 @@ function mv_recovery_decide($uid,$hash,$in){
   $db->commit();return ['state'=>$result];
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
+function mv_recovery_pending($uid){
+ try{return ['items'=>q("SELECT id,state,created,expires,approved_at FROM mv_auth_recovery WHERE user_id=? AND state IN('pending','approved') AND expires>UNIX_TIMESTAMP() ORDER BY created DESC LIMIT 20",[$uid])->fetchAll()];}
+ catch(PDOException $e){if($e->getCode()==='42S02')return ['items'=>[]];throw $e;}
+}
 function mv_recovery_cancel($uid,$hash,$in){
  global $db;mv_auth_tokens_init();mv_recovery_schema();
  $password=mv_auth_password($in['password']??null);$id=mv_recovery_id($in['request_id']??null);
@@ -776,7 +780,7 @@ function mv_recovery_redeem($in){
  try{
   $r=mv_recovery_lookup($in,true);$uid=(int)$r['user_id'];
   if($r['state']!=='approved'||!$uid||(int)$r['expires']<=time()||(int)$r['approved_at']+86400>time()||$r['new_phone_hash']!==$new)err('Recovery is not ready or has expired.',403);
-  if(!$r['first_reviewer']||!$r['second_reviewer']||$r['first_reviewer']===$r['second_reviewer']||!mv_recovery_reviewer($r['first_reviewer'])||!mv_recovery_reviewer($r['second_reviewer']))err('Recovery is no longer approved.',403);
+  if(!$r['first_reviewer']||!$r['second_reviewer']||$r['first_reviewer']===$r['second_reviewer']||!mv_recovery_reviewer($r['first_reviewer'])||!mv_recovery_reviewer($r['second_reviewer'])||mv_account_status($r['first_reviewer'])['status']!=='active'||mv_account_status($r['second_reviewer'])['status']!=='active')err('Recovery is no longer approved.',403);
   $grant=mv_auth_grant_lock($in['grant']??null,$phone,'recovery');
   if((int)$grant['created']<(int)$r['approved_at']+86400)err('Request a fresh verification code after the security hold.',403);
   $u=q('SELECT username,pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetch();
@@ -785,6 +789,7 @@ function mv_recovery_redeem($in){
   q('UPDATE users SET pass=? WHERE id=?',[password_hash($pw,PASSWORD_DEFAULT),$uid]);
   q('UPDATE mv_auth_phone_accounts SET phone_blind_idx=?,phone_box=?,verified_at=UNIX_TIMESTAMP() WHERE user_id=?',[$new,mv_auth_phone_box($phone),$uid]);
   mv_auth_rotate_all($uid);
+  try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$uid]);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
   q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE phone_blind_idx IN (?,?) AND consumed_at IS NULL',[$r['old_phone_hash'],$new]);
   q("UPDATE mv_auth_recovery SET state='completed' WHERE id=?",[$r['id']]);
   q("UPDATE mv_auth_recovery SET state='rejected' WHERE user_id=? AND id<>? AND state IN('pending','approved')",[$uid,$r['id']]);

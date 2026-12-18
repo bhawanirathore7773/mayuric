@@ -1,4 +1,5 @@
 function mvAuthView(mode='login'){
+ if(mode==='recovery')return mvOpenRecovery('public');
  if(mode==='signup'||mode==='reset')return mvAuthWizard(mode);
  const app=$('#app');app.innerHTML='<main class="mv-auth-shell"><section class="mv-auth-panel"><header class="mv-auth-brand"><span class="mv-auth-logo">'+ic(C)+'</span><strong>Mayuric</strong></header><h1>Welcome back</h1><p class="mv-auth-sub">Log in to connect with your people.</p><form id="af" class="mv-auth-form"><label for="authuser">Username or verified phone</label><input id="authuser" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" required placeholder="Username or +91 mobile number"><label for="authpass">Password</label><div class="mv-auth-password"><input id="authpass" name="password" type="password" autocomplete="current-password" required placeholder="Your password"><button type="button" id="authshow" aria-label="Show password" aria-pressed="false">Show</button></div><p id="authcaps" hidden>Caps Lock is on.</p><button type="button" class="mv-auth-switch mv-auth-forgot" id="authforgot">Forgot password?</button><p class="mv-auth-error" id="autherror" role="status" aria-live="polite"></p><button type="submit" class="btn mv-auth-submit" id="ab">Log in</button></form><footer class="mv-auth-footer"><span>New here?</span><button type="button" class="mv-auth-switch" id="sw">Create new account</button></footer></section></main>';
  const form=$('#af'),user=$('#authuser'),pass=$('#authpass'),show=$('#authshow'),button=$('#ab'),error=$('#autherror'),caps=$('#authcaps');
@@ -8,6 +9,7 @@ function mvAuthView(mode='login'){
  user.oninput=()=>{const pos=user.selectionStart;user.value=user.value.toLowerCase();user.setSelectionRange(pos,pos);if(!countdown)error.textContent=''};
  $('#sw').onclick=()=>{if(!busy){clearInterval(countdown);authView('signup')}};
  $('#authforgot').onclick=()=>{if(!busy){clearInterval(countdown);authView('reset')}};
+ const lost=document.createElement('button');lost.type='button';lost.className='mv-auth-switch';lost.textContent='Lost access to your phone?';lost.onclick=()=>{if(!busy){clearInterval(countdown);authView('recovery')}};form.after(lost);
  form.onsubmit=async e=>{e.preventDefault();if(busy||countdown)return;busy=true;button.disabled=true;button.textContent='Logging in…';error.textContent='';
  try{const data=Object.fromEntries(new FormData(form));try{await api('login',data)}catch(e){if(e.status!==403||!e.challenge)throw e;button.textContent='Security check…';const nonce=await mvAuthPow(e.challenge,alive);if(!alive())return;button.textContent='Logging in…';await api('login',{...data,challenge:e.challenge,nonce})}broadcastAuthChange('login');await boot()}
  catch(x){if(alive()){error.textContent=x.message;if(x.status===429&&x.retryAfter>0){const until=Date.now()+Math.min(x.retryAfter,86400)*1000;const tick=()=>{if(!alive()){clearInterval(countdown);countdown=0;return}const left=Math.max(0,Math.ceil((until-Date.now())/1000));if(!left){clearInterval(countdown);countdown=0;button.disabled=busy;button.textContent='Log in';error.textContent='You can try again now.'}else{button.disabled=true;button.textContent='Try again in '+left+'s'}};countdown=setInterval(tick,1000);tick()}}}
@@ -116,6 +118,15 @@ let mvStatusModule;
 function mvStatusView(blocked){
  const account=me?.id,stamp=authGeneration,ticket=rt;
  const current=()=>me?.id===account&&authGeneration===stamp&&rt===ticket&&(blocked||location.hash==='#/edit/status');
- if(!mvStatusModule)mvStatusModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-status.js?v=3';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Account updates unavailable. Try again.'))};document.head.append(s)}).catch(e=>{mvStatusModule=null;throw e});
+ if(!mvStatusModule)mvStatusModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-status.js?v=4';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Account updates unavailable. Try again.'))};document.head.append(s)}).catch(e=>{mvStatusModule=null;throw e});
  mvStatusModule.then(()=>{if(current())mvRenderStatusView(blocked)}).catch(e=>{if(current()){const root=blocked?$('#app'):$('#pane');root.innerHTML='<div class="empty"><p>'+E(e.message)+'</p><button type="button" class="btn" id="mv-status-retry">Retry</button></div>';$('#mv-status-retry').onclick=()=>mvStatusView(blocked)}});
+}
+
+let mvRecoveryModule;
+function mvOpenRecovery(mode){
+ const account=me?.id,stamp=authGeneration,ticket=rt,root=mode==='public'?$('#app'):$('#pane');
+ if(!root)return;const current=()=>me?.id===account&&authGeneration===stamp&&rt===ticket&&root.isConnected;
+ root.innerHTML='<div class="empty">Loading recovery…</div>';
+ if(!mvRecoveryModule)mvRecoveryModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-recovery.js?v=1';s.onload=resolve;s.onerror=()=>{s.remove();reject(Error('Could not load recovery.'))};document.head.append(s)}).catch(e=>{mvRecoveryModule=null;throw e});
+ mvRecoveryModule.then(()=>{if(current())mvRecoveryView(mode)}).catch(e=>{if(current()){root.textContent=e.message;const b=document.createElement('button');b.textContent='Go back';b.onclick=()=>mode==='public'?authView('login'):mvStatusView(false);root.append(b)}});
 }

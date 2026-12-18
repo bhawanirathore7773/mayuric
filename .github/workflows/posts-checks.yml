@@ -39,6 +39,7 @@ jobs:
           node --check auth-m1.js
           node --check auth-status.js
           node --check auth-admin.js
+          node --check auth-recovery.js
           node --check posts.js
           node --check reels.js
           node --check reels-studio.js

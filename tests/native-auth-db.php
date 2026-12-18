@@ -139,3 +139,43 @@ ok(count(mv_native_multi_tokens(str_repeat('a',32).','.str_repeat('b',32)))===2,
 mv_native_post_input('p_create',['client_key'=>str_repeat('c',32),'caption'=>'Mixed post','audience'=>1,'tokens'=>str_repeat('a',32).','.str_repeat('b',32)]);
 $_GET=['a'=>'p_chunk_status','token'=>str_repeat('a',32)];mv_native_guard('p_chunk_status',$server,false);
 $_GET['uid']='7';fails(fn()=>mv_native_guard('p_chunk_status',$server,false),400,'chunk query account override rejected');
+
+// Lost-phone recovery: no actual provider call; create disposable verified OTP grants.
+ok(!mv_recovery_enabled(),'recovery disabled without protected opt-in');
+define('MV_AUTH_RECOVERY_ENABLED',true);define('MV_AUTH_PHONE_ENABLED',true);define('MV_AUTH_MASTER_KEY',hash('sha256','disposable recovery fixture'));define('APP_ENV','dev');define('MV_AUTH_SMS_LOG',sys_get_temp_dir().'/unused-mv-test-otp.log');
+$ids=[];foreach(['reviewer_one','reviewer_two','recovery_target'] as $name){q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$name,$name,password_hash('Disposable!123',PASSWORD_DEFAULT)]);$ids[]=(int)$db->lastInsertId();}
+[$ra,$rb,$target]=$ids;define('MV_AUTH_RECOVERY_REVIEWER_IDS',[$ra,$rb]);
+q("INSERT INTO app_config(config_key,config_value) VALUES('recovery_enabled','true')");mv_config_snapshot(true);
+ok(mv_recovery_enabled(),'explicit recovery opt-in');
+mv_auth_phone_schema();$oldPhone='+919876543210';$newPhone='+919876543211';
+q('INSERT INTO mv_auth_phone_accounts(user_id,phone_blind_idx,phone_box,verified_at) VALUES(?,?,?,UNIX_TIMESTAMP())',[$target,mv_auth_phone_index($oldPhone),mv_auth_phone_box($oldPhone)]);
+$oldToken=mv_auth_issue($target);$ha=mv_auth_token_hash(mv_auth_issue($ra));$hb=mv_auth_token_hash(mv_auth_issue($rb));
+function recoveryFixtureGrant($phone){
+ $id=bin2hex(random_bytes(16));$grant=bin2hex(random_bytes(32));q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,expires,created,delivery,verified_at,grant_hash,grant_expires) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()+300,UNIX_TIMESTAMP(),1,UNIX_TIMESTAMP(),?,UNIX_TIMESTAMP()+900)',[$id,'recovery',mv_auth_phone_index($phone),str_repeat('a',64),mv_auth_device(),str_repeat('b',64),hash('sha256',$id),hash('sha256',$grant)]);return $grant;
+}
+$req=mv_recovery_create(['username'=>'recovery_target','phone'=>$newPhone,'grant'=>recoveryFixtureGrant($newPhone)]);
+ok($req['state']==='pending','generic recovery receipt');
+ok(mv_recovery_status($req)['state']==='pending','pending status tracked');
+fails(fn()=>mv_recovery_status(array_replace($req,['ticket'=>str_repeat('a',64)])),404,'invalid receipt denied');
+fails(fn()=>mv_recovery_queue($target),404,'non-reviewer queue denied');
+ok(count(mv_recovery_queue($ra)['items'])===1,'reviewer queue scoped');
+$decision=['request_id'=>$req['request_id'],'decision'=>'approve','evidence_ref'=>'private-case-one','independent_verified'=>true,'password'=>'Disposable!123'];
+fails(fn()=>mv_recovery_decide($ra,$ha,array_replace($decision,['independent_verified'=>false])),400,'independent review attestation required');
+fails(fn()=>mv_recovery_decide($ra,$ha,array_replace($decision,['password'=>'wrong'])),403,'reviewer step-up required');
+ok(mv_recovery_decide($ra,$ha,$decision)['state']==='first_review','first review does not approve recovery');
+fails(fn()=>mv_recovery_decide($ra,$ha,$decision),409,'same reviewer cannot approve twice');
+fails(fn()=>mv_recovery_decide($rb,$hb,$decision),409,'same evidence reference rejected');
+ok(mv_recovery_decide($rb,$hb,array_replace($decision,['evidence_ref'=>'private-case-two']))['state']==='approved','independent second review approves');
+$redeem=$req+['phone'=>$newPhone,'grant'=>recoveryFixtureGrant($newPhone),'password'=>'NewSecret!456'];
+fails(fn()=>mv_recovery_redeem($redeem),403,'security hold enforced');
+q('UPDATE mv_auth_recovery SET approved_at=UNIX_TIMESTAMP()-90000 WHERE id=?',[$req['request_id']]);
+q('UPDATE mv_auth_otp_requests SET created=UNIX_TIMESTAMP()-10000 WHERE grant_hash=?',[hash('sha256',$redeem['grant'])]);
+fails(fn()=>mv_recovery_redeem($redeem),403,'stale pre-hold OTP rejected');
+$redeem['grant']=recoveryFixtureGrant($newPhone);
+ok(mv_recovery_redeem($redeem)['ok'],'approved recovery succeeds with fresh OTP');
+ok(mv_auth_token_user(mv_auth_token_hash($oldToken))===0,'recovery revokes old session');
+ok(password_verify('NewSecret!456',q('SELECT pass FROM users WHERE id=?',[$target])->fetchColumn()),'password rotated');
+ok(q('SELECT phone_blind_idx FROM mv_auth_phone_accounts WHERE user_id=?',[$target])->fetchColumn()===mv_auth_phone_index($newPhone),'phone rotated');
+fails(fn()=>mv_recovery_redeem($redeem),403,'recovery receipt cannot be redeemed again');
+ok(mv_recovery_status($req)['state']==='completed','completed receipt tracking retained');
+ok(mv_audit_verify()['ok'],'recovery events preserve audit chain');

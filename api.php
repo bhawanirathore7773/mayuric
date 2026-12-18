@@ -238,13 +238,14 @@ if(in_array($a,['admin_config_list','admin_config_save'],true)){
  if($a==='admin_config_list'){if($post)err('GET required',405);rl('cfgread:'.$uid,30,60);out(mv_config_list($uid));}
  if(!$post)err('POST required',405);rl('cfgwrite:'.$uid,10,600);out(mv_config_update($uid,$_SESSION['device_hash']??null,$in));
 }
-if(in_array($a,['recovery_create','recovery_status','recovery_redeem','recovery_cancel','admin_recovery_queue','admin_recovery_decide'],true)){
+if(in_array($a,['recovery_create','recovery_status','recovery_redeem','recovery_cancel','recovery_pending','admin_recovery_queue','admin_recovery_decide'],true)){
  if($mvNativeRequest)err('Not found',404);
  if($a==='admin_recovery_queue'||$a==='admin_recovery_decide'){
   mv_recovery_require_reviewer($uid);
   if($a==='admin_recovery_queue'){if($post)err('GET required',405);rl('recqueue:'.$uid,30,60);out(mv_recovery_queue($uid));}
   if(!$post)err('POST required',405);rl('recdecide:'.$uid,10,600);out(mv_recovery_decide($uid,$_SESSION['device_hash']??null,$in));
  }
+ if($a==='recovery_pending'){if(!$uid)err('Please log in',401);if($post)err('GET required',405);rl('recpending:'.$uid,30,60);out(mv_recovery_pending($uid));}
  if(!$post)err('POST required',405);
  if($a==='recovery_cancel'){if(!$uid)err('Please log in',401);rl('reccancel:'.$uid,10,600);out(mv_recovery_cancel($uid,$_SESSION['device_hash']??null,$in));}
  if($uid)err('Log out before starting account recovery.',409);
