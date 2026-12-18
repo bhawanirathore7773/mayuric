@@ -3,7 +3,7 @@
 if(!defined('MAYURIC_NATIVE_INTERNAL')){http_response_code(404);exit;}
 const MV_NATIVE_TTL=900;
 const MV_NATIVE_LIFETIME=2592000;
-const MV_NATIVE_READS=['me','account_status','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status'];
+const MV_NATIVE_READS=['me','account_status','system_notifs','p_config','p_feed','p_reels','p_reel_get','p_get','p_reel_data_export','m_feed_status'];
 const MV_NATIVE_POST_READS=['p_reels_recent','profile','p_user','p_cmt_list','p_media','p_publish_status'];
 const MV_NATIVE_POST_WRITES=['p_react','p_cmt_add','follow','p_create','p_publish_cancel','p_up'];
 const MV_NATIVE_GALLERY_READS=['p_chunk_status'];

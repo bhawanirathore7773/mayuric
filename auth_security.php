@@ -516,10 +516,11 @@ function mv_account_status($uid){
 function mv_account_full_block($status){return in_array($status,['suspended','banned','deactivated','pending_delete'],true);}
 function mv_account_action_feature($a){
  if(in_array($a,['follow','freq_ok','p_cf','s_cf_set'],true))return 'follow';
+ if(in_array($a,['call_end','gc_leave','call_poll','gc_poll'],true))return null; // allow cleanup and read-only state checks for restricted accounts
  if(str_starts_with($a,'call_')||str_starts_with($a,'gc_')||$a==='ice')return 'call';
  if(in_array($a,['send','forward','upload','voice_upload','typing','chat_accept','g_send','g_upload','g_create','g_invite','g_join','g_accept','schedule_create','schedule_edit','p_share'],true))return 'message';
  if(in_array($a,['p_cmt_add','p_cmt_edit','p_voice_add'],true))return 'comment';
- if(in_array($a,['p_create','p_edit','p_restore','p_quote_create','p_collab_invite','p_collab_accept','p_up','p_chunk_start','p_chunk_put','p_chunk_finish','p_reel_render','p_reel_import','p_reel_transcribe','p_reel_caption_burn','p_story','s_post','s_upload_init','s_upload_chunk','s_highlight_save'],true))return 'post';
+ if(in_array($a,['p_create','p_edit','p_restore','p_quote_create','p_collab_invite','p_collab_accept','p_up','p_chunk_start','p_chunk_put','p_chunk_finish','p_reel_render','p_reel_import','p_reel_transcribe','p_reel_caption_burn','p_story','s_post','s_upload_init','s_upload_chunk','s_highlight_save','s_highlight_cover','s_archive_set','p_pin'],true))return 'post';
  return null;
 }
 function mv_account_feature_allowed($state,$feature){

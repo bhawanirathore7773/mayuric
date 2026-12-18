@@ -273,6 +273,11 @@ function p_review_actions($a,$in,$uid){
      q('UPDATE mv_post_review SET state=?,updated=UNIX_TIMESTAMP() WHERE case_key=?',[$state,$key]);
      q('INSERT INTO mv_post_review_log(case_key,moderator,state,reason,created) VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$key,$uid,$state,$reason]);
      if(function_exists('mv_audit_append'))mv_audit_append('operator',$uid,'moderation_decision',(int)$r['target_id'],['decision'=>$state,'ref'=>$key],['post','comment','user'][(int)$r['target_type']]);
+     if(function_exists('mv_system_insert')){
+       // Notify only participants already entitled to know a report exists; never disclose reporter identity.
+       q("INSERT INTO notifs(user_id,type,actor,data,created) SELECT DISTINCT rp.reporter,'rep_upd',0,?,UNIX_TIMESTAMP() FROM mv_post_reports rp JOIN users u ON u.id=rp.reporter WHERE rp.target_type=? AND rp.target_id=?",[(string)$r['target_id'],$r['target_type'],$r['target_id']]);
+       if(!$accountCase&&$state===2)mv_system_insert((int)$public['author'],'cont_rm',(string)$r['target_id']);
+     }
      if((int)$r['target_type']===1)p_recount_comments($postId);
    }
    $db->commit();out(['ok'=>1]);
@@ -2383,7 +2388,7 @@ function posts_action($a,$in,$post) {
      mv_lock_accounts($uid,$peer);$target=q('SELECT id FROM users WHERE id=? AND username=? FOR UPDATE',[$peer,$name])->fetchColumn();
      if(!$target||is_blocked($uid,(int)$target))err('Account unavailable',404);
      $fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,2,$target,$reason])->rowCount();
-     p_review_enqueue(2,$target);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=2 AND target_id=? AND state=1',[$target]);
+     p_review_enqueue(2,$target);if($fresh){q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=2 AND target_id=? AND state=1',[$target]);if(function_exists('mv_system_insert'))mv_system_insert($uid,'rep_ack',(string)$target);}
    });out(['ok'=>1]);
  }
  if($a==='p_grid_get'){$rows=p_grid_rows($uid);out(['items'=>p_cards($rows,$uid),'version'=>p_grid_version($rows)]);}
@@ -2594,7 +2599,7 @@ function posts_action($a,$in,$post) {
     if($cid||!p_reels_enabled()||!q('SELECT 1 FROM mv_posts p JOIN users a ON a.id=p.user_id WHERE p.id=? AND a.act=1 AND a.priv=0 AND p.audience=0 AND p.sensitive=0 AND '.p_vis($uid).p_reel_filter(),[$id])->fetchColumn())err('Reel unavailable',404);
    }
    if(!in_array($reason,array_merge(['spam','harassment','violence','nudity','other'],$reelReasons),true))err('Choose a report reason');if($cid){$author=q('SELECT c.user_id FROM mv_post_comments c WHERE c.id=? AND c.post_id=? AND '.p_comment_visible('c',$uid),[$cid,$id])->fetchColumn();if(!$author)err('Comment unavailable',404);if((int)$author===$uid)err('Cannot report your own comment');}
-   if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh)q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(!$cid){if($fresh)p_reel_mutation_event($reelContext,$uid,$id,'report');q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);}$result=['ok'=>1,'reported'=>true,'hidden'=>!$cid];break;
+   if($uid===$to&&!$cid)err('Cannot report your own post');$fresh=q('INSERT IGNORE INTO mv_post_reports VALUES(?,?,?,?,UNIX_TIMESTAMP())',[$uid,$cid?1:0,$cid?:$id,$reason])->rowCount();p_review_enqueue($cid?1:0,$cid?:$id);if($fresh){q('UPDATE mv_post_review SET state=0,updated=UNIX_TIMESTAMP() WHERE target_type=? AND target_id=? AND state=1',[$cid?1:0,$cid?:$id]);if(function_exists('mv_system_insert'))mv_system_insert($uid,'rep_ack',(string)($cid?:$id));}if(!$cid){if($fresh)p_reel_mutation_event($reelContext,$uid,$id,'report');q('INSERT IGNORE INTO mv_post_hidden VALUES(?,?)',[$uid,$id]);}$result=['ok'=>1,'reported'=>true,'hidden'=>!$cid];break;
  default:err('Unknown posts action',404);
  }
  if($notify)array_unshift($targets,$to);$db->commit();p_push_many($targets,$result);

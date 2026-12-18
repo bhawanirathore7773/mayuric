@@ -502,6 +502,7 @@ check(!q('SELECT 1 FROM notifs n WHERE n.user_id=3 AND '.p_notif_post_key_sql().
 q('UPDATE mv_post_comments SET created=UNIX_TIMESTAMP()-901 WHERE id=?',[$cid]);action(2,'p_cmt_edit',['pk'=>$real,'comment'=>$cid,'body'=>'Too late'],[],403);check(q('SELECT body FROM mv_post_comments WHERE id=?',[$cid])->fetchColumn()==='Edited without mention','expired comment edit denied without mutation');
 action(2,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam'],[],400);
 action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'harassment']);action(1,'p_report',['pk'=>$real,'comment'=>$cid,'reason'=>'spam']);
+check((int)q("SELECT COUNT(*) FROM notifs WHERE user_id=1 AND actor=0 AND type='rep_ack' AND data=?",[(string)$cid])->fetchColumn()>=1,'report acknowledgement is recipient-scoped');
 action(2,'p_review_list',null,[],404);
 denies(fn()=>p_review_cursor('0:3:1:1:'.str_repeat('a',32),1,3),400,'review cursor cannot cross queue filters');
 $reviewPageKeys=[];$reviewPageIds=[];

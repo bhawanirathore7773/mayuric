@@ -56,6 +56,8 @@ try{mv_audit_verify(['rows'=>$checkpoint['rows'],'head'=>str_repeat('f',64)]);th
 ok(!mv_account_feature_allowed(['status'=>'restricted','features'=>['message']],'message'),'background message restriction enforced');
 ok(mv_account_feature_allowed(['status'=>'restricted','features'=>['post']],'message'),'unrelated restrictions preserve messaging');
 ok(!mv_account_feature_allowed(['status'=>'suspended','features'=>[]],'message'),'suspended account cannot deliver messages');
+ok(mv_account_action_feature('call_end')===null&&mv_account_action_feature('gc_leave')===null,'call cleanup is not blocked by feature restriction');
+ok(mv_account_action_feature('s_highlight_cover')==='post'&&mv_account_action_feature('p_pin')==='post','remaining publication actions classified');
 $originalAction=q('SELECT action FROM mv_auth_audit_log WHERE id=1')->fetchColumn();
 q("UPDATE mv_auth_audit_log SET action='tampered' WHERE id=1");
 try{mv_audit_verify();throw new LogicException('Tamper was not detected');}catch(RuntimeException $auditError){ok(str_contains($auditError->getMessage(),'Audit chain mismatch'),'audit detects committed row tampering');}
