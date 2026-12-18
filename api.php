@@ -986,7 +986,9 @@ case 'call_end':
  if($c)call_close($c,$c['state']==='live'?'ended':($c['callee']==$uid?'declined':'missed'));
  out(['ok'=>1]);
 case 'profile_save':
- $nm=trim((string)($in['name']??''));$bio=trim((string)($in['bio']??''));
+ if(!$post)err('POST required',405);
+ if(!is_string($in['name']??null)||!is_string($in['bio']??''))err('Invalid profile fields');
+ $nm=trim($in['name']);$bio=trim($in['bio']??'');
  if($nm===''||mb_strlen($nm)>40||mb_strlen($bio)>150)err('Name: 1-40 characters. Bio: up to 150 characters');
  q('UPDATE users SET name=?,bio=? WHERE id=?',[$nm,$bio,$uid]);out(['ok'=>1]);
 case 'avatar':
@@ -1001,6 +1003,7 @@ case 'avatar':
  imagedestroy($im);imagedestroy($o);
  try{q('UPDATE users SET avatar=? WHERE id=?',[$n,$uid]);}catch(Throwable $e){@unlink($path);throw $e;}out(['avatar'=>$n]);
 case 'password':
+ if(!$post)err('POST required',405);
  rl('password:'.$uid,5,600);
  $token=mv_auth_change_password($uid,$in['old']??null,$in['new']??null,$_SESSION['device_hash']??null);
  mv_auth_bind($uid,$token);mv_auth_cookie('mv_chat_grant','',1,true);

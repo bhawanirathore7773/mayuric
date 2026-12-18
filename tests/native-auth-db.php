@@ -32,7 +32,13 @@ fails(fn()=>mv_native_access('Bearer '.$b['access_token'],$id),401,'replayed fam
 $c=mv_native_login($input,false);$d=mv_native_login($input,false);
 mv_native_refresh($c['refresh_token'],$id,true);fails(fn()=>mv_native_access('Bearer '.$c['access_token'],$id),401,'logout revokes one device');
 ok(mv_native_access('Bearer '.$d['access_token'],$id)===$uid,'other device stays active');
-$legacy=mv_auth_issue($uid);$version=(int)q('SELECT sess_ver FROM users WHERE id=?',[$uid])->fetchColumn();$new=mv_auth_change_password($uid,'password123','newpassword123',mv_auth_token_hash($legacy));
+$legacy=mv_auth_issue($uid);$version=(int)q('SELECT sess_ver FROM users WHERE id=?',[$uid])->fetchColumn();
+foreach(['password123','abcdefgh','alice12345','qwerty123'] as $weak)fails(fn()=>mv_auth_change_password($uid,'password123',$weak,mv_auth_token_hash($legacy)),400,'weak or unchanged new password refused');
+ok(mv_auth_token_user(mv_auth_token_hash($legacy))===$uid,'failed password validation preserves session');
+q('CREATE TABLE IF NOT EXISTS mv_chat_grants(token_hash CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,expires INT UNSIGNED NOT NULL)');
+q('INSERT INTO mv_chat_grants VALUES(?,?,UNIX_TIMESTAMP()+600)',[str_repeat('a',64),$uid]);
+$new=mv_auth_change_password($uid,'password123','newpassword123',mv_auth_token_hash($legacy));
+ok(!q('SELECT 1 FROM mv_chat_grants WHERE user_id=?',[$uid])->fetchColumn(),'credential rotation atomically revokes chat unlock grants');
 ok(mv_auth_token_user(mv_auth_token_hash($new))===$uid,'legacy password change remains functional');
 define('MV_AUTH_CONFIG_ADMIN_IDS',[$uid]);
 fails(fn()=>mv_config_list($uid+999),404,'configuration non-admin denied');

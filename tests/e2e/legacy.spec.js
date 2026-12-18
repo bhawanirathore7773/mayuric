@@ -25,10 +25,11 @@ async function fresh(browser){
 async function image(page){return Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').fillRect(0,0,64,64);return c.toDataURL('image/png').split(',')[1]}),'base64')}
 test('auth controls expose password visibility, ASCII validation and responsive wizard progress',async({page})=>{
  await page.goto('/');
- const toggle=page.getByRole('button',{name:'Show password',exact:true}),pass=page.locator('#authpass');
+ const toggle=page.locator('#authshow'),pass=page.locator('#authpass');
+ await expect(toggle).toHaveAccessibleName('Show password');
  await pass.fill('Temporary!123');await expect(pass).toHaveAttribute('type','password');
  await toggle.click();await expect(pass).toHaveAttribute('type','text');await expect(toggle).toHaveAttribute('aria-pressed','true');await expect(toggle).toHaveAccessibleName('Hide password');
- await toggle.click();await expect(pass).toHaveAttribute('type','password');
+ await toggle.click();await expect(pass).toHaveAttribute('type','password');await expect(toggle).toHaveAccessibleName('Show password');await expect(toggle).toHaveAttribute('aria-pressed','false');
  await page.getByRole('button',{name:'Create new account'}).click();
  await expect(page.getByRole('progressbar',{name:'Progress'})).toHaveAttribute('aria-valuenow','1');
  const input=page.locator('#wiz-user'),status=page.locator('#wiz-name-state');
@@ -202,6 +203,9 @@ test('username rename reserves released name, redirects profile and enforces coo
  const a=await fresh(browser),b=await fresh(browser),next='rename_'+key().slice(0,10);
  try{
  expect((await json(a.c,'username_save',{data:{username:next}})).username).toBe(next);
+ await call(a.c,'profile_save',{data:{name:['invalid'],bio:''},status:400});
+ await call(a.c,'password',{data:{old:password,new:'qwerty123'},status:400});
+ expect((await json(a.c,'me')).me.username).toBe(next);
  expect((await json(b.c,'profile',{params:{u:a.username}})).username).toBe(next);
  expect((await json(b.c,'auth_user_check',{params:{u:a.username}})).available).toBe(false);
  await call(b.c,'username_save',{data:{username:a.username},status:409});

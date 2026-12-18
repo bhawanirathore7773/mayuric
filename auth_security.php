@@ -75,6 +75,8 @@ function mv_auth_rotate_all($uid){
  q('UPDATE users SET sess_ver=sess_ver+1 WHERE id=?',[$uid]);
  q('DELETE FROM tokens WHERE user_id=?',[$uid]);
  q('DELETE FROM mv_auth_sessions WHERE user_id=?',[$uid]);
+ // Chat unlock grants must not survive a credential/security-version change.
+ try{q('DELETE FROM mv_chat_grants WHERE user_id=?',[$uid]);}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;}
 }
 function mv_auth_session_list($uid,$current){
  // Backfill old active token anchors without assigning today's UA or inventing last activity.
@@ -183,9 +185,16 @@ function mv_auth_change_password($uid,$old,$new,$deviceHash){
  $old=mv_auth_password($old);$new=mv_auth_password($new,true);mv_auth_tokens_init();
  $db->beginTransaction();
  try{
-   $pass=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();
-   if(!is_string($pass)||!password_verify($old,$pass))err('Current password is wrong');
+   $row=q('SELECT username,pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetch();
+   if(!$row||!password_verify($old,$row['pass']))err('Current password is wrong');
    if(mv_auth_token_user($deviceHash)!==(int)$uid)err('Please log in',401);
+   $new=mv_auth_new_password($new,$row['username']);
+   if(password_verify($new,$row['pass']))err('Choose a password different from your current password.');
+   // Check any embedded Indian phone number against the blind index without decrypting PII.
+   if(mv_auth_phone_crypto_ready()&&preg_match_all('/(?=([6-9][0-9]{9}))/',$new,$matches)){
+    try{$idx=q('SELECT phone_blind_idx FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;$idx=false;}
+    if(is_string($idx))foreach($matches[1] as $digits)if(hash_equals($idx,mv_auth_phone_index('+91'.$digits)))err('Password must not contain your username or phone number.');
+   }
    q('UPDATE users SET pass=? WHERE id=?',[password_hash($new,PASSWORD_DEFAULT),$uid]);
    mv_auth_rotate_all($uid);$token=mv_auth_issue($uid);mv_audit_append('user',$uid,'password_change',$uid);$db->commit();mv_auth_security_notice($uid,'pw_chg');return $token;
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
@@ -284,7 +293,7 @@ function mv_auth_username_check($name,$suggest=true,$owner=0){
 function mv_auth_rename($uid,$un){
  if(!mv_config('rename_enabled'))err('Username changes are temporarily unavailable.',503);
  global $db;if(($reason=mv_auth_username_rule($un))!==null)err($reason);if(!mv_auth_unique_username())err('Username changes temporarily unavailable',503);
- mv_auth_name_schema();mv_auth_cache_schema();$lock=mv_auth_name_lock();
+ mv_security_schema();mv_auth_name_schema();mv_auth_cache_schema();$lock=mv_auth_name_lock();
  try{$db->beginTransaction();mv_config_snapshot(true);
  if(!mv_config('rename_enabled'))err('Username changes are temporarily unavailable.',503);
  if(($reason=mv_auth_username_rule($un))!==null)err($reason);
@@ -296,7 +305,7 @@ function mv_auth_rename($uid,$un){
  q('UPDATE users SET username=? WHERE id=?',[$un,$uid]);
  q('DELETE FROM mv_auth_username_history WHERE username=? AND owner_id=?',[$un,$uid]);
  q('INSERT INTO mv_auth_username_history(username,owner_id,released_at,expires) VALUES(?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+2592000) ON DUPLICATE KEY UPDATE owner_id=VALUES(owner_id),released_at=VALUES(released_at),expires=VALUES(expires)',[strtolower($old),$uid]);
- mv_auth_cache_bump();$db->commit();
+ mv_auth_cache_bump();mv_audit_append('user',$uid,'username_change',$uid);$db->commit();
  return ['username'=>$un,'cooldown_seconds'=>14*86400];
  }catch(PDOException $e){if($db->inTransaction())$db->rollBack();if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}finally{mv_auth_name_unlock($lock);}
 }
