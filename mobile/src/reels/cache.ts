@@ -17,7 +17,8 @@ export function downloadEntry(v:Record<string,unknown>,pk:string,account:string,
 export function matches(e:Entry,v:unknown){return revision(v)&&e.revision===v.revision&&e.bytes===v.bytes}
 export class ReelCache{
  private entries=new Map<string,Entry>();
- constructor(private release:(handle:string)=>void){}
+ private release:(handle:string)=>void;
+ constructor(release:(handle:string)=>void){this.release=release}
  get(pk:string,now=Date.now()){const e=this.entries.get(pk);if(e&&(now<e.stored||now-e.stored>=CACHE_TTL)){this.remove(pk);return undefined}return e}
  remove(pk:string){const e=this.entries.get(pk);if(e){this.entries.delete(pk);this.release(e.handle)}}
  retain(keys:readonly string[]){for(const pk of this.entries.keys())if(!keys.includes(pk))this.remove(pk)}
