@@ -275,6 +275,22 @@ foreach(['sendOtp','verifyOtp'] as $op){
  ok($request['url']==='https://api.msg91.com/api/v5/widget/'.$op&&in_array('authkey: '.$wireKey,$request['headers'],true),'existing server OTP operations retain API host and header');
 }
 ok(mv_auth_widget_http_request('unknownOperation',[],$wireKey)===null,'unknown widget operations refused');
+// Both string and exact integer success identifiers are lossless and remain
+// subject to the original blind-index match. Never accept an error response.
+ok(mv_auth_widget_verified_phone(['type'=>'success','message'=>'919876543210'])==='919876543210','string verified number');
+ok(mv_auth_widget_verified_phone(['type'=>'success','message'=>919876543210])==='919876543210','exact integer verified number');
+foreach([['type'=>'error','message'=>919876543210],['type'=>'success','message'=>919876543210.0],['type'=>'success','message'=>['identifier'=>'919876543210']],['type'=>'success','message'=>'9876543210']] as $bad)ok(mv_auth_widget_verified_phone($bad)===null,'unverified or ambiguous phone response refused');
+foreach([
+ ['ip_not_whitelisted',['type'=>'error','code'=>418,'message'=>'fixture private data']],
+ ['invalid_authkey',['type'=>'error','code'=>207]],
+ ['authkey_rejected',['type'=>'error','message'=>'Invalid Authkey']],
+ ['access_token_replayed',['type'=>'error','message'=>'Access Token Already Verified']],
+ ['access_token_rejected',['type'=>'error','message'=>'Invalid Access Token']],
+ ['unexpected_success_shape',['type'=>'success','message'=>['secret'=>'fixture']]],
+ ['provider_rejected',['type'=>'error','message'=>'unknown private response']],
+ ['success',['type'=>'success','message'=>919876543210]]
+] as [$kind,$data])ok(mv_auth_widget_response_kind($data,'verifyAccessToken')===$kind,'provider status reduced to fixed category');
+
 ok(mv_auth_widget_http_request('verifyAccessToken',['authkey'=>$wireKey],$wireKey)===null,'Authkey never accepted in widget JSON body');
 ok(mv_auth_widget_http_request('verifyAccessToken',[],"bad\r\nheader")===null,'invalid header credentials refused');
 
@@ -356,7 +372,7 @@ $wr=$webSend['request_id'];$prepared=q('SELECT * FROM mv_auth_otp_requests WHERE
 ok($prepared['code_hmac']===mv_auth_widget_web_marker()&&(int)$prepared['delivery']===1&&$prepared['phone_blind_idx']===mv_auth_phone_index($webPhone),'web prepare uses existing rate/proof path without sending server OTP');
 $webToken=webFixtureToken(time());
 $webInput=['purpose'=>'signup','request_id'=>$wr,'access_token'=>$webToken];
-$webCalls=0;$webCheck=function($op,$body)use(&$webCalls,$webToken,$webPhone){$webCalls++;ok($op==='verifyAccessToken'&&$body===['access-token'=>$webToken],'web proof calls token validation only');return ['type'=>'success','message'=>substr($webPhone,1)];};
+$webCalls=0;$webCheck=function($op,$body)use(&$webCalls,$webToken,$webPhone){$webCalls++;ok($op==='verifyAccessToken'&&$body===['access-token'=>$webToken],'web proof calls token validation only');return ['type'=>'success','message'=>(int)substr($webPhone,1)];};
 fails(fn()=>mv_auth_otp_verify($webInput,0,$never,false),400,'native callers cannot redeem web widget token');
 fails(fn()=>mv_auth_otp_verify($webInput+['code'=>'123456'],0,$never,true),400,'token and six-digit code mutually exclusive');
 fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['purpose'=>'attach']),0,$never,true),401,'web phone attachment requires account');

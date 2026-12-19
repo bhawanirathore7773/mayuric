@@ -431,6 +431,39 @@ function mv_auth_widget_http_request($operation,$payload,$key){
  if(!in_array($operation,['sendOtp','verifyOtp','verifyAccessToken'],true)||!is_array($payload)||array_key_exists('authkey',$payload)||!is_string($key)||!preg_match('/^[\x21-\x7e]{8,256}$/D',$key))return null;
  return ['url'=>'https://api.msg91.com/api/v5/widget/'.$operation,'headers'=>['accept: application/json','content-type: application/json','authkey: '.$key],'body'=>json_encode($payload,JSON_THROW_ON_ERROR)];
 }
+// Only a provider-success response may yield a verified phone identifier. Integer
+// encoding is lossless for Indian country-code + phone numbers on 64-bit PHP.
+function mv_auth_widget_verified_phone($response){
+ if(!is_array($response)||($response['type']??null)!=='success')return null;
+ $value=$response['message']??null;
+ if(is_int($value))$value=(string)$value;
+ return is_string($value)&&preg_match('/^\+?91[6-9][0-9]{9}$/D',$value)?$value:null;
+}
+// Provider messages are untrusted and can contain credentials/identifiers. Return
+// a fixed category only, never include provider text or response values in logs.
+function mv_auth_widget_response_kind($response,$operation){
+ if(!is_array($response))return 'invalid_response';
+ if(($response['type']??null)==='success'){
+  return ($operation==='verifyAccessToken'?mv_auth_widget_verified_phone($response)!==null:is_string($response['message']??null))?'success':'unexpected_success_shape';
+ }
+ foreach(['code','error_code','errorCode'] as $field){
+  $value=$response[$field]??null;
+  if($value===418||$value==='418')return 'ip_not_whitelisted';
+  if($value===207||$value==='207')return 'invalid_authkey';
+  if($value===429||$value==='429')return 'provider_rate_limit';
+ }
+ foreach(['message','error','error_description'] as $field){
+  $value=$response[$field]??null;
+  if(!is_string($value)||strlen($value)>512)continue;
+  if(preg_match('/\b(?:ip(?: address)?[^a-z0-9]{0,6}(?:not (?:white|allow)listed|blocked|blacklisted|unauthori[sz]ed)|(?:white|allow)list(?:ed|ing)? (?:ip|ip address)|ip security)\b/i',$value))return 'ip_not_whitelisted';
+  if(preg_match('/\b(?:auth[\s_-]*key|authentication key)\b/i',$value))return 'authkey_rejected';
+  if(preg_match('/\baccess[\s_-]*token (?:is )?already (?:verified|used)\b/i',$value))return 'access_token_replayed';
+  if(preg_match('/\b(?:invalid access[\s_-]*token|access[\s_-]*token (?:is )?(?:invalid|expired|required|missing)|expired access[\s_-]*token)\b/i',$value))return 'access_token_rejected';
+  if(preg_match('/\b(?:unauthori[sz]ed|permission denied|access denied|forbidden)\b/i',$value))return 'provider_unauthorized';
+  if(preg_match('/\b(?:rate limit|too many requests|throttled)\b/i',$value))return 'provider_rate_limit';
+ }
+ return 'provider_rejected';
+}
 function mv_auth_widget_call($operation,$payload){
  if(!mv_auth_widget_ready())return null;
  $request=mv_auth_widget_http_request($operation,$payload,mv_auth_msg91_key());if($request===null)return null;
@@ -444,7 +477,8 @@ function mv_auth_widget_call($operation,$payload){
   if($ok===false||$status!==200){error_log('Mayuric MSG91 '.$operation.' transport failed (HTTP '.(int)$status.', cURL '.curl_errno($ch).')');return null;}
   $data=json_decode($response,true,16);
   if(!is_array($data)){error_log('Mayuric MSG91 '.$operation.' invalid response');return null;}
-  if(($data['type']??null)!=='success'||!is_string($data['message']??null))error_log('Mayuric MSG91 '.$operation.' provider rejected request or returned unexpected response');
+  $kind=mv_auth_widget_response_kind($data,$operation);
+  if($kind!=='success')error_log('Mayuric MSG91 '.$operation.' result='.$kind);
   return $data;
  }finally{curl_close($ch);}
 }
@@ -467,7 +501,7 @@ function mv_auth_widget_verify($row,$code,$transport=null){
  $jwt=mv_auth_widget_success($call('verifyOtp',['widgetId'=>MV_AUTH_MSG91_WIDGET_ID,'reqId'=>$link['provider_req'],'otp'=>$code]));
  if(!is_string($jwt)||strlen($jwt)>8192||!preg_match('/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/D',$jwt))return false;
  // Never decode or trust a client-supplied JWT. Validate the exact provider-issued token.
- $identifier=mv_auth_widget_success($call('verifyAccessToken',['access-token'=>$jwt]));
+ $identifier=mv_auth_widget_verified_phone($call('verifyAccessToken',['access-token'=>$jwt]));
  unset($jwt);
  if(!is_string($identifier)||!preg_match('/^\+?91[6-9][0-9]{9}$/D',$identifier))return false;
  $phone='+'.ltrim($identifier,'+');
@@ -482,8 +516,9 @@ function mv_auth_widget_web_verify($row,$token,$transport=null){
  $hash=hash('sha256',$token);
  if(q('SELECT 1 FROM mv_auth_web_widget_proofs WHERE token_hash=?',[$hash])->fetchColumn())return false;
  $call=$transport??'mv_auth_widget_call';
- $identifier=mv_auth_widget_success($call('verifyAccessToken',['access-token'=>$token]));
- if(!is_string($identifier)||!preg_match('/^\+?91[6-9][0-9]{9}$/D',$identifier)||!hash_equals($row['phone_blind_idx'],mv_auth_phone_index('+'.ltrim($identifier,'+'))))return false;
+ $identifier=mv_auth_widget_verified_phone($call('verifyAccessToken',['access-token'=>$token]));
+ if($identifier===null){if($transport===null)error_log('Mayuric MSG91 web proof result=provider_not_confirmed');return false;}
+ if(!hash_equals($row['phone_blind_idx'],mv_auth_phone_index('+'.ltrim($identifier,'+')))){if($transport===null)error_log('Mayuric MSG91 web proof result=identifier_mismatch');return false;}
  // MSG91 verifies the JWT signature, expiry and one-time use. If the validated token
  // contains an issue time, reject proofs minted before this local request (clock skew 5s).
  $payload=explode('.',$token)[1];$claims=json_decode((string)base64_decode(strtr($payload,'-_','+/'),true),true,16);
