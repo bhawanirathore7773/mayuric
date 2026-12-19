@@ -319,6 +319,7 @@ function mv_auth_device(){
 function mv_auth_phone_crypto_ready(){return defined('MV_AUTH_MASTER_KEY')&&is_string(MV_AUTH_MASTER_KEY)&&preg_match('/^[a-f0-9]{64}$/D',MV_AUTH_MASTER_KEY)&&function_exists('sodium_crypto_secretbox');}
 function mv_auth_phone_enabled(){
  if(!defined('MV_AUTH_PHONE_ENABLED')||MV_AUTH_PHONE_ENABLED!==true||!mv_auth_phone_crypto_ready()||!mv_config('otp_enabled'))return false;
+ if(mv_auth_widget_selected())return mv_auth_widget_ready();
  if(defined('APP_ENV')&&APP_ENV==='dev'&&defined('MV_AUTH_SMS_LOG'))return true;
  return defined('MV_AUTH_SMS_PROVIDER')&&MV_AUTH_SMS_PROVIDER==='msg91'&&defined('MV_AUTH_MSG91_KEY')&&is_string(MV_AUTH_MSG91_KEY)&&MV_AUTH_MSG91_KEY!==''&&defined('MV_AUTH_MSG91_TEMPLATE')&&is_string(MV_AUTH_MSG91_TEMPLATE)&&MV_AUTH_MSG91_TEMPLATE!==''&&function_exists('curl_init');
 }
@@ -384,12 +385,61 @@ function mv_auth_phone_schema(){
  }
  $ready=true;
 }
-function mv_auth_phone_require(){if(!mv_auth_phone_enabled())err('Phone verification is temporarily unavailable. Please try again later.',503);mv_auth_box_keyring();mv_auth_phone_schema();}
+function mv_auth_phone_require(){if(!mv_auth_phone_enabled())err('Phone verification is temporarily unavailable. Please try again later.',503);mv_auth_box_keyring();mv_auth_phone_schema();if(mv_auth_widget_selected())mv_auth_widget_schema();}
 function mv_auth_login_row($identifier){
  if(preg_match('/^[a-z0-9_.]{3,20}$/D',$identifier)){$r=q('SELECT id,pass FROM users WHERE username=?',[$identifier])->fetch();if($r)return $r;}
  if(preg_match('/^[6-9][0-9]{9}$/D',$identifier))$identifier='+91'.$identifier;
  if(preg_match('/^\+91[6-9][0-9]{9}$/D',$identifier)&&mv_auth_phone_crypto_ready()){mv_auth_phone_schema();return q('SELECT u.id,u.pass FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[mv_auth_phone_index($identifier)])->fetch();}
  return false;
+}
+function mv_auth_widget_selected(){return defined('MV_AUTH_SMS_PROVIDER')&&MV_AUTH_SMS_PROVIDER==='msg91_widget';}
+function mv_auth_widget_ready(){
+ return mv_auth_widget_selected()&&defined('MV_AUTH_MSG91_KEY')&&is_string(MV_AUTH_MSG91_KEY)&&preg_match('/^[\x21-\x7e]{8,256}$/D',MV_AUTH_MSG91_KEY)&&defined('MV_AUTH_MSG91_WIDGET_ID')&&is_string(MV_AUTH_MSG91_WIDGET_ID)&&preg_match('/^[A-Za-z0-9_-]{8,128}$/D',MV_AUTH_MSG91_WIDGET_ID)&&function_exists('curl_init');
+}
+function mv_auth_widget_schema(){
+ static $ready=false;if($ready)return;
+ global $db;if($db->inTransaction())throw new LogicException('Initialize widget schema outside transaction');
+ q('CREATE TABLE IF NOT EXISTS mv_auth_widget_requests(otp_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,widget_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,provider_req VARCHAR(256) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,UNIQUE KEY provider_request(widget_hash,provider_req),CONSTRAINT mv_widget_otp_fk FOREIGN KEY(otp_id) REFERENCES mv_auth_otp_requests(id) ON DELETE CASCADE) ENGINE=InnoDB');
+ $ready=true;
+}
+// A reserved marker prevents a widget request ever falling back to local OTP HMAC verification.
+function mv_auth_widget_marker(){return str_repeat('0',64);}
+function mv_auth_widget_call($operation,$payload){
+ if(!mv_auth_widget_ready()||!in_array($operation,['sendOtp','verifyOtp','verifyAccessToken'],true))return null;
+ $body=json_encode($payload,JSON_THROW_ON_ERROR);$response='';
+ $ch=curl_init('https://api.msg91.com/api/v5/widget/'.$operation);
+ if($ch===false)return null;
+ try{
+  curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>$body,CURLOPT_HTTPHEADER=>['accept: application/json','content-type: application/json','authkey: '.MV_AUTH_MSG91_KEY],CURLOPT_RETURNTRANSFER=>false,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_CONNECTTIMEOUT_MS=>800,CURLOPT_TIMEOUT_MS=>1800,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_WRITEFUNCTION=>function($ch,$chunk)use(&$response){if(strlen($response)+strlen($chunk)>16384)return 0;$response.=$chunk;return strlen($chunk);}]);
+  $ok=curl_exec($ch);$status=curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
+  if($ok===false||$status!==200)return null;
+  $data=json_decode($response,true,16);return is_array($data)?$data:null;
+ }finally{curl_close($ch);}
+}
+function mv_auth_widget_success($response){
+ return is_array($response)&&($response['type']??null)==='success'&&is_string($response['message']??null)?$response['message']:null;
+}
+function mv_auth_widget_send($id,$phone,$transport=null){
+ if(!mv_auth_widget_ready())return false;
+ $call=$transport??'mv_auth_widget_call';$req=mv_auth_widget_success($call('sendOtp',['widgetId'=>MV_AUTH_MSG91_WIDGET_ID,'identifier'=>substr($phone,1)]));
+ if(!is_string($req)||!preg_match('/^[A-Za-z0-9_-]{1,256}$/D',$req))return false;
+ // Never reuse a provider request across local OTP rows, even when the provider returns a duplicate.
+ q('INSERT INTO mv_auth_widget_requests(otp_id,widget_hash,provider_req) VALUES(?,?,?)',[$id,hash('sha256',MV_AUTH_MSG91_WIDGET_ID),$req]);
+ return true;
+}
+function mv_auth_widget_verify($row,$code,$transport=null){
+ if(!mv_auth_widget_ready())return false;
+ $link=q('SELECT widget_hash,provider_req FROM mv_auth_widget_requests WHERE otp_id=?',[$row['id']])->fetch();
+ if(!$link||!hash_equals($link['widget_hash'],hash('sha256',MV_AUTH_MSG91_WIDGET_ID)))return false;
+ $call=$transport??'mv_auth_widget_call';
+ $jwt=mv_auth_widget_success($call('verifyOtp',['widgetId'=>MV_AUTH_MSG91_WIDGET_ID,'reqId'=>$link['provider_req'],'otp'=>$code]));
+ if(!is_string($jwt)||strlen($jwt)>8192||!preg_match('/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/D',$jwt))return false;
+ // Never decode or trust a client-supplied JWT. Validate the exact provider-issued token.
+ $identifier=mv_auth_widget_success($call('verifyAccessToken',['access-token'=>$jwt]));
+ unset($jwt);
+ if(!is_string($identifier)||!preg_match('/^\+?91[6-9][0-9]{9}$/D',$identifier))return false;
+ $phone='+'.ltrim($identifier,'+');
+ return hash_equals($row['phone_blind_idx'],mv_auth_phone_index($phone));
 }
 function mv_auth_sms_send($phone,$code){
  if(defined('APP_ENV')&&APP_ENV==='dev'&&defined('MV_AUTH_SMS_LOG')){
@@ -422,7 +472,7 @@ function mv_auth_otp_proof($challenge,$nonce,$purpose,$device){
  $hash=hash('sha256',$challenge.':'.$nonce);if(!preg_match('/^000[0-3]/D',$hash))err('Verification challenge not solved.');
  return hash('sha256',$challenge);
 }
-function mv_auth_otp_send($in,$uid){
+function mv_auth_otp_send($in,$uid,$transport=null){
  mv_security_schema();$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
  if(!empty($in['website']))err('Unable to send verification code.');
  $phone=mv_auth_phone($in['phone']??null);$blind=mv_auth_phone_index($phone);$device=mv_auth_otp_device($purpose,$uid);
@@ -435,11 +485,13 @@ function mv_auth_otp_send($in,$uid){
  $recent=q('SELECT COUNT(*) n,MAX(created) last FROM mv_auth_otp_requests WHERE phone_blind_idx=? AND created>UNIX_TIMESTAMP()-3600',[$blind])->fetch();
  $wait=min(120,30*(1+max(0,(int)$recent['n']-1)));$elapsed=time()-(int)$recent['last'];if($recent['last']&&$elapsed<$wait){header('Retry-After: '.($wait-$elapsed));err('Please wait before requesting another code.',429);}
  rl('otp-cooldown:'.$blind,1,30);
- $id=bin2hex(random_bytes(16));$code=str_pad((string)random_int(0,999999),6,'0',STR_PAD_LEFT);$h=mv_auth_digest('otp-code',$id.'|'.$code);
+ $id=bin2hex(random_bytes(16));$widget=mv_auth_widget_selected();$code=null;
+ if($widget){mv_auth_widget_schema();$h=mv_auth_widget_marker();}
+ else{$code=str_pad((string)random_int(0,999999),6,'0',STR_PAD_LEFT);$h=mv_auth_digest('otp-code',$id.'|'.$code);}
  q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,max_attempts,expires,created) VALUES(?,?,?,?,?,?,?,?,UNIX_TIMESTAMP()+?,UNIX_TIMESTAMP())',[$id,$purpose,$blind,$h,$device,$ip,$pow,mv_config('otp_max_attempts'),mv_config('otp_ttl_seconds')]);
  $beg=hrtime(true);
  $eligible=$purpose!=='reset'||(bool)q('SELECT 1 FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[$blind])->fetchColumn();
- $delivered=false;try{if($eligible)$delivered=mv_auth_sms_send($phone,$code);}catch(Throwable $e){error_log('Mayuric OTP transport failed');}
+ $delivered=false;try{if($eligible)$delivered=$widget?mv_auth_widget_send($id,$phone,$transport):mv_auth_sms_send($phone,$code);}catch(Throwable $e){error_log('Mayuric OTP transport failed');}
  unset($code);if($delivered){q('UPDATE mv_auth_otp_requests SET delivery=1 WHERE id=?',[$id]);q('UPDATE mv_auth_otp_requests SET expires=0,grant_expires=0 WHERE phone_blind_idx=? AND purpose=? AND device_hash=? AND id<>? AND consumed_at IS NULL',[$blind,$purpose,$device,$id]);}
  mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_send',(int)$uid,['purpose'=>$purpose,'outcome'=>$delivered?'sent':'not_sent']);
  if($purpose==='reset')usleep((int)max(0,2000000-(hrtime(true)-$beg)/1000));
@@ -447,13 +499,20 @@ function mv_auth_otp_send($in,$uid){
  if(random_int(1,20)===1)q('DELETE FROM mv_auth_otp_requests WHERE created<UNIX_TIMESTAMP()-86400 ORDER BY created LIMIT 100');
  return ['request_id'=>$id,'expires_in'=>mv_config('otp_ttl_seconds'),'resend_after'=>min(120,30*(1+(int)$recent['n'])),'message'=>$purpose==='reset'?"If an account matches, we've sent a code.":'Verification code requested.'];
 }
-function mv_auth_otp_verify($in,$uid){
+function mv_auth_otp_verify($in,$uid,$transport=null){
  global $db;mv_security_schema();$id=$in['request_id']??null;$code=$in['code']??null;$purpose=mv_auth_otp_purpose($in['purpose']??null);if($purpose==='attach'&&!$uid)err('Please log in',401);
  if(!is_string($id)||!preg_match('/^[a-f0-9]{32}$/D',$id)||!is_string($code)||!preg_match('/^[0-9]{6}$/D',$code))err('Enter the six-digit code.');
  $device=mv_auth_otp_device($purpose,$uid);rl('otp-verify-device:'.mv_auth_device(),30,600);rl('otp-verify-ip:'.($_SERVER['REMOTE_ADDR']??''),60,600);
  $db->beginTransaction();$r=q('SELECT * FROM mv_auth_otp_requests WHERE id=? FOR UPDATE',[$id])->fetch();
  if(!$r||$r['device_hash']!==$device||$r['purpose']!==$purpose||$r['verified_at']!==null||$r['consumed_at']!==null||(int)$r['expires']<=time()||(int)$r['attempts']>=(int)$r['max_attempts'])err('Code expired or invalid. Request a new code.',400);
- $matched=hash_equals($r['code_hmac'],mv_auth_digest('otp-code',$id.'|'.$code));if(!$matched||!(int)$r['delivery']){
+ $matched=false;
+ if((int)$r['delivery']){
+  if(hash_equals($r['code_hmac'],mv_auth_widget_marker())){
+   // The row lock serializes attempts, provider verification and local single-use grant issuance.
+   try{$matched=mv_auth_widget_verify($r,$code,$transport);}catch(Throwable $e){error_log('Mayuric widget verification failed');}
+  }else $matched=hash_equals($r['code_hmac'],mv_auth_digest('otp-code',$id.'|'.$code));
+ }
+ if(!$matched||(int)$r['expires']<=time()){
   $left=max(0,(int)$r['max_attempts']-(int)$r['attempts']-1);q('UPDATE mv_auth_otp_requests SET attempts=attempts+1 WHERE id=?',[$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'denied']);$db->commit();err($left?'That code is wrong. '.$left.' tries left.':'Too many attempts. Request a new code.',400);
  }
  $grant=bin2hex(random_bytes(32));q('UPDATE mv_auth_otp_requests SET verified_at=UNIX_TIMESTAMP(),grant_hash=?,grant_expires=UNIX_TIMESTAMP()+? WHERE id=?',[hash('sha256',$grant),$purpose==='reset'?600:900,$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'verified']);$db->commit();return ['grant'=>$grant,'expires_in'=>$purpose==='reset'?600:900];

@@ -258,3 +258,39 @@ ok(mv_auth_cache_invalidate(true)['epoch']!==$epoch,'operator invalidates genera
 foreach(['аdmin','admіn','Ａdmin','adｍin','a'.chr(0).'bc','ad'."\u{200D}".'min','12.34','123_4'] as $invalid)ok(mv_auth_username_rule($invalid)!==null,'non-ASCII or letterless username rejected');
 foreach(['4dm1n','5upp0rt','rnayuric','mayuric_support','mayur1c.0fficial','s3cur1ty'] as $reserved)ok(mv_auth_username_rule($reserved)==='This username is reserved.','reserved confusable rejected');
 ok(mv_auth_username_rule('rathore_123')===null,'ordinary ASCII username accepted');
+
+
+// MSG91 default widget contract: no provider credentials or network calls in CI.
+define('MV_AUTH_SMS_PROVIDER','msg91_widget');define('MV_AUTH_MSG91_KEY','disposable-widget-authkey');define('MV_AUTH_MSG91_WIDGET_ID','disposable_widget_id');
+ok(mv_auth_phone_enabled(),'widget enables phone verification without custom template');
+mv_auth_phone_require();
+function widgetFixture($phone,$purpose='signup',$uid=0,$delivered=true,$expiry=300){
+ $id=bin2hex(random_bytes(16));$device=mv_auth_otp_device($purpose,$uid);
+ q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,expires,created,delivery) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP()+?,UNIX_TIMESTAMP(),?)',[$id,$purpose,mv_auth_phone_index($phone),mv_auth_widget_marker(),$device,str_repeat('b',64),hash('sha256',$id),$expiry,(int)$delivered]);
+ return $id;
+}
+$wphone='+919876543299';$wid=widgetFixture($wphone);
+$send=function($op,$data)use($wphone){ok($op==='sendOtp'&&$data===['widgetId'=>MV_AUTH_MSG91_WIDGET_ID,'identifier'=>substr($wphone,1)],'widget send uses server-selected widget and international number');return ['type'=>'success','message'=>'fixture-provider-req'];};
+ok(mv_auth_widget_send($wid,$wphone,$send),'provider request linked');
+$valid=function($op,$data)use($wphone){
+ if($op==='verifyOtp'){ok($data===['widgetId'=>MV_AUTH_MSG91_WIDGET_ID,'reqId'=>'fixture-provider-req','otp'=>'123456'],'verify uses stored provider request');return ['type'=>'success','message'=>'fixture.payload.signature'];}
+ ok($op==='verifyAccessToken'&&$data===['access-token'=>'fixture.payload.signature'],'token validated server-side');return ['type'=>'success','message'=>substr($wphone,1)];
+};
+$verify=['purpose'=>'signup','request_id'=>$wid,'code'=>'123456'];
+$never=function(){throw new LogicException('Unexpected provider call');};
+fails(fn()=>mv_auth_otp_verify(array_replace($verify,['purpose'=>'reset']),0,$never),400,'widget purpose mismatch rejected before provider');
+fails(fn()=>mv_auth_otp_verify($verify,0,fn()=>['type'=>'error','message'=>'Invalid OTP']),400,'HTTP success alone cannot verify code');
+fails(fn()=>mv_auth_otp_verify($verify,0,fn($op)=>$op==='verifyOtp'?['type'=>'success','message'=>'fixture.payload.signature']:['type'=>'success','message'=>'919876543298']),400,'provider verified number must match blind index');
+fails(fn()=>mv_auth_otp_verify($verify,0,fn($op)=>$op==='verifyOtp'?['type'=>'success','message'=>'fixture.payload.signature']:['type'=>'error','message'=>'Access Token Already Verified']),400,'provider token replay not trusted');
+ok((int)q('SELECT attempts FROM mv_auth_otp_requests WHERE id=?',[$wid])->fetchColumn()===3,'widget failures consume local attempt budget');
+$wgrant=mv_auth_otp_verify($verify,0,$valid);
+ok(preg_match('/^[a-f0-9]{64}$/D',$wgrant['grant'])===1&&!isset($wgrant['token']),'only local opaque grant returned');
+fails(fn()=>mv_auth_otp_verify($verify,0,$never),400,'widget OTP cannot issue second grant');
+$db->beginTransaction();$locked=mv_auth_grant_lock($wgrant['grant'],$wphone,'signup');ok($locked['id']===$wid,'existing grant validation accepts verified widget request');$db->rollBack();
+$missing=widgetFixture($wphone);fails(fn()=>mv_auth_otp_verify(array_replace($verify,['request_id'=>$missing]),0,$never),400,'missing provider mapping fails closed');
+$expired=widgetFixture($wphone,'signup',0,true,-1);fails(fn()=>mv_auth_otp_verify(array_replace($verify,['request_id'=>$expired]),0,$never),400,'local expiry enforced before provider');
+$foreign=widgetFixture($wphone);q('UPDATE mv_auth_otp_requests SET device_hash=? WHERE id=?',[str_repeat('c',64),$foreign]);fails(fn()=>mv_auth_otp_verify(array_replace($verify,['request_id'=>$foreign]),0,$never),400,'widget device binding enforced');
+$limited=widgetFixture($wphone);q('UPDATE mv_auth_otp_requests SET attempts=max_attempts WHERE id=?',[$limited]);fails(fn()=>mv_auth_otp_verify(array_replace($verify,['request_id'=>$limited]),0,$never),400,'widget attempt limit enforced');
+$duplicate=widgetFixture($wphone);try{mv_auth_widget_send($duplicate,$wphone,$send);throw new LogicException('Duplicate provider request accepted');}catch(PDOException $e){ok((int)($e->errorInfo[1]??0)===1062,'provider request cannot bind to two local requests');}
+q('DELETE FROM mv_auth_otp_requests WHERE id=?',[$wid]);ok(!q('SELECT 1 FROM mv_auth_widget_requests WHERE otp_id=?',[$wid])->fetchColumn(),'provider reference removed with OTP retention');
+ok(mv_audit_verify()['ok'],'widget verification audit chain valid');
