@@ -1,5 +1,6 @@
 <?php
 if(PHP_SAPI!=='cli'||getenv('CI')!=='true'||getenv('MV_NATIVE_TEST')!=='DISPOSABLE')throw new RuntimeException('Disposable CI only');
+ob_start(); // Allow the final browser-session contract test to issue its CLI cookies.
 $db=new PDO('mysql:host=127.0.0.1;port=3306;dbname=mayuric_native_ci;charset=utf8mb4','root','ci_disposable_only',[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
 function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 class NativeTestError extends RuntimeException {}
@@ -328,7 +329,8 @@ fails(fn()=>mv_auth_otp_send(['purpose'=>'signup','widget_web'=>true],0,$never,f
 mv_auth_widget_web_schema();
 function webWidgetFixture($phone,$purpose='signup',$uid=0,$expiry=300){
  $id=widgetFixture($phone,$purpose,$uid,true,$expiry);
- q('UPDATE mv_auth_otp_requests SET code_hmac=? WHERE id=?',[mv_auth_widget_web_marker(),$id]);return $id;
+ q('UPDATE mv_auth_otp_requests SET code_hmac=? WHERE id=?',[mv_auth_widget_web_marker(),$id]);
+ q('INSERT INTO mv_auth_widget_requests(otp_id,widget_hash,provider_req) VALUES(?,?,?)',[$id,hash('sha256',mv_auth_widget_web_config()['widgetId']),'web-local-'.$id]);return $id;
 }
 function webFixtureToken($iat,$tag='valid',$widget='disposable_web_widget'){
  $claims=rtrim(strtr(base64_encode(json_encode(['iat'=>$iat,'exp'=>time()+300,'widgetId'=>$widget,'jti'=>$tag])),'+/','-_'),'=');
@@ -356,6 +358,7 @@ ok($webCalls===1&&isset($webGrant['grant'])&&!isset($webGrant['access_token']),'
 ok(q('SELECT token_hash FROM mv_auth_web_widget_proofs WHERE otp_id=?',[$wr])->fetchColumn()===hash('sha256',$webToken),'only hashed provider token stored');
 fails(fn()=>mv_auth_otp_verify($webInput,0,$never,true),400,'same request cannot be redeemed twice');
 $wr2=webWidgetFixture($webPhone);fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['request_id'=>$wr2]),0,$never,true),400,'same token cannot redeem another request');
+$changedWidget=webWidgetFixture($webPhone);q('UPDATE mv_auth_widget_requests SET widget_hash=? WHERE otp_id=?',[str_repeat('a',64),$changedWidget]);fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['request_id'=>$changedWidget]),0,$never,true),400,'changing the configured widget invalidates outstanding web request');
 $expiredWeb=webWidgetFixture($webPhone,'signup',0,-1);fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['request_id'=>$expiredWeb]),0,$never,true),400,'expired local web request rejected');
 $foreignWeb=webWidgetFixture($webPhone);q('UPDATE mv_auth_otp_requests SET device_hash=? WHERE id=?',[str_repeat('d',64),$foreignWeb]);fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['request_id'=>$foreignWeb]),0,$never,true),400,'web request cannot be redeemed on another device');
 $codeWeb=webWidgetFixture($webPhone);fails(fn()=>mv_auth_otp_verify(['purpose'=>'signup','request_id'=>$codeWeb,'code'=>'123456'],0,$never,true),400,'web request cannot fall back to local code');
@@ -367,6 +370,15 @@ ok($loginGrant['expires_in']===300,'OTP login grant expires quickly');
 fails(fn()=>mv_auth_widget_login(['phone'=>$webPhone,'grant'=>$loginGrant['grant']],0),403,'OTP login does not create an unknown account');
 fails(fn()=>mv_auth_widget_login(['phone'=>$webPhone,'grant'=>$loginGrant['grant']],1),403,'OTP login cannot switch existing session');
 q('DELETE FROM mv_auth_otp_requests WHERE id=?',[$wr]);ok(!q('SELECT 1 FROM mv_auth_web_widget_proofs WHERE otp_id=?',[$wr])->fetchColumn(),'proof hash cascades with local OTP retention');
+// Successful login issues the same revocable browser token and consumes the grant atomically.
+$knownLogin=webWidgetFixture($newPhone,'login');$knownToken=webFixtureToken(time(),'known-login');
+$knownGrant=mv_auth_otp_verify(['purpose'=>'login','request_id'=>$knownLogin,'access_token'=>$knownToken],0,fn()=>['type'=>'success','message'=>substr($newPhone,1)],true);
+session_start();
+ok(mv_auth_widget_login(['phone'=>$newPhone,'grant'=>$knownGrant['grant']],0)['ok'],'verified existing phone creates browser session');
+ok((int)$_SESSION['uid']===$target&&mv_auth_token_user($_SESSION['device_hash'])===$target,'OTP login binds revocable Mayuric session');
+ok(q('SELECT consumed_at FROM mv_auth_otp_requests WHERE id=?',[$knownLogin])->fetchColumn()!==null,'login grant consumed');
+fails(fn()=>mv_auth_widget_login(['phone'=>$newPhone,'grant'=>$knownGrant['grant']],0),403,'OTP login grant replay denied');
+session_destroy();
 putenv('MSG91_AUTHKEY');putenv('MSG91_TOKEN_AUTH');
 ok(mv_auth_widget_web_config()===null&&mv_auth_phone_enabled(),'disabling browser widget preserves existing server mode');
 ok(mv_audit_verify()['ok'],'web proof audit chain valid');

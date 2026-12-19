@@ -35,6 +35,7 @@ async function mvMsg91Popup(config,phone,expires,current,onStatus){
     failure:error=>{if(settled)return;const reason=typeof error==='string'?error:typeof error?.message==='string'?error.message:'';
      if(error?.closeByUser||/cancelled/i.test(reason))finish(Error('Verification cancelled. You can request a new code.'));
      else if(/expired/i.test(reason))finish(Error('Verification expired. Request a new code.'));
+     else if(/initializ|widget (?:not found|unavailable|disabled)|token (?:invalid|missing|expired)|invalid token/i.test(reason))finish(Error('Could not open verification. Please retry.'));
      else onStatus('Could not complete verification. Check the popup and retry, or close it to start again.');
     }
    });

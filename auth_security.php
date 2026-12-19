@@ -470,6 +470,8 @@ function mv_auth_widget_verify($row,$code,$transport=null){
 // identifier must match the blind index. Persist only a hash to reject concurrent/replayed grants.
 function mv_auth_widget_web_verify($row,$token,$transport=null){
  if(!mv_auth_widget_web_allowed($row['purpose'])||!is_string($token)||strlen($token)>8192||!preg_match('/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/D',$token))return false;
+ $link=q('SELECT widget_hash,provider_req FROM mv_auth_widget_requests WHERE otp_id=?',[$row['id']])->fetch();
+ if(!$link||!hash_equals($link['widget_hash'],hash('sha256',mv_auth_widget_web_config()['widgetId']))||$link['provider_req']!=='web-local-'.$row['id'])return false;
  $hash=hash('sha256',$token);
  if(q('SELECT 1 FROM mv_auth_web_widget_proofs WHERE token_hash=?',[$hash])->fetchColumn())return false;
  $call=$transport??'mv_auth_widget_call';
@@ -524,7 +526,7 @@ function mv_auth_otp_send($in,$uid,$transport=null,$allowWeb=false){
  mv_security_schema();$purpose=mv_auth_otp_purpose($in['purpose']??null,$allowWeb);
  $web=($in['widget_web']??false)===true;
  if(($web&&(!$allowWeb||!mv_auth_widget_web_allowed($purpose)))||($purpose==='login'&&(!$web||$uid)))err('Verification method unavailable.',400);
- if($web){mv_auth_phone_schema();mv_auth_widget_web_schema();}if($purpose==='attach'&&!$uid)err('Please log in',401);
+ if($web){mv_auth_phone_schema();mv_auth_widget_schema();mv_auth_widget_web_schema();}if($purpose==='attach'&&!$uid)err('Please log in',401);
  if(!empty($in['website']))err('Unable to send verification code.');
  $phone=mv_auth_phone($in['phone']??null);$blind=mv_auth_phone_index($phone);$device=mv_auth_otp_device($purpose,$uid);
  $pow=mv_auth_otp_proof($in['challenge']??null,$in['nonce']??null,$purpose,$device);
@@ -541,6 +543,7 @@ function mv_auth_otp_send($in,$uid,$transport=null,$allowWeb=false){
  elseif($widget){mv_auth_widget_schema();$h=mv_auth_widget_marker();}
  else{$code=str_pad((string)random_int(0,999999),6,'0',STR_PAD_LEFT);$h=mv_auth_digest('otp-code',$id.'|'.$code);}
  q('INSERT INTO mv_auth_otp_requests(id,purpose,phone_blind_idx,code_hmac,device_hash,ip_hash,pow_hash,max_attempts,expires,created) VALUES(?,?,?,?,?,?,?,?,UNIX_TIMESTAMP()+?,UNIX_TIMESTAMP())',[$id,$purpose,$blind,$h,$device,$ip,$pow,mv_config('otp_max_attempts'),mv_config('otp_ttl_seconds')]);
+ if($web)q('INSERT INTO mv_auth_widget_requests(otp_id,widget_hash,provider_req) VALUES(?,?,?)',[$id,hash('sha256',mv_auth_widget_web_config()['widgetId']),'web-local-'.$id]);
  $beg=hrtime(true);
  $eligible=$purpose!=='reset'||(bool)q('SELECT 1 FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=?',[$blind])->fetchColumn();
  $delivered=false;try{if($eligible)$delivered=$web||($widget?mv_auth_widget_send($id,$phone,$transport):mv_auth_sms_send($phone,$code));}catch(Throwable $e){error_log('Mayuric OTP transport failed');}
@@ -643,7 +646,7 @@ function mv_auth_widget_login($in,$uid){
   if(!hash_equals($grant['code_hmac'],mv_auth_widget_web_marker()))err('Verify your phone first.',403);
   $id=(int)q('SELECT u.id FROM mv_auth_phone_accounts p JOIN users u ON u.id=p.user_id WHERE p.phone_blind_idx=? FOR UPDATE',[$grant['phone_blind_idx']])->fetchColumn();
   if(!$id)err('Unable to log in with this number. Use username and password or create an account.',403);
-  $known=mv_auth_known_device($id,$device);$token=mv_auth_issue($id);
+  $known=mv_auth_known_device($id,$device);mv_auth_revoke_device(0,$_SESSION['device_hash']??null,$_COOKIE['gs_rt']??null);$token=mv_auth_issue($id);
   q('UPDATE mv_auth_otp_requests SET consumed_at=UNIX_TIMESTAMP(),grant_hash=NULL WHERE id=?',[$grant['id']]);
   mv_audit_append('user',$id,'login_success',$id,['channel'=>'browser']);$db->commit();
   mv_auth_bind($id,$token);mv_auth_cookie('mv_chat_grant','',1,true);if(!$known)mv_auth_security_notice($id,'login_new');return ['ok'=>1];
