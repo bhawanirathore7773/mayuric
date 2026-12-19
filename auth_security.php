@@ -426,19 +426,26 @@ function mv_auth_widget_schema(){
 }
 // A reserved marker prevents a widget request ever falling back to local OTP HMAC verification.
 function mv_auth_widget_marker(){return str_repeat('0',64);}
+// MSG91 Widget v5 uses the same API host and server-only Authkey header for all operations.
+function mv_auth_widget_http_request($operation,$payload,$key){
+ if(!in_array($operation,['sendOtp','verifyOtp','verifyAccessToken'],true)||!is_array($payload)||array_key_exists('authkey',$payload)||!is_string($key)||!preg_match('/^[\x21-\x7e]{8,256}$/D',$key))return null;
+ return ['url'=>'https://api.msg91.com/api/v5/widget/'.$operation,'headers'=>['accept: application/json','content-type: application/json','authkey: '.$key],'body'=>json_encode($payload,JSON_THROW_ON_ERROR)];
+}
 function mv_auth_widget_call($operation,$payload){
- if(!mv_auth_widget_ready()||!in_array($operation,['sendOtp','verifyOtp','verifyAccessToken'],true))return null;
- $key=mv_auth_msg91_key();$headers=['accept: application/json','content-type: application/json'];
- if($operation==='verifyAccessToken'){$payload['authkey']=$key;$url='https://control.msg91.com/api/v5/widget/verifyAccessToken';}
- else{$headers[]='authkey: '.$key;$url='https://api.msg91.com/api/v5/widget/'.$operation;}
- $body=json_encode($payload,JSON_THROW_ON_ERROR);$response='';
- $ch=curl_init($url);
+ if(!mv_auth_widget_ready())return null;
+ $request=mv_auth_widget_http_request($operation,$payload,mv_auth_msg91_key());if($request===null)return null;
+ $headers=$request['headers'];$body=$request['body'];$response='';
+ $ch=curl_init($request['url']);
  if($ch===false)return null;
  try{
   curl_setopt_array($ch,[CURLOPT_POST=>true,CURLOPT_POSTFIELDS=>$body,CURLOPT_HTTPHEADER=>$headers,CURLOPT_RETURNTRANSFER=>false,CURLOPT_FOLLOWLOCATION=>false,CURLOPT_CONNECTTIMEOUT_MS=>800,CURLOPT_TIMEOUT_MS=>1800,CURLOPT_SSL_VERIFYPEER=>true,CURLOPT_SSL_VERIFYHOST=>2,CURLOPT_WRITEFUNCTION=>function($ch,$chunk)use(&$response){if(strlen($response)+strlen($chunk)>16384)return 0;$response.=$chunk;return strlen($chunk);}]);
   $ok=curl_exec($ch);$status=curl_getinfo($ch,CURLINFO_RESPONSE_CODE);
-  if($ok===false||$status!==200)return null;
-  $data=json_decode($response,true,16);return is_array($data)?$data:null;
+  // Never log the response body, Authkey, identifier or access token.
+  if($ok===false||$status!==200){error_log('Mayuric MSG91 '.$operation.' transport failed (HTTP '.(int)$status.', cURL '.curl_errno($ch).')');return null;}
+  $data=json_decode($response,true,16);
+  if(!is_array($data)){error_log('Mayuric MSG91 '.$operation.' invalid response');return null;}
+  if(($data['type']??null)!=='success'||!is_string($data['message']??null))error_log('Mayuric MSG91 '.$operation.' provider rejected request or returned unexpected response');
+  return $data;
  }finally{curl_close($ch);}
 }
 function mv_auth_widget_success($response){
@@ -575,7 +582,7 @@ function mv_auth_otp_verify($in,$uid,$transport=null,$allowWeb=false){
   }else $matched=hash_equals($r['code_hmac'],mv_auth_digest('otp-code',$id.'|'.$code));
  }
  if(!$matched||(int)$r['expires']<=time()){
-  $left=max(0,(int)$r['max_attempts']-(int)$r['attempts']-1);q('UPDATE mv_auth_otp_requests SET attempts=attempts+1 WHERE id=?',[$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'denied']);$db->commit();err($left?'That code is wrong. '.$left.' tries left.':'Too many attempts. Request a new code.',400);
+  $left=max(0,(int)$r['max_attempts']-(int)$r['attempts']-1);q('UPDATE mv_auth_otp_requests SET attempts=attempts+1 WHERE id=?',[$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'denied']);$db->commit();err($left?($web?'Phone verification could not be confirmed. Request a new code.':'That code is wrong. '.$left.' tries left.'):'Too many attempts. Request a new code.',400);
  }
  $grant=bin2hex(random_bytes(32));q('UPDATE mv_auth_otp_requests SET verified_at=UNIX_TIMESTAMP(),grant_hash=?,grant_expires=UNIX_TIMESTAMP()+? WHERE id=?',[hash('sha256',$grant),$purpose==='login'?300:($purpose==='reset'?600:900),$id]);mv_audit_append($uid?'user':'anonymous',(int)$uid,'otp_verify',(int)$uid,['purpose'=>$purpose,'outcome'=>'verified']);$db->commit();return ['grant'=>$grant,'expires_in'=>$purpose==='login'?300:($purpose==='reset'?600:900)];
 }

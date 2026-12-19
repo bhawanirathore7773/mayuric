@@ -264,6 +264,20 @@ ok(mv_auth_username_rule('rathore_123')===null,'ordinary ASCII username accepted
 // MSG91 default widget contract: no provider credentials or network calls in CI.
 define('MV_AUTH_SMS_PROVIDER','msg91_widget');define('MV_AUTH_MSG91_KEY','disposable-widget-authkey');define('MV_AUTH_MSG91_WIDGET_ID','disposable_widget_id');
 ok(mv_auth_phone_enabled(),'widget enables phone verification without custom template');
+// Pure HTTP request regression: fixture credentials only; no calls to MSG91.
+$wireKey='fixture-server-authkey';
+$wire=mv_auth_widget_http_request('verifyAccessToken',['access-token'=>'fixture.payload.signature'],$wireKey);
+ok($wire['url']==='https://api.msg91.com/api/v5/widget/verifyAccessToken','widget access-token verification uses documented API host');
+ok(in_array('authkey: '.$wireKey,$wire['headers'],true)&&in_array('content-type: application/json',$wire['headers'],true),'server Authkey is sent as an HTTP header');
+ok(json_decode($wire['body'],true)===['access-token'=>'fixture.payload.signature']&&!str_contains($wire['body'],$wireKey),'verification JSON body contains only the access token');
+foreach(['sendOtp','verifyOtp'] as $op){
+ $request=mv_auth_widget_http_request($op,['widgetId'=>'fixture-widget'],$wireKey);
+ ok($request['url']==='https://api.msg91.com/api/v5/widget/'.$op&&in_array('authkey: '.$wireKey,$request['headers'],true),'existing server OTP operations retain API host and header');
+}
+ok(mv_auth_widget_http_request('unknownOperation',[],$wireKey)===null,'unknown widget operations refused');
+ok(mv_auth_widget_http_request('verifyAccessToken',['authkey'=>$wireKey],$wireKey)===null,'Authkey never accepted in widget JSON body');
+ok(mv_auth_widget_http_request('verifyAccessToken',[],"bad\r\nheader")===null,'invalid header credentials refused');
+
 mv_auth_phone_require();
 function widgetFixture($phone,$purpose='signup',$uid=0,$delivered=true,$expiry=300){
  $id=bin2hex(random_bytes(16));$device=mv_auth_otp_device($purpose,$uid);
