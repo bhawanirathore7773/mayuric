@@ -78,3 +78,7 @@ Final-audit increment: corrected password-toggle locator to track the element th
 
 ## MSG91 default widget transport
 Optional protected `MV_AUTH_SMS_PROVIDER='msg91_widget'` with `MV_AUTH_MSG91_WIDGET_ID` and server-only Authkey. Uses official sendOtp, verifyOtp and verifyAccessToken calls; no browser SDK, CSP expansion, custom SMS template or provider JWT persistence. Local requests preserve purpose/device/phone binding, rate limits, expiry, attempt count and single-use grants. See MSG91-WIDGET-SETUP.md. Real provider acceptance is pending; do not enable untested production configuration.
+
+
+### Optional browser default MSG91 popup
+The existing server-controlled widget stays available and remains the transport for forgot password/recovery/native clients. An explicitly configured public widget token enables the default browser popup for signup and attach; the separate MV_AUTH_WEB_OTP_LOGIN opt-in enables existing verified-phone OTP login. Access tokens are validated server-side, matched to the local request, and hashed for replay prevention. See MSG91-WIDGET-SETUP.md for the new runtime file list, protected environment setup, provider CAPTCHA/rate controls and staging limitations. The public widget token cannot enforce Mayuric's outbound SMS cap; provider-side protections are required. No deployment.

@@ -204,6 +204,10 @@ if($post&&$a==='s_upload_chunk'){
  if($raw===false)err('Could not read upload chunk',400);
  if(strlen($raw)>$cap)err('Upload chunk request too large',413);
  $in=json_decode($raw,true);unset($raw);if(!is_array($in)||json_last_error()!==JSON_ERROR_NONE)err('Invalid upload chunk JSON',400);
+}elseif($post&&in_array($a,['auth_otp_send','auth_otp_verify','auth_widget_login'],true)){
+ $raw=file_get_contents('php://input',false,null,0,16385);
+ if($raw===false||strlen($raw)>16384)err('Verification request too large',413);
+ $in=json_decode($raw,true);unset($raw);if(!is_array($in))err('Invalid request body');
 }elseif($post&&$a==='s_post')$in=[];
 else $in=$post?(json_decode(file_get_contents('php://input'),true)?:[]):[];
 if(!is_array($in))err('Invalid request body');
@@ -267,12 +271,13 @@ if($uid&&!in_array($a,['login','signup','logout','auth_config','auth_user_check'
 if($a==='signup'){
  rl('su:'.($_SERVER['REMOTE_ADDR']??''),10,3600);out(mv_auth_signup_verified($in));
 }
-if($a==='auth_config'){if($post)err('GET required',405);out(mv_auth_policy());}
-if(in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify','auth_password_reset','auth_phone_attach'],true)){
+if($a==='auth_config'){if($post)err('GET required',405);$policy=mv_auth_policy();if(!$mvNativeRequest&&$policy['phone_enabled']&&($widget=mv_auth_widget_web_config())!==null)$policy['msg91_widget']=$widget;out($policy);}
+if(in_array($a,['auth_otp_challenge','auth_otp_send','auth_otp_verify','auth_password_reset','auth_phone_attach','auth_widget_login'],true)){
  if(!$post)err('POST required',405);mv_auth_phone_require();if(($in['purpose']??null)==='recovery'&&$uid)err('Log out before starting account recovery.',409);
- if($a==='auth_otp_challenge'){if(($in['purpose']??null)==='attach'&&!$uid)err('Please log in',401);out(mv_auth_otp_challenge($in['purpose']??null,$uid));}
- if($a==='auth_otp_send')out(mv_auth_otp_send($in,$uid));
- if($a==='auth_otp_verify')out(mv_auth_otp_verify($in,$uid));
+ if($a==='auth_otp_challenge'){if(($in['purpose']??null)==='attach'&&!$uid)err('Please log in',401);if(($in['purpose']??null)==='login'&&$uid)err('Log out before continuing.',409);out(mv_auth_otp_challenge($in['purpose']??null,$uid,!$mvNativeRequest));}
+ if($a==='auth_otp_send')out(mv_auth_otp_send($in,$uid,null,!$mvNativeRequest));
+ if($a==='auth_otp_verify')out(mv_auth_otp_verify($in,$uid,null,!$mvNativeRequest));
+ if($a==='auth_widget_login'){if($mvNativeRequest)err('Not found',404);out(mv_auth_widget_login($in,$uid));}
  if($a==='auth_password_reset')out(mv_auth_reset_verified($in));
  out(mv_auth_attach_verified($in,$uid));
 }
@@ -1011,3 +1016,4 @@ case 'password':
  out(['ok'=>1]);
 default:err('Unknown action',404);
 }
+

@@ -313,3 +313,60 @@ ok($unexpected===0&&$unknownSend['message']==="If an account matches, we've sent
 $unknownRow=q('SELECT delivery FROM mv_auth_otp_requests WHERE id=?',[$unknownSend['request_id']])->fetchColumn();
 ok((int)$unknownRow===0,'unknown reset cannot verify');
 ok(mv_audit_verify()['ok'],'widget verification audit chain valid');
+
+
+// Browser default UI contract. Public widget token is distinct from the server-only key.
+ok(mv_auth_widget_web_config()===null,'web widget disabled until env vars configured');
+putenv('MSG91_AUTHKEY=disposable-web-server-key');putenv('MSG91_TOKEN_AUTH=disposable-web-public-token');
+define('MV_AUTH_MSG91_WEB_WIDGET_ID','disposable_web_widget');define('MV_AUTH_WEB_OTP_LOGIN',true);
+$webConfig=mv_auth_widget_web_config();
+ok($webConfig===['widgetId'=>'disposable_web_widget','tokenAuth'=>'disposable-web-public-token','login_enabled'=>true],'browser config contains only public widget values');
+putenv('MSG91_TOKEN_AUTH=disposable-web-server-key');ok(mv_auth_widget_web_config()===null,'server authkey cannot be served as widget token');putenv('MSG91_TOKEN_AUTH=disposable-web-public-token');
+fails(fn()=>mv_auth_otp_purpose('login'),400,'native/server OTP cannot request passwordless web login');
+fails(fn()=>mv_auth_otp_send(['purpose'=>'reset','widget_web'=>true],0,$never,true),400,'unknown reset privacy does not use browser widget');
+fails(fn()=>mv_auth_otp_send(['purpose'=>'signup','widget_web'=>true],0,$never,false),400,'non-browser callers cannot create web widget flow');
+mv_auth_widget_web_schema();
+function webWidgetFixture($phone,$purpose='signup',$uid=0,$expiry=300){
+ $id=widgetFixture($phone,$purpose,$uid,true,$expiry);
+ q('UPDATE mv_auth_otp_requests SET code_hmac=? WHERE id=?',[mv_auth_widget_web_marker(),$id]);return $id;
+}
+function webFixtureToken($iat,$tag='valid',$widget='disposable_web_widget'){
+ $claims=rtrim(strtr(base64_encode(json_encode(['iat'=>$iat,'exp'=>time()+300,'widgetId'=>$widget,'jti'=>$tag])),'+/','-_'),'=');
+ return 'header.'.$claims.'.signature';
+}
+$webPhone='+919876543295';
+$webSend=mv_auth_otp_send(widgetSendInput($webPhone,'signup')+['widget_web'=>true],0,$never,true);
+$wr=$webSend['request_id'];$prepared=q('SELECT * FROM mv_auth_otp_requests WHERE id=?',[$wr])->fetch();
+ok($prepared['code_hmac']===mv_auth_widget_web_marker()&&(int)$prepared['delivery']===1&&$prepared['phone_blind_idx']===mv_auth_phone_index($webPhone),'web prepare uses existing rate/proof path without sending server OTP');
+$webToken=webFixtureToken(time());
+$webInput=['purpose'=>'signup','request_id'=>$wr,'access_token'=>$webToken];
+$webCalls=0;$webCheck=function($op,$body)use(&$webCalls,$webToken,$webPhone){$webCalls++;ok($op==='verifyAccessToken'&&$body===['access-token'=>$webToken],'web proof calls token validation only');return ['type'=>'success','message'=>substr($webPhone,1)];};
+fails(fn()=>mv_auth_otp_verify($webInput,0,$never,false),400,'native callers cannot redeem web widget token');
+fails(fn()=>mv_auth_otp_verify($webInput+['code'=>'123456'],0,$never,true),400,'token and six-digit code mutually exclusive');
+fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['purpose'=>'attach']),0,$never,true),401,'web phone attachment requires account');
+fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['access_token'=>'forged']),0,$never,true),400,'malformed JWT rejected');
+fails(fn()=>mv_auth_otp_verify($webInput,0,fn()=>['type'=>'error','message'=>'Access Token Already Verified'],true),400,'provider rejection cannot grant');
+fails(fn()=>mv_auth_otp_verify($webInput,0,fn()=>['type'=>'success','message'=>'919876543294'],true),400,'verified identifier must match expected phone');
+$staleInput=array_replace($webInput,['access_token'=>webFixtureToken(time()-600,'stale')]);
+fails(fn()=>mv_auth_otp_verify($staleInput,0,fn()=>['type'=>'success','message'=>substr($webPhone,1)],true),400,'provider-verified but old JWT denied');
+$wrongWidgetInput=array_replace($webInput,['access_token'=>webFixtureToken(time(),'wrong-widget','other_widget')]);
+fails(fn()=>mv_auth_otp_verify($wrongWidgetInput,0,fn()=>['type'=>'success','message'=>substr($webPhone,1)],true),400,'different signed widget claim denied');
+$webGrant=mv_auth_otp_verify($webInput,0,$webCheck,true);
+ok($webCalls===1&&isset($webGrant['grant'])&&!isset($webGrant['access_token']),'verified phone receives only Mayuric grant');
+ok(q('SELECT token_hash FROM mv_auth_web_widget_proofs WHERE otp_id=?',[$wr])->fetchColumn()===hash('sha256',$webToken),'only hashed provider token stored');
+fails(fn()=>mv_auth_otp_verify($webInput,0,$never,true),400,'same request cannot be redeemed twice');
+$wr2=webWidgetFixture($webPhone);fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['request_id'=>$wr2]),0,$never,true),400,'same token cannot redeem another request');
+$expiredWeb=webWidgetFixture($webPhone,'signup',0,-1);fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['request_id'=>$expiredWeb]),0,$never,true),400,'expired local web request rejected');
+$foreignWeb=webWidgetFixture($webPhone);q('UPDATE mv_auth_otp_requests SET device_hash=? WHERE id=?',[str_repeat('d',64),$foreignWeb]);fails(fn()=>mv_auth_otp_verify(array_replace($webInput,['request_id'=>$foreignWeb]),0,$never,true),400,'web request cannot be redeemed on another device');
+$codeWeb=webWidgetFixture($webPhone);fails(fn()=>mv_auth_otp_verify(['purpose'=>'signup','request_id'=>$codeWeb,'code'=>'123456'],0,$never,true),400,'web request cannot fall back to local code');
+$db->beginTransaction();$locked=mv_auth_grant_lock($webGrant['grant'],$webPhone,'signup');ok($locked['id']===$wr,'web grant uses existing signup binding');$db->rollBack();
+$db->beginTransaction();fails(fn()=>mv_auth_grant_lock($webGrant['grant'],$webPhone,'login'),403,'signup grant cannot authorize OTP login');
+$loginRow=webWidgetFixture($webPhone,'login');$loginToken=webFixtureToken(time(),'login');
+$loginGrant=mv_auth_otp_verify(['purpose'=>'login','request_id'=>$loginRow,'access_token'=>$loginToken],0,fn()=>['type'=>'success','message'=>substr($webPhone,1)],true);
+ok($loginGrant['expires_in']===300,'OTP login grant expires quickly');
+fails(fn()=>mv_auth_widget_login(['phone'=>$webPhone,'grant'=>$loginGrant['grant']],0),403,'OTP login does not create an unknown account');
+fails(fn()=>mv_auth_widget_login(['phone'=>$webPhone,'grant'=>$loginGrant['grant']],1),403,'OTP login cannot switch existing session');
+q('DELETE FROM mv_auth_otp_requests WHERE id=?',[$wr]);ok(!q('SELECT 1 FROM mv_auth_web_widget_proofs WHERE otp_id=?',[$wr])->fetchColumn(),'proof hash cascades with local OTP retention');
+putenv('MSG91_AUTHKEY');putenv('MSG91_TOKEN_AUTH');
+ok(mv_auth_widget_web_config()===null&&mv_auth_phone_enabled(),'disabling browser widget preserves existing server mode');
+ok(mv_audit_verify()['ok'],'web proof audit chain valid');

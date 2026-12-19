@@ -1,0 +1,15 @@
+name: MSG91 Web Widget checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  widget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/msg91-widget.test.cjs
