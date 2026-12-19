@@ -2,7 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
-const source=fs.readFileSync(require('node:path').join(__dirname,'../auth-m1.js'),'utf8');
+const source=fs.readFileSync(require('node:path').join(__dirname,'../auth-wizard.js'),'utf8');
 function harness({failFirst=false,onInit=()=>{},neverLoad=false}={}){
  const scripts=[];let initialized=0,destroyed=0,last;
  const win={destroyOTPWidget(id){assert.equal(id,'instance');destroyed++}};
