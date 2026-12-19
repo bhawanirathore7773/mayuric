@@ -293,4 +293,23 @@ $foreign=widgetFixture($wphone);q('UPDATE mv_auth_otp_requests SET device_hash=?
 $limited=widgetFixture($wphone);q('UPDATE mv_auth_otp_requests SET attempts=max_attempts WHERE id=?',[$limited]);fails(fn()=>mv_auth_otp_verify(array_replace($verify,['request_id'=>$limited]),0,$never),400,'widget attempt limit enforced');
 $duplicate=widgetFixture($wphone);try{mv_auth_widget_send($duplicate,$wphone,$send);throw new LogicException('Duplicate provider request accepted');}catch(PDOException $e){ok((int)($e->errorInfo[1]??0)===1062,'provider request cannot bind to two local requests');}
 q('DELETE FROM mv_auth_otp_requests WHERE id=?',[$wid]);ok(!q('SELECT 1 FROM mv_auth_widget_requests WHERE otp_id=?',[$wid])->fetchColumn(),'provider reference removed with OTP retention');
+// Exercise the actual send entry point with its proof-of-work and local rate limits.
+function widgetSendInput($phone,$purpose){
+ $challenge=mv_auth_otp_challenge($purpose)['challenge'];$nonce=0;
+ while(!preg_match('/^000[0-3]/D',hash('sha256',$challenge.':'.$nonce)))$nonce++;
+ return ['phone'=>$phone,'purpose'=>$purpose,'challenge'=>$challenge,'nonce'=>(string)$nonce,'website'=>''];
+}
+$actualPhone='+919876543297';$actualInput=widgetSendInput($actualPhone,'signup');$providerCalls=0;
+$actualSend=function($op,$data)use(&$providerCalls,$actualPhone){$providerCalls++;ok($op==='sendOtp'&&$data['identifier']===substr($actualPhone,1),'actual send calls widget');return ['type'=>'success','message'=>'fixture-real-send'];};
+$actual=mv_auth_otp_send($actualInput,0,$actualSend);
+ok($providerCalls===1&&isset($actual['request_id'])&&!isset($actual['reqId'])&&!isset($actual['token']),'actual send exposes only local request');
+$row=q('SELECT * FROM mv_auth_otp_requests WHERE id=?',[$actual['request_id']])->fetch();
+ok($row['code_hmac']===mv_auth_widget_marker()&&(int)$row['delivery']===1&&$row['phone_blind_idx']===mv_auth_phone_index($actualPhone),'actual send records bound widget OTP');
+fails(fn()=>mv_auth_otp_send($actualInput,0,$actualSend),400,'proof of work cannot be replayed');
+ok($providerCalls===1,'proof replay never sends second SMS');
+$unknownPhone='+919876543296';$unexpected=0;
+$unknownSend=mv_auth_otp_send(widgetSendInput($unknownPhone,'reset'),0,function()use(&$unexpected){$unexpected++;return ['type'=>'success','message'=>'must-not-send'];});
+ok($unexpected===0&&$unknownSend['message']==="If an account matches, we've sent a code.",'unknown reset does not send or enumerate account');
+$unknownRow=q('SELECT delivery FROM mv_auth_otp_requests WHERE id=?',[$unknownSend['request_id']])->fetchColumn();
+ok((int)$unknownRow===0,'unknown reset cannot verify');
 ok(mv_audit_verify()['ok'],'widget verification audit chain valid');
