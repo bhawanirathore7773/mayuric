@@ -403,7 +403,11 @@ function mv_auth_widget_ready(){
 }
 // The browser SDK is opt-in; the legacy server widget remains authoritative for reset/recovery/native.
 function mv_auth_widget_web_config(){
- $token=getenv('MSG91_TOKEN_AUTH');$widget=defined('MV_AUTH_MSG91_WEB_WIDGET_ID')?MV_AUTH_MSG91_WEB_WIDGET_ID:(defined('MV_AUTH_MSG91_WIDGET_ID')?MV_AUTH_MSG91_WIDGET_ID:null);
+ $token=getenv('MSG91_TOKEN_AUTH');
+ $widget=getenv('MSG91_WEB_WIDGET_ID');
+ if($widget===false||$widget===''){
+  $widget=defined('MV_AUTH_MSG91_WEB_WIDGET_ID')?MV_AUTH_MSG91_WEB_WIDGET_ID:(defined('MV_AUTH_MSG91_WIDGET_ID')?MV_AUTH_MSG91_WIDGET_ID:null);
+ }
  if(!is_string($widget)||!preg_match('/^[A-Za-z0-9_-]{8,128}$/D',$widget)||!mv_auth_widget_ready()||mv_auth_msg91_key(true)===null||!is_string($token)||!preg_match('/^[A-Za-z0-9_.~-]{8,512}$/D',$token)||hash_equals(mv_auth_msg91_key(true),$token)||(defined('MV_AUTH_MSG91_KEY')&&is_string(MV_AUTH_MSG91_KEY)&&hash_equals(MV_AUTH_MSG91_KEY,$token)))return null;
  return ['widgetId'=>$widget,'tokenAuth'=>$token,'login_enabled'=>defined('MV_AUTH_WEB_OTP_LOGIN')&&MV_AUTH_WEB_OTP_LOGIN===true];
 }
@@ -426,9 +430,17 @@ function mv_auth_widget_schema(){
 }
 // A reserved marker prevents a widget request ever falling back to local OTP HMAC verification.
 function mv_auth_widget_marker(){return str_repeat('0',64);}
-// MSG91 Widget v5 uses the same API host and server-only Authkey header for all operations.
-function mv_auth_widget_http_request($operation,$payload,$key){
+// The default Web SDK playbook uses a dedicated token-verification wire format.
+function mv_auth_widget_http_request($operation,$payload,$key,$webProof=false){
  if(!in_array($operation,['sendOtp','verifyOtp','verifyAccessToken'],true)||!is_array($payload)||array_key_exists('authkey',$payload)||!is_string($key)||!preg_match('/^[\x21-\x7e]{8,256}$/D',$key))return null;
+ if($webProof){
+  if($operation!=='verifyAccessToken'||count($payload)!==1||!is_string($payload['access-token']??null)||$payload['access-token']==='')return null;
+  return [
+   'url'=>'https://control.msg91.com/api/v5/widget/verifyAccessToken',
+   'headers'=>['accept: application/json','content-type: application/json'],
+   'body'=>json_encode(['authkey'=>$key,'access-token'=>$payload['access-token']],JSON_THROW_ON_ERROR)
+  ];
+ }
  return ['url'=>'https://api.msg91.com/api/v5/widget/'.$operation,'headers'=>['accept: application/json','content-type: application/json','authkey: '.$key],'body'=>json_encode($payload,JSON_THROW_ON_ERROR)];
 }
 // Only a provider-success response may yield a verified phone identifier. Integer
@@ -464,9 +476,10 @@ function mv_auth_widget_response_kind($response,$operation){
  }
  return 'provider_rejected';
 }
-function mv_auth_widget_call($operation,$payload){
+function mv_auth_widget_call($operation,$payload,$webProof=false){
  if(!mv_auth_widget_ready())return null;
- $request=mv_auth_widget_http_request($operation,$payload,mv_auth_msg91_key());if($request===null)return null;
+ $request=mv_auth_widget_http_request($operation,$payload,mv_auth_msg91_key($webProof),$webProof);
+ if($request===null)return null;
  $headers=$request['headers'];$body=$request['body'];$response='';
  $ch=curl_init($request['url']);
  if($ch===false)return null;
@@ -515,8 +528,11 @@ function mv_auth_widget_web_verify($row,$token,$transport=null){
  if(!$link||!hash_equals($link['widget_hash'],hash('sha256',mv_auth_widget_web_config()['widgetId']))||$link['provider_req']!=='web-local-'.$row['id'])return false;
  $hash=hash('sha256',$token);
  if(q('SELECT 1 FROM mv_auth_web_widget_proofs WHERE token_hash=?',[$hash])->fetchColumn())return false;
- $call=$transport??'mv_auth_widget_call';
- $identifier=mv_auth_widget_verified_phone($call('verifyAccessToken',['access-token'=>$token]));
+ $payload=['access-token'=>$token];
+ $response=$transport===null
+  ?mv_auth_widget_call('verifyAccessToken',$payload,true)
+  :$transport('verifyAccessToken',$payload);
+ $identifier=mv_auth_widget_verified_phone($response);
  if($identifier===null){if($transport===null)error_log('Mayuric MSG91 web proof result=provider_not_confirmed');return false;}
  if(!hash_equals($row['phone_blind_idx'],mv_auth_phone_index('+'.ltrim($identifier,'+')))){if($transport===null)error_log('Mayuric MSG91 web proof result=identifier_mismatch');return false;}
  // MSG91 verifies the JWT signature, expiry and one-time use. If the validated token

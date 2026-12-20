@@ -275,6 +275,12 @@ foreach(['sendOtp','verifyOtp'] as $op){
  ok($request['url']==='https://api.msg91.com/api/v5/widget/'.$op&&in_array('authkey: '.$wireKey,$request['headers'],true),'existing server OTP operations retain API host and header');
 }
 ok(mv_auth_widget_http_request('unknownOperation',[],$wireKey)===null,'unknown widget operations refused');
+$webWire=mv_auth_widget_http_request('verifyAccessToken',['access-token'=>'fixture.payload.signature'],$wireKey,true);
+ok($webWire['url']==='https://control.msg91.com/api/v5/widget/verifyAccessToken','web proof uses the requested playbook endpoint');
+ok(!in_array('authkey: '.$wireKey,$webWire['headers'],true),'web proof does not send its Authkey as a header');
+ok(json_decode($webWire['body'],true)===['authkey'=>$wireKey,'access-token'=>'fixture.payload.signature'],'web proof sends only server Authkey and token');
+ok(mv_auth_widget_http_request('sendOtp',['access-token'=>'fixture.payload.signature'],$wireKey,true)===null,'web proof transport accepts verification only');
+ok(mv_auth_widget_http_request('verifyAccessToken',['authkey'=>'caller-value','access-token'=>'fixture.payload.signature'],$wireKey,true)===null,'caller cannot supply an Authkey');
 // Both string and exact integer success identifiers are lossless and remain
 // subject to the original blind-index match. Never accept an error response.
 ok(mv_auth_widget_verified_phone(['type'=>'success','message'=>'919876543210'])==='919876543210','string verified number');
@@ -350,6 +356,9 @@ ok(mv_audit_verify()['ok'],'widget verification audit chain valid');
 ok(mv_auth_widget_web_config()===null,'web widget disabled until env vars configured');
 putenv('MSG91_AUTHKEY=disposable-web-server-key');putenv('MSG91_TOKEN_AUTH=disposable-web-public-token');
 define('MV_AUTH_MSG91_WEB_WIDGET_ID','disposable_web_widget');define('MV_AUTH_WEB_OTP_LOGIN',true);
+putenv('MSG91_WEB_WIDGET_ID=disposable_web_override');
+ok(mv_auth_widget_web_config()['widgetId']==='disposable_web_override','web environment chooses the active widget');
+putenv('MSG91_WEB_WIDGET_ID');
 $webConfig=mv_auth_widget_web_config();
 ok($webConfig===['widgetId'=>'disposable_web_widget','tokenAuth'=>'disposable-web-public-token','login_enabled'=>true],'browser config contains only public widget values');
 putenv('MSG91_TOKEN_AUTH=disposable-web-server-key');ok(mv_auth_widget_web_config()===null,'server authkey cannot be served as widget token');putenv('MSG91_TOKEN_AUTH=disposable-web-public-token');
