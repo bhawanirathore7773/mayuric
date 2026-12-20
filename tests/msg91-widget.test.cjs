@@ -62,12 +62,14 @@ test('widget load error is terminal even if the SDK already received configurati
 test('home and profile routes open phone entry directly and return to their source',async()=>{
  const html=fs.readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
  const open=html.slice(html.indexOf('function mvOpenPhoneAttach('),html.indexOf('function shell('));
+ const auth=fs.readFileSync(require('node:path').join(__dirname,'../auth-m1.js'),'utf8');
+ const view=auth.slice(auth.indexOf('function mvPhoneAttachView('),auth.indexOf('let mvWizardModule;'));
  assert.ok(/data-add-phone\]'\)\.onclick=[^\n]*location\.hash='#\/edit\/phone\/home'/.test(html));
  assert.match(html,/attachBtn\.onclick=[^\n]*location\.hash='#\/edit\/phone'/);
- assert.match(html,/else if\(v==='edit'&&x==='phone'\)mvOpenPhoneAttach\(y\)/);
- for(const [source,hash,returnHash] of [
-  ['home','#/edit/phone/home','#/home'],
-  [undefined,'#/edit/phone','#/edit/security']
+ assert.match(html,/else if\(v==='edit'&&x==='phone'\)mvOpenPhoneAttach\(\)/);
+ for(const [hash,returnHash] of [
+  ['#/edit/phone/home','#/home'],
+  ['#/edit/phone','#/edit/security']
  ]){
   const calls=[],pane={innerHTML:''};
   const location={hash,replace(target){calls.push(target)}};
@@ -77,8 +79,8 @@ test('home and profile routes open phone entry directly and return to their sour
    mvLoadAuth:()=>Promise.resolve(),
    mvAuthWizard:(mode,close)=>{calls.push(mode);close()}
   });
-  vm.runInContext(open,context);
-  context.mvOpenPhoneAttach(source);
+  vm.runInContext(open+view,context);
+  context.mvOpenPhoneAttach();
   await Promise.resolve();
   assert.deepEqual(calls,['attach',returnHash]);
  }

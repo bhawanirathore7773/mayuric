@@ -25,6 +25,21 @@ const hashes=await Promise.all(Array.from({length:64},(_,j)=>crypto.subtle.diges
 for(let j=0;j<hashes.length;j++){const a=new Uint8Array(hashes[j]);if(a[0]===0&&a[1]<4)return String(i+j)}}
 throw Error('Could not complete security check. Please retry.');
 }
+function mvPhoneAttachView(){
+ const account=me?.id,generation=authGeneration,routeHash=location.hash;
+ const returnHash=routeHash==='#/edit/phone/home'?'#/home':'#/edit/security';
+ const close=()=>{
+  if(me?.id===account&&generation===authGeneration&&location.hash===routeHash){
+   location.replace(returnHash);
+  }
+ };
+ if(!account||!me.phone_available||me.phone_verified){
+  close();
+  return;
+ }
+ mvAuthWizard('attach',close);
+}
+
 let mvWizardModule;
 function mvAuthWizard(mode,onClose){
 const account=me?.id,generation=authGeneration,app=mode==='attach'?$('#pane'):$('#app');if(!app)return;
