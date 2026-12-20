@@ -224,7 +224,7 @@ test('real signup, remember-cookie rehydration and cancellation fence',async({br
    const wrong=resetOtp==='000000'?'111111':'000000';
    await page2.locator('.mv-otp-box').first().fill(wrong);await expect(page2.locator('#mv-wiz-status')).toContainText('4 tries left');
    await page2.locator('.mv-otp-box').first().fill(resetOtp);await expect(page2.locator('#wiz-pass')).toBeVisible();
-   await page2.locator('#wiz-pass').fill('Replacement!456');await page2.getByRole('button',{name:'Reset password'}).click();await expect(page2.locator('.mp-home')).toBeVisible();
+   await expect(page2.locator('.mv-auth-sub')).toContainText('@'+username);await page2.locator('#wiz-pass').fill('Replacement!456');await page2.getByRole('button',{name:'Reset password'}).click();await expect(page2.locator('.mp-home')).toBeVisible();
    await req(ctx,'p_config',{status:401});await req(restored,'p_config',{status:401});
    await req(recovery,'logout',{data:{}});await req(recovery,'login',{data:{username:'+91'+phone,password:'Replacement!456'}});
    expect((await (await req(recovery,'me')).json()).me.username).toBe(username);
@@ -836,7 +836,10 @@ test('photo tag approvals, positioned tags and ordered home restore respect curr
   await req(other,'p_edit',{data:{pk,audience:0}});await req(other,'p_archive',{data:{pk,on:true}});expect((await ownRestore()).map(x=>x.pk)).toEqual([second]);
   await req(other,'p_archive',{data:{pk,on:false}});await req(ctx,'p_media_tag_remove',{data:{pk,pos:0,username:'e2e_owner'}});expect((await (await req(other,'p_get',{params:{pk}})).json()).media[0].tags).toEqual([]);
  }finally{await req(ctx,'p_tag_policy_set',{data:{mode:prior.mode}})}
- await page.goto('/#/home');await page.getByRole('button',{name:'Playback settings',exact:true}).click();await page.getByLabel('Autoplay muted feed videos').selectOption('2');await page.getByRole('button',{name:'Save playback preference'}).click();await page.reload();await page.getByRole('button',{name:'Playback settings',exact:true}).click();await expect(page.getByLabel('Autoplay muted feed videos')).toHaveValue('2');await page.getByLabel('Autoplay muted feed videos').selectOption('0');await page.getByRole('button',{name:'Save playback preference'}).click();
+ await page.goto('/#/home');
+ await expect(page.locator('.mp-feed-tabs')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Playback settings',exact:true})).toHaveCount(0);
+ await page.goto('/#/me');await expect(page.locator('.mp-profile-tabs')).toBeVisible();await page.locator('#stg').click();await page.getByRole('button',{name:'Playback settings',exact:true}).click();await page.getByLabel('Autoplay muted feed videos').selectOption('2');await page.getByRole('button',{name:'Save playback preference'}).click();await page.reload();await expect(page.locator('.mp-profile-tabs')).toBeVisible();await page.locator('#stg').click();await page.getByRole('button',{name:'Playback settings',exact:true}).click();await expect(page.getByLabel('Autoplay muted feed videos')).toHaveValue('2');await page.getByLabel('Autoplay muted feed videos').selectOption('0');await page.getByRole('button',{name:'Save playback preference'}).click();
  }finally{await other.close()}
 });
 
@@ -879,7 +882,7 @@ test('search tabs find public caption and hashtag, retain and clear recent searc
 
 test('owner profile exposes creator dashboard and quote tab',async({page})=>{
  await uiLogin(page);const ctx=page.context(),created=await (await req(ctx,'p_create',{data:post('Dashboard fixture '+attempt())})).json();
- await page.goto('/#/me');await expect(page.getByRole('button',{name:'Quotes',exact:true})).toBeVisible();await page.getByRole('button',{name:'Creator dashboard',exact:true}).click();const sheet=page.getByRole('dialog',{name:'Creator dashboard'});await expect(sheet).toContainText('Current totals for your available posts');await expect(sheet.locator('.mp-creator-row[href="#/p/'+created.pk+'"]')).toBeVisible();await sheet.getByRole('button',{name:'Dismiss sheet'}).click();await expect(sheet).toHaveCount(0);await page.getByRole('button',{name:'Quotes',exact:true}).click();await expect(page.locator('.mp-profile-grid-body')).not.toContainText('Dashboard fixture');
+ await page.goto('/#/me');await expect(page.getByRole('button',{name:'Quotes',exact:true})).toBeVisible();await expect(page.locator('.mp-profile-tools')).toHaveCount(0);await page.locator('#stg').click();await page.getByRole('button',{name:'Creator dashboard',exact:true}).click();const sheet=page.getByRole('dialog',{name:'Creator dashboard'});await expect(sheet).toContainText('Current totals for your available posts');await expect(sheet.locator('.mp-creator-row[href="#/p/'+created.pk+'"]')).toBeVisible();await sheet.getByRole('button',{name:'Back',exact:true}).click();await expect(sheet).toHaveCount(0);await page.locator('#settingsback').click();await page.getByRole('button',{name:'Quotes',exact:true}).click();await expect(page.locator('.mp-profile-grid-body')).not.toContainText('Dashboard fixture');
 });
 
 test('Reel fallback uses disjoint age bands, labels aged rewatches and denies private reels',async({page,browser})=>{
@@ -1253,4 +1256,26 @@ test('Gallery-first Reel opens native picker from Create and previews standard M
  const {execFileSync}=require('node:child_process'),path=require('node:path'),fs=require('node:fs'),os=require('node:os');const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mv-gallery-'));
  try{networkFixture('reels-enable');await uiLogin(page);const file=path.join(tmp,'clip.mp4');execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','color=blue:s=320x480:r=24:d=2','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-y',file]);let remote=0;page.on('request',r=>{if(/[?&]a=p_reel_(?:import|render)(?:&|$)/.test(r.url()))remote++});await page.getByRole('button',{name:'Create',exact:true}).click();const chooserPromise=page.waitForEvent('filechooser');await page.getByRole('dialog',{name:'Create',exact:true}).getByRole('button',{name:'Reel',exact:true}).click();const chooser=await chooserPromise;expect(await chooser.element().getAttribute('accept')).toContain('image/*');await chooser.setFiles(file);const studio=page.locator('section.mp-reel-studio');await expect(studio.getByRole('heading',{name:'Edit reel'})).toBeVisible();await expect(studio.getByLabel('Local Reel preview')).toBeVisible();expect(remote).toBe(0);await studio.getByRole('button',{name:'Next →',exact:true}).click();await studio.getByRole('button',{name:'Discard draft',exact:true}).click();await studio.getByRole('button',{name:'Discard',exact:true}).click();await expect(studio).toHaveCount(0);
  }finally{networkFixture('reels-disable');fs.rmSync(tmp,{recursive:true,force:true})}
+});
+
+test('optional phone signup creates an account without a verified number', async({page})=>{
+ await restrictExternal(page.context());
+ await page.goto('/#/home');
+ await page.getByRole('button',{name:'Create new account'}).click();
+ const username='e2e_no_'+attempt().slice(0,8);
+ await page.locator('#wiz-user').fill(username);
+ await page.getByRole('button',{name:'Continue',exact:true}).click();
+ await page.getByRole('button',{name:'Skip for now',exact:true}).click();
+ await page.locator('#wiz-name').fill('Disposable User');
+ await page.locator('#wiz-dob').fill('1995-05-01');
+ await page.locator('#wiz-pass').fill(password);
+ await page.getByRole('button',{name:'Continue',exact:true}).click();
+ await page.locator('#wiz-consent').check();
+ await page.getByRole('button',{name:'Create account',exact:true}).click();
+ await expect(page.locator('.mp-home')).toBeVisible({timeout:30000});
+ const {me}=await (await req(page.context(),'me')).json();
+ expect(me.username).toBe(username);
+ expect(me.phone_verified).toBe(false);
+ await page.getByRole('button',{name:'Add phone',exact:true}).click();
+ await expect(page.locator('#wiz-phone')).toBeVisible();
 });

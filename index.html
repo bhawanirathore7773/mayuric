@@ -287,7 +287,7 @@ body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] n
 .mv-account-result{width:100%;box-sizing:border-box;text-align:left}.mv-account-result .mid{min-width:0;flex:1}.mv-account-face{display:flex;flex:none}.mv-account-result .av{width:48px;height:48px}
 .mv-message-banner{position:fixed;z-index:10000;top:calc(env(safe-area-inset-top) + 8px);left:50%;transform:translateX(-50%);width:min(calc(100% - 20px),460px);display:flex;align-items:center;padding:8px;border:1px solid var(--line);border-radius:20px;background:var(--bg2,#222);color:var(--tx,#fff);box-shadow:0 8px 30px #0005;animation:mv-banner-in .18s ease-out;box-sizing:border-box}.mv-banner-open{display:flex;align-items:center;gap:10px;flex:1;min-width:0;background:none;border:0;color:inherit;text-align:left;padding:4px}.mv-banner-open span{display:grid;min-width:0;gap:4px}.mv-banner-open b,.mv-banner-open small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mv-banner-open .av{width:42px;height:42px}.mv-banner-close{background:none;border:0;color:inherit;font-size:24px;min-width:44px;min-height:44px}@keyframes mv-banner-in{from{opacity:0;transform:translate(-50%,-10px)}to{opacity:1;transform:translate(-50%,0)}}@media(prefers-reduced-motion:reduce){.mv-message-banner{animation:none}}
 
-</style><link rel="stylesheet" href="profile-edit.css?v=5"><link rel="stylesheet" href="posts.css?v=82"><link rel="stylesheet" href="reels.css?v=2"><script src="posts.js?v=181" defer></script><script src="reels.js?v=2" defer></script><script src="reels-studio.js?v=5" defer></script><script src="reels-viewer.js?v=1" defer></script></head><body><div id="app"></div><div id="toast"></div>
+</style><link rel="stylesheet" href="profile-edit.css?v=5"><link rel="stylesheet" href="posts.css?v=82"><link rel="stylesheet" href="reels.css?v=2"><link rel="stylesheet" href="social.css?v=1"><script src="social.js?v=1" defer></script><script src="posts.js?v=182" defer></script><script src="reels.js?v=2" defer></script><script src="reels-studio.js?v=5" defer></script><script src="reels-viewer.js?v=1" defer></script></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ic=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
@@ -359,7 +359,7 @@ async function api(a,d,f,signal){
  return j}
 async function boot(){
  try{const r=await api('me');me=r.me;if(me){lastId=r.last_id;unread=r.unread;nu=r.nu||0;mr=r.mr||0}}catch{me=null}
- if(me){if(['suspended','banned','deactivated','pending_delete'].includes(me.account_status?.status)){mvLoadAuth().then(()=>mvStatusView(true)).catch(e=>toast(e.message));return}await retainStoryDrafts(me.id);shell()}else{let recover=false;try{recover=sessionStorage.getItem('mv-secure-recovery')==='1';sessionStorage.removeItem('mv-secure-recovery')}catch{}authView(recover?'reset':'login')}}
+ if(me){if(['suspended','banned','deactivated','pending_delete'].includes(me.account_status?.status)){mvLoadAuth().then(()=>mvStatusView(true)).catch(e=>toast(e.message));return}await retainStoryDrafts(me.id);shell()}else{let recover=false;try{recover=sessionStorage.getItem('mv-secure-recovery')==='1';sessionStorage.removeItem('mv-secure-recovery')}catch{}if(recover||!window.MVSocial?.guest())authView(recover?'reset':'login')}}
 function mvUsernameRule(value){
  if(!/^[a-z0-9_.]{3,20}$/.test(value))return 'Use 3–20 ASCII letters (a–z), numbers, underscores or periods.';
  if(/^[_.]|[_.]$|[_.]{2}/.test(value))return 'Separators cannot be first, last or consecutive.';
@@ -372,8 +372,8 @@ function mvUsernameRule(value){
 let mvAuthLoading=null,mvAuthViewSequence=0;
 function mvLoadAuth(){
  if(mvAuthLoading)return mvAuthLoading;
- const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=2';
- const script=document.createElement('script');script.src='auth-m1.js?v=17';script.async=true;
+ const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=3';
+ const script=document.createElement('script');script.src='auth-m1.js?v=18';script.async=true;
  const load=node=>new Promise((resolve,reject)=>{node.onload=resolve;node.onerror=()=>reject(Error('Could not load authentication. Try again.'));document.head.append(node)});
  mvAuthLoading=Promise.all([load(css),load(script)]).catch(e=>{css.remove();script.remove();mvAuthLoading=null;throw e});return mvAuthLoading;
 }
@@ -411,7 +411,7 @@ function renderNav(tab=curTab){
  const navRoot=$('#nav');if(!navRoot)return;navRoot.innerHTML='<div class="brand">G</div>'+[['home','Home',HOME,0],['chats','Chats',C,unread],['search','Search',S,0],['me','Profile',P,0]].map(([k,l,p,b])=>`<a href="#/${k}" class="${tab===k?'on':''}"${tab===k?' aria-current="page"':''}>${ic(p)}<span>${l}</span>${b?`<i class="bdg">${b>99?'99+':b}</i>`:''}</a>`) .join('');window.MVPosts?.nav();updateHomeBell()}
 let inboxMode='normal',chatPrivateRoute=false,chatMenuHoldUntil=0,typingIds=new Set();
 function route(){
- $('#mv-phone-nudge')?.remove();clearTimeout(mt);alertLoadSeq++;window.MVPosts?.leave();cancelNativeHold();const [,v,x,y]=(location.hash||'#/home').split('/');
+ $('#mv-phone-nudge')?.remove();clearTimeout(mt);alertLoadSeq++;window.MVPosts?.leave();cancelNativeHold();const [,v,x,y]=(location.hash||'#/home').split('/');$('#list').classList.remove('mv-search');
  const wasPrivate=chatPrivateRoute;chatPrivateRoute=v==='locked'||v==='locked-chat';if(wasPrivate&&!chatPrivateRoute)api('chat_relock',{}).catch(()=>{});const mode=chatPrivateRoute?'locked':v==='archived'?'archived':'normal';if(mode!==inboxMode){inbox=[];inbSig='';inboxMode=mode}if(wasPrivate&&!chatPrivateRoute)msgs=[];
  if(v==='chat'&&/^\d+$/.test(x||'')){location.replace(x==='0'?'#/alerts':'#/chats');return}
  closeScheduledDialog();stopTyping();voiceCancel();closeGifDock(false);rt++;peer=null;gStop();
@@ -436,7 +436,8 @@ function drawInbox(){
  const sg=JSON.stringify([inbox,peer&&peer.id,nst,mr,Math.floor(Date.now()/60000)]);if(sg===inbSig)return;inbSig=sg;
  $('#list').innerHTML=(inboxMode==='locked'?'<div class="ah"><h2>Locked chats</h2><a class="btn ghost sm" href="#/home">Lock</a></div>':INBH+'<div class="chat-mode"><a href="#/chats" class="'+(inboxMode==='normal'?'on':'')+'">Inbox</a><a href="#/archived" class="'+(inboxMode==='archived'?'on':'')+'">Archived</a></div>'+nb()+mrb())+(inbox.length?inbox.map(c=>`<button type="button" class="row ${peer&&peer.id==c.id?'on':''}" data-chat-route="#/${c.g?'g':inboxMode==='locked'?'locked-chat':'chat'}/${E(c.tk)}" data-chat-key="${E(c.tk)}" ${c.g?'':'data-direct="1"'}>${av({...c,live:c.online})}<div class="mid"><b>${E(c.name)}${c.blk?' <i class="blkt">Blocked</i>':''}</b><small class="${c.unread?'un':''}${c.unread&&inboxMode==='archived'?' archived-unread':''}">${c.typing?'<span class="typing-preview">typing…</span>':`${c.sender_id==me.id?'You: ':''}${E(c.d?'Message unsent':pv(c.body))}${c.sender_id==me.id&&!c.d?` · <span class="ist${c.rd?' sn':''}">${c.rd?'Seen '+ago2(c.rts||c.t):'Sent '+ago2(c.t)}</span>`:''}`}</small></div><div class="end"><small>${ago(c.t)}</small>${c.unread?`<i class="bdg">${c.unread}</i>`:''}</div></button>`).join(''):'<div class="empty sm">No chats yet.<br>Use Search to find people.</div>');list.scrollTop=oldScroll}
 function searchList(){
- $('#list').innerHTML=`<h2>Search</h2><div class="sb">${ic(S)}<input id="si" placeholder="Search people, posts or hashtags" value="${E(sq)}" autocomplete="off" autocapitalize="none"></div><div id="sr"></div>`;
+ $('#list').classList.add('mv-search');$('#list').scrollTop=0;
+ $('#list').innerHTML=`<div class="mv-search-head"><div class="sb">${ic(S)}<input id="si" aria-label="Search" placeholder="Search people, posts or hashtags" value="${E(sq)}" autocomplete="off" autocapitalize="none"></div></div><div id="sr"></div>`;
  drawSearch();window.MVPosts?.search();
  $('#si').oninput=e=>{sq=e.target.value.trim();clearTimeout(stm);stm=setTimeout(doSearch,200)}}
 async function doSearch(){
@@ -467,7 +468,7 @@ async function profile(un,quiet){
   :(u.req_in?`<div class="reqb"><span><b>${E(u.name)}</b> sent you a follow request</span><div><button class="fb" data-ok="${u.id}">Accept</button><button class="fb on" data-no="${u.id}">Decline</button></div></div>`:'')
    +`<div class="acts">${u.req_in?'':followControl(u,'btn')}${ml?`<a class="btn ghost" href="#/dm/${E(u.username)}">${ml}</a>`:''}<button class="btn ghost mo" data-bk="${u.id}" data-nm="${E(u.name)}" aria-label="More">⋯</button></div>`;
  P_.innerHTML=`<header class="ch mp-profile-top">${self&&location.hash==='#/me'?'':`<a class="back" href="#/search" data-hb aria-label="Back">${ic(BK)}</a>`}<b>${E(u.username)}${u.priv?' 🔒':''}</b>${self?`<button class="cb" id="stg" aria-label="Settings">${ic('<path d="M4 6h16M4 12h16M4 18h16"/>')}</button>`:''}</header><div class="pf mp-profile-shell"><div class="pb mp-profile-info"><div class="mp-profile-overview"><div class="mp-profile-photo">${u.story?`<span class="story-avatar" role="button" tabindex="0" aria-label="Open story; hold to view profile photo">${av({...u,live:false},'xl')}</span>`:av({...u,live:u.online},'xl')}</div><div class="mp-profile-main"><h1>${E(u.name)}</h1><div class="stats"><div><b id="mp-post-count">—</b>Posts</div>${cnt(u.followers,'Followers','followers')}${cnt(u.following,'Following','following')}</div></div></div>${u.bio?`<p class="bio">${E(u.bio)}</p>`:''}${u.online||u.ago!=null&&agoT(u.ago)?`<span class="pres${u.online?' on':''}">${u.online?'Active now':'Active '+agoT(u.ago)}</span>`:''}${act}${!ok&&!u.blocked?`<div class="lockc">🔒<b>This account is private</b><span>Follow ${E(u.name)} to see their posts.</span></div>`:''}</div></div>`;
- if(self){const account=me?.id;api('s_archive_config').then(c=>{if(!c.enabled||k!==rt||account!==me?.id)return;const acts=P_.querySelector('.mp-profile-self');if(!acts)return;const b=document.createElement('button');b.className='btn ghost';b.textContent='Story archive';b.onclick=openStoryArchive;acts.append(b)}).catch(()=>{});$('#shareprofile').onclick=async()=>{const url=location.origin+location.pathname+'#/u/'+encodeURIComponent(u.username);try{if(navigator.share)await navigator.share({title:u.name,url});else{await navigator.clipboard.writeText(url);toast('Profile link copied')}}catch(e){if(e.name!=='AbortError')toast('Could not share profile')}}}
+ if(self){const account=me?.id;api('s_archive_config').then(c=>{if(!c.enabled||k!==rt||account!==me?.id)return;const acts=P_.querySelector('.mp-profile-self');if(!acts)return;const b=document.createElement('button');b.className='btn ghost';b.textContent='Story archive';b.onclick=openStoryArchive;acts.append(b)}).catch(()=>{});$('#shareprofile').onclick=()=>MVSocial.share(u)}
  window.MVPosts?.profile(u);if(ok&&!u.blocked)renderStoryHighlights(P_,u,k)}
 
 const mvEditChevron='<path d="m9 18 6-6-6-6"/>';
@@ -571,7 +572,7 @@ async function openChat(tok){
  if(r.peer.locked&&!chatPrivateRoute){location.hash='#/locked-chat/'+tok;return}
  peer=r.peer;peer.can=r.can;peer.tk=tok;peer.scheduler=!!r.scheduler;more=!!r.more;replyTo=null;msgs=r.msgs;seen=r.seen;seenT=r.seen_t;updAt=r.now;unread=r.unread;
  P_.innerHTML=`<header class="ch"><a class="back" href="${chatPrivateRoute?'#/locked':'#/chats'}">${ic(BK)}</a><a class="who" href="#/u/${E(peer.username)}">${av(peer)}<div><b>${E(peer.name)}</b><small id="st"></small></div></a><button class="cb" id="cbtn" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="vbtn" aria-label="Video call">${ic(VID)}</button></header><div class="msgs" id="ms"><div class="olds" id="olds"></div><div class="b th ty" id="ty"><i></i><i></i><i></i></div></div><div class="sst" id="sst"></div><button class="nm" id="nm">New messages ↓</button><div class="rp" id="rp"></div><div class="am" id="am"><button id="cam1">${ic(CAM)}Camera</button><button id="gal1">${ic(IMG)}Gallery</button><button id="fx1">${ic(SPK)}Celebrate</button></div><input type="file" id="fc" accept="image/*" capture="environment" hidden><input type="file" id="fg" accept="image/*" multiple hidden><div class="gate" id="gate"></div><div id="voicebar" class="voice-inline" hidden></div><div class="comp direct-comp"><button class="att" id="at" aria-label="Attach photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="composer-field"><div class="tx" id="tx" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="Message" data-ph="Message…"></div><button type="button" class="comp-icon" id="gifpick" aria-label="Search GIFs">${ic(GIF_ICON)}</button><button type="button" class="comp-icon" id="vm" aria-label="Hold to record voice message">${ic(MIC)}</button><button type="button" class="send" id="sd" aria-label="Send" hidden>${ic(SD)}</button></div></div><div class="gif-dock" id="gifdock" hidden></div>`;
- status(peer.online,peer.ago);chatFoot();drawMsgs(1);setTimeout(()=>{const M0=$('#ms');if(M0&&more&&M0.scrollHeight<=M0.clientHeight+20)loadOlder()},80);renderNav('chats');drawInbox();
+ window.MVSocial?.chat(peer);status(peer.online,peer.ago);chatFoot();drawMsgs(1);setTimeout(()=>{const M0=$('#ms');if(M0&&more&&M0.scrollHeight<=M0.clientHeight+20)loadOlder()},80);renderNav('chats');drawInbox();
  const tx=$('#tx'),M=$('#ms');$('#cbtn').onclick=()=>startCall(false);$('#vbtn').onclick=()=>startCall(true);bindComposer(tx);
  tx.oninput=()=>{if(tx.innerHTML==='<br>')tx.innerHTML='';signalTyping(tx.innerText.trim());composerState()};
  tx.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain'))};
@@ -1197,7 +1198,7 @@ function storyActiveMediaUrl(name,account){return 'api.php?a=s_media&f='+encodeU
 function musicPlay(mid,offset=0,canPlay=()=>true){musicStop();if(!mid)return;if(mid[0]==='v'){vibePlay(mid);if(vib&&!canPlay())vib.mg.gain.setTargetAtTime(0,vib.ac.currentTime,.015)}else{const a=new Audio(mid[0]==='l'?'music/'+encodeURIComponent(mid.slice(2)):storyActiveMediaUrl(mid.slice(2),me?.id));mus=a;let start=0,end=30,ready=false;a.preload='metadata';a.onloadedmetadata=()=>{if(mus!==a||!Number.isFinite(a.duration)||a.duration<=0)return;start=Math.max(0,Math.min(Number(offset)||0,Math.max(0,a.duration-30)));end=Math.min(a.duration,start+30);a.currentTime=start;ready=true;a._storyReady=true;if(canPlay())a.play().catch(()=>{})};a.ontimeupdate=()=>{if(mus===a&&ready&&a.currentTime>=end)a.currentTime=start};a.onended=()=>{if(mus===a&&ready&&canPlay()){a.currentTime=start;a.play().catch(()=>{})}};a.load()}}
 function musicStop(){vibeStop();if(mus){const a=mus;mus=null;a.pause();a.removeAttribute('src');a.load()}}
 const musTitle=s=>{const v=VIBES.find(x=>x.id===s.music);return v?v.t:(s.mt||'Original audio')};
-async function loadTray(){const id=me?.id,stamp=authGeneration;try{const rows=await api('s_tray');if(id!==me?.id||stamp!==authGeneration)return;tray=rows}catch{}if(id===me?.id&&stamp===authGeneration&&lm==='home')drawHome()}
+async function loadTray(){const id=me?.id,stamp=authGeneration;try{const rows=await api('s_tray');if(id!==me?.id||stamp!==authGeneration)return;tray=rows;if(rows.some(t=>t.id==me.id))me.story_tip=0}catch{}if(id===me?.id&&stamp===authGeneration&&lm==='home')drawHome()}
 let homeSig='';
 function updateHomeBell(){
  if((location.hash||'#/home')!=='#/home'||lm!=='home')return;
@@ -1218,7 +1219,7 @@ function drawHome(){
   const tile=u=>`<button class="tl" data-st="${E(u.username)}">${rg(u,u.unseen>0?'un':'sn')}<span>${E(u.username)}</span></button>`;
   $('#list').innerHTML=`${homeHeader()}
   <div class="tray"><button class="tl" data-st="${E(me.username)}" data-own="1">${rg(me,mine?(mine.unseen>0?'un':'sn'):'no')}<i class="plus" data-add="1">+</i><span>Your story</span></button>${others.map(tile).join('')}</div>
-  ${others.length?'':'<div class="hint">✨ Tap <b>+</b> on <b>Your story</b> to share a photo, video or text. Stories from people in your squad show up here.</div>'}`;mvLegacyPhoneNudge();updateHomeBell();window.MVPosts?.home(savedPosts)
+  ${others.length||mine||!+me.story_tip?'':'<div class="hint">✨ Tap <b>+</b> on <b>Your story</b> to share a photo, video or text. Stories from people in your squad show up here.</div>'}`;mvLegacyPhoneNudge();updateHomeBell();window.MVPosts?.home(savedPosts)
  }catch(e){$('#list').innerHTML=homeHeader()+'<div class="empty sm">Could not load stories.<br><button class="fb" style="margin-top:10px" data-retry="1">Try again</button></div>';updateHomeBell();window.MVPosts?.nav()}}
 function storyHighlightCoverUrl(id,account){return 'api.php?a=s_highlight_cover&id='+encodeURIComponent(id)+'&account='+encodeURIComponent(account)}
 function storyHighlightUrl(id,sid,account){return 'api.php?a=s_highlight_media&id='+encodeURIComponent(id)+'&story='+encodeURIComponent(sid)+'&account='+encodeURIComponent(account)}
@@ -1970,22 +1971,6 @@ async function push(m,task){
  }catch(e){if(!current()){releasePreview();return}m.fail=1;delete m.tmp;if(visible()){toast(e.message);gateChk(1)}}
  m.sig='';if(visible())drawMsgs();else if(current()&&lm==='inbox')loadInbox()
 }
-let mvBannerTimer=0,mvBannerStart=0,mvBannerId=0,mvBannerAccount=null;
-function clearMessageBanner(){clearTimeout(mvBannerTimer);$('#mv-message-banner')?.remove()}
-function messageBanner(rows){
- if(document.hidden||!me||chatPrivateRoute)return;
- if(mvBannerAccount!==me.id){mvBannerAccount=me.id;mvBannerId=0;clearMessageBanner()}
- const r=(rows||[]).find(x=>Number(x.mid)>mvBannerId&&Number(x.id)!==Number(peer?.id));if(!r)return;
- mvBannerId=Number(r.mid);clearMessageBanner();
- const b=document.createElement('aside');b.id='mv-message-banner';b.className='mv-message-banner';b.setAttribute('role','status');b.innerHTML='<button type="button" class="mv-banner-open">'+av(r)+'<span><b>'+E(r.name||r.username)+'</b><small>'+E(pv(r.body||'')||'New message')+'</small></span></button><button type="button" class="mv-banner-close" aria-label="Dismiss message">×</button>';
- b.querySelector('.mv-banner-open').onclick=()=>{clearMessageBanner();if(me?.id===mvBannerAccount)location.hash=safePushRoute('#/dm/'+r.username)};
- b.querySelector('.mv-banner-close').onclick=clearMessageBanner;
- b.addEventListener('pointerdown',e=>{mvBannerStart=e.clientY},{passive:true});b.addEventListener('pointerup',e=>{if(mvBannerStart-e.clientY>20)clearMessageBanner()},{passive:true});
- document.body.append(b);mvBannerTimer=setTimeout(clearMessageBanner,4500);
-}
-window.addEventListener('hashchange',clearMessageBanner);
-window.addEventListener('storage',clearMessageBanner);
-document.addEventListener('visibilitychange',()=>{if(document.hidden)clearMessageBanner()});
 let directPollFlight=null,directPollSequence=0;
 function directPollCurrent(ticket,latest,account,currentAccount,generation,currentGeneration){return ticket===latest&&account!=null&&String(account)===String(currentAccount)&&generation===currentGeneration}
 async function poll(){
@@ -2004,10 +1989,10 @@ async function poll(){
   if(r.mr!==undefined&&r.mr!==mr){mr=r.mr;inbSig='';if(lm==='inbox')drawInbox();else if(lm==='reqs')loadReqs()}
   if(Array.isArray(r.typers)){const ids=typingIds=new Set(r.typers.map(Number));let changed=false;for(const c of inbox){const t=!c.g&&ids.has(+c.id);if(!!c.typing!==t){c.typing=t;changed=true}}if(changed&&lm==='inbox')drawInbox()}
   if(Array.isArray(r.receipts)&&lm==='inbox'){let changed=false;for(const x of r.receipts){const c=inbox.find(z=>!z.g&&+z.id===+x.peer);if(c&&+c.sender_id===+me.id&&+c.mid<=+x.seen_id&&!+c.rd){c.rd=1;c.rts=x.seen_t;changed=true}}if(changed)drawInbox()}
-  if(peer){if(Array.isArray(r.scheduled_sent)){const extra=r.scheduled_sent.filter(m=>!msgs.some(x=>String(x.id)===String(m.id)));if(extra.length){msgs.push(...extra);msgs.sort((a,b)=>a.id&&b.id?Number(a.id)-Number(b.id):a.id?-1:b.id?1:0);drawMsgs();refreshScheduledNotice()}}if(r.now)updAt=r.now;if(r.chg&&r.chg.length){for(const c of r.chg){const t=msgs.find(x=>x.id==c.id);if(t){t.d=c.d;t.rx=c.rx;t.sig=''}}drawMsgs()}
+  if(r.auto_cleared&&lm==='inbox')loadInbox();if(peer){MVSocial.expire(peer,r.now);if(Array.isArray(r.scheduled_sent)){const extra=r.scheduled_sent.filter(m=>!msgs.some(x=>String(x.id)===String(m.id)));if(extra.length){msgs.push(...extra);msgs.sort((a,b)=>a.id&&b.id?Number(a.id)-Number(b.id):a.id?-1:b.id?1:0);drawMsgs();refreshScheduledNotice()}}if(r.now)updAt=r.now;if(r.chg&&r.chg.length){for(const c of r.chg){const t=msgs.find(x=>x.id==c.id);if(t){t.d=c.d;t.rx=c.rx;t.sig=''}}drawMsgs()}
   if(r.seen!==undefined&&(r.seen!==seen||r.seen_t!==seenT)){seen=r.seen;seenT=r.seen_t;drawMsgs()}if(r.online!==undefined)status(r.online,r.ago);tyNow=r.typing?1:0;setTyping(!!r.typing);gateChk()}
  }catch{}finally{clearTimeout(timeout);if(directPollFlight?.controller===controller)directPollFlight=null;if(current())pt=setTimeout(poll,document.hidden?8000:peer?((tyNow||waitSeen())?650:1000):2000)}}
-addEventListener('hashchange',()=>{if(me){route();window.MVPosts?.restoreCommentReturn()}});
+addEventListener('hashchange',()=>{if(me){route();window.MVPosts?.restoreCommentReturn()}else if(!window.MVSocial?.guest())authView('login')});
 document.addEventListener('visibilitychange',()=>{if(!me)return;if(document.hidden){voiceCancel();closeGifDock(false);if(chatPrivateRoute){msgs=[];inbox=[];peer=null;$('#pane').replaceChildren();$('#list').replaceChildren();fetch('api.php?a=chat_relock',{method:'POST',headers:{'X-Req':1,'Content-Type':'application/json'},body:'{}',keepalive:true}).catch(()=>{});location.hash='#/home'}}if(document.hidden)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{});else{if(lm==='alerts')loadAlerts();poll()}});addEventListener('pagehide',()=>{if(me)fetch('api.php?a=away',{method:'POST',keepalive:true,headers:{'X-Req':1}}).catch(()=>{})});
 const vv=window.visualViewport,R=document.documentElement.style;
 function fit(k){const height=vv?vv.height:innerHeight;if(!gifDockOpen&&!gifReturnDispose&&!document.documentElement.classList.contains('kb'))fullViewport=Math.max(fullViewport,height,innerHeight);if(fullViewport-height>100&&!gifDockOpen)lastKeyboardHeight=fullViewport-height;R.setProperty('--vh',height+'px');R.setProperty('--top',(vv?vv.offsetTop:0)+'px');if(k){const M=$('#ms');if(M)M.scrollTop=M.scrollHeight}}
@@ -2044,5 +2029,5 @@ document.addEventListener('touchend',e=>{const g=profileHoldPoint;if(!g?.touch||
 document.addEventListener('touchcancel',()=>{if(profileHoldPoint?.touch)profileHoldEnd(profileHoldPoint.id,true)},{passive:true});
 document.addEventListener('contextmenu',e=>{if(e.target.closest('.story-avatar,.pb .av,.who .av'))e.preventDefault()});
 document.addEventListener('keydown',e=>{if(e.target.closest('.story-avatar')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();if(curProf)openStory(curProf.username,e.target)}});
-boot();
+addEventListener('DOMContentLoaded',boot,{once:true});
 </script></body></html>

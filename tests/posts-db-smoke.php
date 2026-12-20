@@ -103,10 +103,17 @@ q('CREATE TABLE story_mentions(story_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,
 q('CREATE TABLE story_close_friends(user_id INT UNSIGNED NOT NULL,peer_id INT UNSIGNED NOT NULL,PRIMARY KEY(user_id,peer_id),KEY(peer_id)) ENGINE=InnoDB');
 q('CREATE TABLE mv_story_archive(story_id BIGINT UNSIGNED PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL,retain_until BIGINT UNSIGNED NOT NULL,KEY owner_retention(user_id,retain_until),KEY archive_expiry(retain_until)) ENGINE=InnoDB');
 q('CREATE TABLE story_close_recipients(story_id INT UNSIGNED NOT NULL,user_id INT UNSIGNED NOT NULL,PRIMARY KEY(story_id,user_id),KEY(user_id)) ENGINE=InnoDB');
-q('CREATE TABLE messages(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,sender_id BIGINT UNSIGNED,receiver_id BIGINT UNSIGNED,body TEXT,reply_to BIGINT UNSIGNED NULL,client_key CHAR(43) CHARACTER SET ascii COLLATE ascii_bin NULL,client_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,deleted TINYINT DEFAULT 0,hid_s TINYINT DEFAULT 0,hid_r TINYINT DEFAULT 0,UNIQUE KEY mv_direct_attempt(sender_id,client_key)) ENGINE=InnoDB');
+q('CREATE TABLE messages(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,sender_id BIGINT UNSIGNED,receiver_id BIGINT UNSIGNED,body TEXT,created_at DATETIME DEFAULT CURRENT_TIMESTAMP,reply_to BIGINT UNSIGNED NULL,client_key CHAR(43) CHARACTER SET ascii COLLATE ascii_bin NULL,client_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,deleted TINYINT DEFAULT 0,hid_s TINYINT DEFAULT 0,hid_r TINYINT DEFAULT 0,UNIQUE KEY mv_direct_attempt(sender_id,client_key)) ENGINE=InnoDB');
 q('CREATE TABLE gmsgs(id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,group_id BIGINT UNSIGNED,body TEXT,deleted TINYINT DEFAULT 0) ENGINE=InnoDB');
 q('CREATE TABLE gmembers(group_id BIGINT UNSIGNED,user_id BIGINT UNSIGNED,PRIMARY KEY(group_id,user_id)) ENGINE=InnoDB');
 chat_prefs_init();
+// Verify disappearance affects only the requesting viewer and never old history or the other side.
+q('INSERT INTO mv_chat_prefs(user_id,peer_id,auto_clear,clear_from) VALUES(1,2,86400,UNIX_TIMESTAMP()-259200)');
+q("INSERT INTO messages(sender_id,receiver_id,body,created_at) VALUES(1,2,'timer_a',NOW()-INTERVAL 2 DAY),(2,1,'timer_b',NOW()-INTERVAL 2 DAY),(1,2,'timer_c',NOW()-INTERVAL 4 DAY),(1,2,'timer_d',NOW())");
+check(isset(chat_expire_mine(1)[2]),'eligible conversation swept');
+check((int)q('SELECT COUNT(*) FROM messages WHERE (body="timer_a" AND hid_s=1 AND hid_r=0) OR (body="timer_b" AND hid_s=0 AND hid_r=1) OR (body IN("timer_c","timer_d") AND hid_s=0 AND hid_r=0)')->fetchColumn()===4,'viewer-only expiry respects start and duration');
+q('DELETE FROM messages WHERE body IN("timer_a","timer_b","timer_c","timer_d")');
+q('DELETE FROM mv_chat_prefs WHERE user_id=1 AND peer_id=2');
 // Direct retry fixtures must run only after messages and privacy tables exist.
 $uid=1; // Match the authenticated sender for chat_require().
 $directKey=time().':'.str_repeat('a',32);$freshCalls=0;$authorize=function()use(&$freshCalls){$freshCalls++;return null;};

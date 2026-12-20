@@ -1,11 +1,14 @@
 <?php
 if(!defined('MAYURIC_CHAT_PRIVACY')){http_response_code(404);exit;}
 function chat_prefs_init(){
- if(q("SELECT 1 FROM settings WHERE k='mv_prefs_1'")->fetchColumn())return;
+ if(q("SELECT 1 FROM settings WHERE k='mv_prefs_2'")->fetchColumn())return;
  q('CREATE TABLE IF NOT EXISTS mv_chat_prefs(user_id INT UNSIGNED NOT NULL,peer_id INT UNSIGNED NOT NULL,archived TINYINT NOT NULL DEFAULT 0,locked TINYINT NOT NULL DEFAULT 0,PRIMARY KEY(user_id,peer_id),KEY(user_id,locked,archived)) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_chat_secrets(user_id INT UNSIGNED PRIMARY KEY,kind VARCHAR(8) NOT NULL,secret_hash VARCHAR(255) NOT NULL) ENGINE=InnoDB');
  q('CREATE TABLE IF NOT EXISTS mv_chat_grants(token_hash CHAR(64) PRIMARY KEY,user_id INT UNSIGNED NOT NULL,expires INT UNSIGNED NOT NULL,KEY(user_id,expires)) ENGINE=InnoDB');
- q("INSERT IGNORE INTO settings VALUES('mv_prefs_1','1')");
+ foreach(['muted TINYINT UNSIGNED NOT NULL DEFAULT 0','auto_clear INT UNSIGNED NOT NULL DEFAULT 0','clear_from BIGINT UNSIGNED NOT NULL DEFAULT 0','next_clear BIGINT UNSIGNED NOT NULL DEFAULT 0'] as $column){
+  try{q('ALTER TABLE mv_chat_prefs ADD COLUMN '.$column);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}
+ }
+ q("INSERT IGNORE INTO settings VALUES('mv_prefs_1','1'),('mv_prefs_2','1')");
 }
 // A single bounded retry key is scoped to the authenticated sender and immutable payload.
 function mv_direct_attempt($raw,$now=null){
@@ -30,7 +33,20 @@ function mv_direct_text_write($uid,$peer,$body,$reply,$attempt,$authorizeNew){
  });
 }
 function chat_archived($user,$peer){return (bool)q('SELECT 1 FROM mv_chat_prefs WHERE user_id=? AND peer_id=? AND archived=1',[$user,$peer])->fetchColumn();}
-function chat_push($to,$from){if(chat_archived($to,$from))return [];return push_to($to);}
+// Per-viewer timers use Clear for me flags and leave the other participant's copy alone.
+function chat_expire_mine($uid){
+ $cleared=[];
+ $prefs=q('SELECT peer_id,auto_clear,clear_from FROM mv_chat_prefs WHERE user_id=? AND auto_clear>0 AND next_clear<=UNIX_TIMESTAMP() AND clear_from+auto_clear<=UNIX_TIMESTAMP()',[$uid])->fetchAll();
+ foreach($prefs as $p){
+  $values=[$uid,$p['peer_id'],$p['clear_from'],$p['auto_clear']];
+  $count=q('UPDATE messages SET hid_s=1 WHERE sender_id=? AND receiver_id=? AND hid_s=0 AND created_at>=FROM_UNIXTIME(?) AND created_at<=FROM_UNIXTIME(UNIX_TIMESTAMP()-?)',$values)->rowCount();
+  $count+=q('UPDATE messages SET hid_r=1 WHERE receiver_id=? AND sender_id=? AND hid_r=0 AND created_at>=FROM_UNIXTIME(?) AND created_at<=FROM_UNIXTIME(UNIX_TIMESTAMP()-?)',$values)->rowCount();
+  if($count)$cleared[$p['peer_id']]=true;
+  q('UPDATE mv_chat_prefs SET next_clear=UNIX_TIMESTAMP()+60 WHERE user_id=? AND peer_id=?',[$uid,$p['peer_id']]);
+ }
+ return $cleared;
+}
+function chat_push($to,$from){if(chat_archived($to,$from)||q('SELECT muted FROM mv_chat_prefs WHERE user_id=? AND peer_id=?',[$to,$from])->fetchColumn())return [];return push_to($to);}
 function chat_locked($user,$peer){return (bool)q('SELECT 1 FROM mv_chat_prefs WHERE user_id=? AND peer_id=? AND locked=1',[$user,$peer])->fetchColumn();}
 function chat_granted(){global $uid;static $v=null;if($v!==null)return $v;$t=(string)($_COOKIE['mv_chat_grant']??'');return $v=preg_match('/^[a-f0-9]{64}$/D',$t)&&q('SELECT 1 FROM mv_chat_grants WHERE token_hash=? AND user_id=? AND expires>UNIX_TIMESTAMP()',[hash('sha256',$t),$uid])->fetchColumn();}
 function chat_require($peer){global $uid;if(chat_locked($uid,$peer)&&!chat_granted())err('Chat is locked',403);}
@@ -56,6 +72,16 @@ function chat_privacy_action($a,$in,$post){global $uid;
  if($a==='chat_pref'){rl('mvpref:'.$uid,20,60);$w=thread_peer((string)($in['tk']??''));if(!$w)err('Chat not found',404);$act=(string)($in['action']??'');chat_require($w);
   if(in_array($act,['lock','unlock'],true)){if(!chat_granted())err('Unlock required',403);q('INSERT INTO mv_chat_prefs(user_id,peer_id,locked) VALUES(?,?,?) ON DUPLICATE KEY UPDATE locked=VALUES(locked)',[$uid,$w,$act==='lock'?1:0]);out(['ok'=>1]);}
   if(in_array($act,['archive','unarchive'],true)){q('INSERT INTO mv_chat_prefs(user_id,peer_id,archived) VALUES(?,?,?) ON DUPLICATE KEY UPDATE archived=VALUES(archived)',[$uid,$w,$act==='archive'?1:0]);out(['ok'=>1,'unread'=>unread(),'nu'=>nunread(),'mr'=>mreq_count()]);}
+  if($act==='mute'){
+   if(!is_bool($in['on']??null))err('Choose a mute setting.');
+   q('INSERT INTO mv_chat_prefs(user_id,peer_id,muted) VALUES(?,?,?) ON DUPLICATE KEY UPDATE muted=VALUES(muted)',[$uid,$w,(int)$in['on']]);
+   out(['ok'=>1]);
+  }
+  if($act==='auto_clear'){
+   if(!in_array($in['seconds']??null,[0,86400,604800,2592000],true))err('Choose a valid duration.');
+   q('INSERT INTO mv_chat_prefs(user_id,peer_id,auto_clear,clear_from) VALUES(?,?,?,UNIX_TIMESTAMP()) ON DUPLICATE KEY UPDATE auto_clear=VALUES(auto_clear),clear_from=VALUES(clear_from)',[$uid,$w,$in['seconds']]);
+   out(['ok'=>1,'since'=>time()]);
+  }
   if($act==='clear'){q('UPDATE messages SET hid_s=1 WHERE sender_id=? AND receiver_id=?',[$uid,$w]);q('UPDATE messages SET hid_r=1 WHERE receiver_id=? AND sender_id=?',[$uid,$w]);out(['ok'=>1]);}}
  err('Unknown action',404);
 }

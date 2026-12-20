@@ -420,4 +420,27 @@ fails(fn()=>mv_auth_widget_login(['phone'=>$newPhone,'grant'=>$knownGrant['grant
 session_destroy();
 putenv('MSG91_AUTHKEY');putenv('MSG91_TOKEN_AUTH');
 ok(mv_auth_widget_web_config()===null&&mv_auth_phone_enabled(),'disabling browser widget preserves existing server mode');
+// A server-verified web lookup can disclose a name or absence only after possession.
+// Start this independent test with a fresh verification window on the disposable DB.
+q('DELETE FROM mv_rate_windows WHERE bucket=?',[hash('sha256','600:otp-verify-device:'.mv_auth_device())]);
+foreach([[$newPhone,true],['+919876543254',false]] as [$lookupPhone,$known]){
+ $reqId=bin2hex(random_bytes(12));
+ $sendLookup=fn($op)=>['type'=>'success','message'=>$reqId];
+ if($known){
+  $lookup=['request_id'=>widgetFixture($lookupPhone,'reset')];
+  ok(mv_auth_widget_send($lookup['request_id'],$lookupPhone,$sendLookup),'linked reset has a provider request');
+ }else $lookup=mv_auth_otp_send(widgetSendInput($lookupPhone,'reset')+['identify'=>true],0,$sendLookup,true);
+ ok(!isset($lookup['account'])&&!isset($lookup['grant']),'lookup never reveals identity when sending');
+ $proof=['request_id'=>$lookup['request_id'],'purpose'=>'reset','code'=>'123456'];
+ fails(fn()=>mv_auth_otp_verify($proof,0,fn()=>['type'=>'error','message'=>'invalid'],true),400,'invalid codes do not reveal a match');
+ $checkLookup=fn($op)=>['type'=>'success','message'=>$op==='verifyOtp'?'fixture.payload.signature':substr($lookupPhone,1)];
+ if($known){
+  $result=mv_auth_otp_verify($proof,0,$checkLookup,true);
+  ok($result['account']['username']==='recovery_target'&&isset($result['grant']),'confirmed phone identifies reset target');
+ }else{
+  fails(fn()=>mv_auth_otp_verify($proof,0,$checkLookup,true),404,'confirmed unlinked phone receives useful error');
+  ok(!q('SELECT 1 FROM mv_auth_otp_requests WHERE id=? AND grant_hash IS NOT NULL',[$proof['request_id']])->fetchColumn(),'no grant for unlinked phone');
+ }
+ fails(fn()=>mv_auth_otp_verify($proof,0,$checkLookup,true),400,'lookup result cannot be replayed');
+}
 ok(mv_audit_verify()['ok'],'web proof audit chain valid');

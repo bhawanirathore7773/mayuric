@@ -18,7 +18,7 @@ set_exception_handler(function($e){global $db;if(isset($db)&&$db->inTransaction(
 $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
 function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 const U='id,username,name,bio,avatar';
-const MSG="m.id,m.sender_id s,IF(m.deleted,'',m.body) body,m.deleted d,m.reply_to rt,IF(r.deleted,'',r.body) rb,r.sender_id rs,m.fwd f,UNIX_TIMESTAMP(m.created_at) t FROM messages m LEFT JOIN messages r ON r.id=m.reply_to";
+function mv_message_fields(int $viewer){return "m.id,m.sender_id s,IF(m.deleted,'',m.body) body,m.deleted d,m.reply_to rt,IF(r.deleted OR (r.sender_id=$viewer AND r.hid_s=1) OR (r.receiver_id=$viewer AND r.hid_r=1),'',r.body) rb,r.sender_id rs,m.fwd f,UNIX_TIMESTAMP(m.created_at) t FROM messages m LEFT JOIN messages r ON r.id=m.reply_to";}
 const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
@@ -299,6 +299,17 @@ if($a==='logout'){
  if($uid&&is_string($in['endpoint']??null)){try{q('DELETE FROM push_subs WHERE h=? AND user_id=?',[hash('sha256',$in['endpoint']),$uid]);}catch(Throwable $e){error_log('Mayuric push logout cleanup failed');}}
  mv_auth_clear_session();out(['ok'=>1]);
 }
+if(!$uid&&$a==='profile_preview'){
+ if($post||$mvNativeRequest)err('Not found',404);
+ rl('profile-preview:'.($_SERVER['REMOTE_ADDR']??''),60,60);
+ $name=$_GET['u']??'';
+ if(!is_string($name)||!preg_match('/^[a-z0-9_.]{3,20}$/D',$name))err('Profile unavailable',404);
+ mv_security_schema();
+ // Public card only. Do not expose contact data, online state, posts or private bio.
+ $u=q("SELECT username,name,avatar,priv,IF(priv=0,bio,'') bio FROM users WHERE username=? AND status='active'",[$name])->fetch();
+ if(!$u)err('Profile unavailable',404);
+ out($u);
+}
 if(!$uid){if($a==='me')out(['me'=>null]);err('Please log in',401);}
 if(in_array($a,['auth_sessions','auth_session_revoke','auth_sessions_revoke_all'],true)){
  if($mvNativeRequest)err('Use the website account security screen.',403);
@@ -311,6 +322,7 @@ if(in_array($a,['auth_sessions','auth_session_revoke','auth_sessions_revoke_all'
  mv_auth_clear_session();out(['ok'=>1]);
 }
 if($a!=='password'&&session_status()===PHP_SESSION_ACTIVE)session_write_close();mig();define('MAYURIC_CHAT_PRIVACY',true);require __DIR__.'/chat_privacy.php';chat_prefs_init();
+$autoCleared=in_array($a,['inbox','messages','sync','notif','chat_pref'],true)?chat_expire_mine($uid):[];
 // Posts module: isolated feature gate, no schema changes on ordinary chat requests.
 define('MAYURIC_POSTS',true);require __DIR__.'/posts.php';
 define('MAYURIC_MEDIA',true);require __DIR__.'/legacy_media.php';
@@ -320,7 +332,7 @@ if(in_array($a,['chat_privacy','chat_secret_set','chat_unlock','chat_relock','ch
 if(strpos($a,'p_')===0){header('Cross-Origin-Resource-Policy: same-origin');try{p_request_guard($_SERVER['REQUEST_METHOD']??'',$_SERVER['HTTP_X_REQ']??'',$_SERVER['HTTP_SEC_FETCH_SITE']??'');p_account_guard($_SERVER['HTTP_X_POSTS_ACCOUNT']??null,$uid,$post||$a==='p_reel_data_export');if(defined('POST_MANUAL_MIGRATION')&&POST_MANUAL_MIGRATION===true&&!p_migration_ready()){if($a==='p_config'&&!$post)out(['enabled'=>false]);err('Posts are temporarily unavailable',503);}posts_init();posts_action($a,$in,$post);}catch(Throwable $e){if($db->inTransaction())$db->rollBack();$rid=bin2hex(random_bytes(6));error_log('Mayuric posts '.$rid.': '.$e->getMessage());if(mv_db_contention($e)){header('Retry-After: 1');err('Database busy. Please try again.',503);}err('Posts temporarily unavailable (ref '.$rid.')',500);}}
 switch($a){
 case 'me':
- $m=q('SELECT '.U.',priv,act FROM users WHERE id=?',[$uid])->fetch();
+ $m=q('SELECT '.U.',priv,act,(story_posted=0 AND created_at>NOW()-INTERVAL 7 DAY AND NOT EXISTS(SELECT 1 FROM stories WHERE user_id=users.id)) story_tip FROM users WHERE id=?',[$uid])->fetch();
  if(!$m)out(['me'=>null]);
  $m['account_status']=$mvStatus??mv_account_status($uid);$m['config_admin']=mv_config_admin($uid)&&$m['account_status']['status']==='active';$m['recovery_reviewer']=mv_recovery_reviewer($uid)&&$m['account_status']['status']==='active';$m['phone_available']=mv_auth_phone_enabled();$m['phone_verified']=false;if(mv_auth_phone_crypto_ready()){mv_auth_phone_schema();$m['phone_verified']=(bool)q('SELECT 1 FROM mv_auth_phone_accounts WHERE user_id=?',[$uid])->fetchColumn();}
  touch_seen();
@@ -562,6 +574,7 @@ case 's_post':
   $friends=$aud===1?mv_story_cf_list($uid):[];if($aud===1){if(!$friends)err('Add at least one Close Friend');if($attempt!==null||$cfToken!==null)mv_story_cf_confirm($uid,$friends,$cfToken);}
   q('INSERT INTO stories(user_id,kind,file,text,bg,music,mt,created,exp,audience) VALUES(?,?,?,?,?,?,?,UNIX_TIMESTAMP(),UNIX_TIMESTAMP()+86400,?)',[$uid,$kind,$file,$text,$bg,$music,$mt,$aud]);
   $sid=(int)$db->lastInsertId();foreach($friends as $friend)q('INSERT INTO story_close_recipients VALUES(?,?)',[$sid,$friend['id']]);
+  q('UPDATE users SET story_posted=1 WHERE id=? AND story_posted=0',[$uid]);
   $archiveStatus=mv_story_archive_on_publish_locked($uid,$sid);
   if($layout!==null)q('INSERT INTO story_layout(story_id,layout) VALUES(?,?)',[$sid,$layout]);
   $go=[];foreach($mentions as $un){
@@ -804,8 +817,10 @@ case 'messages': // chat is addressed by a random token, never by a user number
  $p=q('SELECT id,name,username,avatar,(last_seen>NOW()-INTERVAL 40 SECOND) online FROM users WHERE id=?',[$w])->fetch();
  if(!$p)err('Chat not found',404);
  $pr=presence($w);$p['online']=$pr['online'];$p['ago']=$pr['ago'];$p['locked']=(int)chat_locked($uid,$w);
+ $options=q('SELECT muted,auto_clear,clear_from FROM mv_chat_prefs WHERE user_id=? AND peer_id=?',[$uid,$w])->fetch();
+ $p['muted']=(int)($options['muted']??0);$p['auto_clear']=(int)($options['auto_clear']??0);$p['clear_from']=(int)($options['clear_from']??0);
  if(!$bf&&!q('SELECT 1 FROM chat_req WHERE sender=? AND target=? AND state=0',[$w,$uid])->fetch())q('UPDATE messages SET read_at=NOW() WHERE sender_id=? AND receiver_id=? AND read_at IS NULL',[$w,$uid]);
- $r=q('SELECT '.MSG.' WHERE ((m.sender_id=? AND m.receiver_id=?) OR (m.sender_id=? AND m.receiver_id=?)) AND NOT (m.sender_id=? AND m.hid_s=1) AND NOT (m.receiver_id=? AND m.hid_r=1)'.($bf?' AND m.id<'.$bf:'').' ORDER BY m.id DESC LIMIT 41',[$uid,$w,$w,$uid,$uid,$uid])->fetchAll();
+ $r=q('SELECT '.mv_message_fields($uid).' WHERE ((m.sender_id=? AND m.receiver_id=?) OR (m.sender_id=? AND m.receiver_id=?)) AND NOT (m.sender_id=? AND m.hid_s=1) AND NOT (m.receiver_id=? AND m.hid_r=1)'.($bf?' AND m.id<'.$bf:'').' ORDER BY m.id DESC LIMIT 41',[$uid,$w,$w,$uid,$uid,$uid])->fetchAll();
  $more=count($r)>40;$r=array_reverse(array_slice($r,0,40));
  $x=rx_for(array_column($r,'id'));foreach($r as &$q1)$q1['rx']=$x[$q1['id']]??[];unset($q1);
  if($bf)out(['msgs'=>$r,'more'=>$more]);
@@ -832,18 +847,19 @@ case 'sync':
  $s=(int)($_GET['since']??0);$o=(int)($_GET['open']??0);$expired=(!empty($_GET['private'])||($o&&chat_locked($uid,$o)))&&!chat_granted();if($expired)$o=0;
  if(empty($_GET['bg']))touch_seen();
  if($o&&empty($_GET['bg'])&&!q('SELECT 1 FROM chat_req WHERE sender=? AND target=? AND state=0',[$o,$uid])->fetch())q('UPDATE messages SET read_at=NOW() WHERE sender_id=? AND receiver_id=? AND read_at IS NULL',[$o,$uid]);
- $r=['msgs'=>q('SELECT '.MSG.' WHERE m.receiver_id=? AND m.id>? AND m.hid_r=0 AND (NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.locked=1) OR m.sender_id=?) ORDER BY m.id LIMIT 100',[$uid,$s,$o])->fetchAll(),'unread'=>unread()];
+ $r=['msgs'=>q('SELECT '.mv_message_fields($uid).' WHERE m.receiver_id=? AND m.id>? AND m.hid_r=0 AND (NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.locked=1) OR m.sender_id=?) ORDER BY m.id LIMIT 100',[$uid,$s,$o])->fetchAll(),'unread'=>unread()];
  try{$r['typers']=q('SELECT user_id FROM typing t WHERE to_id=? AND t.t>UNIX_TIMESTAMP()-6 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=t.to_id AND cp.peer_id=t.user_id AND cp.locked=1) LIMIT 100',[$uid])->fetchAll(PDO::FETCH_COLUMN);}catch(Throwable $e){$r['typers']=[];}
  // Only fresh, unread messages from visible, accepted, non-archived conversations
  // may appear in the foreground banner. Keep locked chat content out of the payload.
  $r['banners']=[];
  if(empty($_GET['bg'])&&$r['msgs']){
   $ids=array_map('intval',array_column($r['msgs'],'id'));$idList=implode(',',$ids);
-  $r['banners']=q('SELECT m.id mid,m.sender_id id,u.username,u.name,u.avatar,m.body FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.id IN('.$idList.') AND m.receiver_id=? AND m.sender_id<>? AND m.deleted=0 AND m.hid_r=0 AND m.read_at IS NULL AND m.created_at>=NOW()-INTERVAL 45 SECOND AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=m.sender_id AND b.blocked=m.receiver_id) OR (b.blocked=m.sender_id AND b.blocker=m.receiver_id)) AND NOT EXISTS(SELECT 1 FROM chat_req c WHERE c.sender=m.sender_id AND c.target=m.receiver_id AND c.state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs c WHERE c.user_id=m.receiver_id AND c.peer_id=m.sender_id AND (c.locked=1 OR c.archived=1)) ORDER BY m.id DESC LIMIT 5',[$uid,$o])->fetchAll();
+  $r['banners']=q('SELECT m.id mid,m.sender_id id,u.username,u.name,u.avatar,m.body FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.id IN('.$idList.') AND m.receiver_id=? AND m.sender_id<>? AND m.deleted=0 AND m.hid_r=0 AND m.read_at IS NULL AND m.created_at>=NOW()-INTERVAL 45 SECOND AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=m.sender_id AND b.blocked=m.receiver_id) OR (b.blocked=m.sender_id AND b.blocker=m.receiver_id)) AND NOT EXISTS(SELECT 1 FROM chat_req c WHERE c.sender=m.sender_id AND c.target=m.receiver_id AND c.state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs c WHERE c.user_id=m.receiver_id AND c.peer_id=m.sender_id AND (c.locked=1 OR c.archived=1 OR c.muted=1)) ORDER BY m.id DESC LIMIT 5',[$uid,$o])->fetchAll();
  }
  $r['receipts']=q('SELECT receiver_id peer,MAX(id) seen_id,UNIX_TIMESTAMP(MAX(read_at)) seen_t FROM messages WHERE sender_id=? AND read_at>NOW()-INTERVAL 2 MINUTE AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=messages.sender_id AND cp.peer_id=messages.receiver_id AND cp.locked=1) GROUP BY receiver_id LIMIT 100',[$uid])->fetchAll();$r['locked_expired']=(int)$expired;$r['call']=cur_call();if($r['call']&&chat_locked($uid,(int)$r['call']['fr'])&&!chat_granted())$r['call']=null;$r['gcall']=gcall_incoming();$r['nu']=nunread();$r['mr']=mreq_count();
  if($r['msgs'])lz('ALTER TABLE messages ADD COLUMN delivered_at DATETIME NULL',fn()=>q('UPDATE messages SET delivered_at=NOW() WHERE receiver_id=? AND delivered_at IS NULL',[$uid]));
- if($o){if(mv_sched_ready()&&!chat_locked($uid,$o)){$r['scheduled_sent']=q('SELECT '.MSG.' JOIN mv_chat_schedule z ON z.message_id=m.id WHERE z.sender_id=? AND z.peer_id=? AND z.state="sent" AND z.updated>UNIX_TIMESTAMP()-86400 AND m.hid_s=0 AND m.id>? ORDER BY m.id DESC LIMIT 50',[$uid,$o,max(0,(int)($_GET['lo']??0)-1)])->fetchAll();} $r['seen']=seen($o);$r['seen_t']=seen_t($o);
+ if($autoCleared)$r['auto_cleared']=true;
+ if($o){if(mv_sched_ready()&&!chat_locked($uid,$o)){$r['scheduled_sent']=q('SELECT '.mv_message_fields($uid).' JOIN mv_chat_schedule z ON z.message_id=m.id WHERE z.sender_id=? AND z.peer_id=? AND z.state="sent" AND z.updated>UNIX_TIMESTAMP()-86400 AND m.hid_s=0 AND m.id>? ORDER BY m.id DESC LIMIT 50',[$uid,$o,max(0,(int)($_GET['lo']??0)-1)])->fetchAll();} $r['seen']=seen($o);$r['seen_t']=seen_t($o);
   $ch=q('SELECT id,deleted d FROM messages WHERE ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)) AND id>=? AND upd>0 AND upd>=? LIMIT 100',[$uid,$o,$o,$uid,(int)($_GET['lo']??0),(int)($_GET['u']??0)])->fetchAll();
   $x=rx_for(array_column($ch,'id'));foreach($ch as &$c1)$c1['rx']=$x[$c1['id']]??[];unset($c1);$r['chg']=$ch;$r['now']=time();$pr=presence($o);$r['online']=$pr['online'];$r['ago']=$pr['ago'];try{$r['typing']=(bool)q('SELECT 1 FROM typing WHERE user_id=? AND to_id=? AND t>UNIX_TIMESTAMP()-6',[$o,$uid])->fetch();}catch(Throwable $e){$r['typing']=false;}}
  out($r);
@@ -869,7 +885,7 @@ case 'notif':
  $cl=q('SELECT c.caller id,u.name,u.username,c.offer FROM calls c JOIN users u ON u.id=c.caller WHERE c.callee=? AND c.state="ring" AND c.t0>UNIX_TIMESTAMP()-45 AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker=c.caller AND b.blocked=c.callee) OR (b.blocker=c.callee AND b.blocked=c.caller)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=c.callee AND cp.peer_id=c.caller AND cp.archived=1) ORDER BY c.id DESC LIMIT 1',[$uid])->fetch();
  if($cl&&chat_locked($uid,(int)$cl['id']))out(['n'=>1,'name'=>'Mayuric','body'=>'Incoming call','private'=>1,'h'=>'#/home']);
  if($cl)out(['n'=>1,'id'=>$cl['id'],'name'=>$cl['name'],'body'=>(strpos((string)$cl['offer'],'m=video')!==false?'Incoming video call':'Incoming voice call'),'call'=>1,'h'=>'#/dm/'.$cl['username']]);
- $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,u.avatar,m.body,(SELECT COUNT(*) FROM messages z WHERE z.receiver_id=? AND z.read_at IS NULL AND z.hid_r=0 AND z.deleted=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs ap WHERE ap.user_id=z.receiver_id AND ap.peer_id=z.sender_id AND ap.archived=1)) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND cp.archived=1) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
+ $r=q('SELECT m.id mid,UNIX_TIMESTAMP(m.created_at) t,m.sender_id id,u.name,u.username,u.avatar,m.body,(SELECT COUNT(*) FROM messages z WHERE z.receiver_id=? AND z.read_at IS NULL AND z.hid_r=0 AND z.deleted=0 AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs ap WHERE ap.user_id=z.receiver_id AND ap.peer_id=z.sender_id AND ap.archived=1)) n FROM messages m JOIN users u ON u.id=m.sender_id WHERE m.receiver_id=? AND m.read_at IS NULL AND m.hid_r=0 AND m.deleted=0 AND m.sender_id NOT IN(SELECT sender FROM chat_req WHERE target=m.receiver_id AND state IN(0,2)) AND NOT EXISTS(SELECT 1 FROM mv_chat_prefs cp WHERE cp.user_id=m.receiver_id AND cp.peer_id=m.sender_id AND (cp.archived=1 OR cp.muted=1)) ORDER BY m.id DESC LIMIT 1',[$uid,$uid])->fetch();
 
  // Prioritize critical notices independently of social quiet/mute preferences.
  $critical=q('SELECT type,actor FROM notifs WHERE user_id=? AND actor=0 AND read_at IS NULL AND type IN('.mv_system_types_sql(true).') AND created>=UNIX_TIMESTAMP()-86400 ORDER BY created DESC,id DESC LIMIT 1',[$uid])->fetch();

@@ -46,7 +46,7 @@ const account=me?.id,generation=authGeneration,app=mode==='attach'?$('#pane'):$(
 const marker=document.createElement('div');marker.className='empty';marker.setAttribute('role','status');marker.textContent='Loading verification…';app.replaceChildren(marker);
 const routeHash=location.hash;
 const current=()=>marker.isConnected&&account===me?.id&&generation===authGeneration&&(mode!=='attach'||location.hash===routeHash);
-if(!mvWizardModule)mvWizardModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-wizard.js?v=3';s.async=true;s.onload=()=>typeof mvRenderAuthWizard==='function'?resolve():reject(Error('Verification unavailable.'));s.onerror=()=>{s.remove();reject(Error('Could not load verification.'))};document.head.append(s)}).catch(e=>{mvWizardModule=null;throw e});
+if(!mvWizardModule)mvWizardModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-wizard.js?v=4';s.async=true;s.onload=()=>typeof mvRenderAuthWizard==='function'?resolve():reject(Error('Verification unavailable.'));s.onerror=()=>{s.remove();reject(Error('Could not load verification.'))};document.head.append(s)}).catch(e=>{mvWizardModule=null;throw e});
 mvWizardModule.then(()=>{if(current())mvRenderAuthWizard(mode,onClose)}).catch(e=>{if(current()){marker.textContent=e.message;const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='Retry';b.onclick=()=>mvAuthWizard(mode,onClose);marker.append(b);const back=document.createElement('button');back.type='button';back.textContent='Back';back.onclick=onClose??(()=>mode==='attach'?myProfile():authView('login'));marker.append(back)}});
 }
 
@@ -79,3 +79,28 @@ if(!mvRecoveryModule)mvRecoveryModule=new Promise((resolve,reject)=>{const s=doc
 mvRecoveryModule.then(()=>{if(current())mvRecoveryView(mode)}).catch(e=>{if(current()){root.textContent=e.message;const b=document.createElement('button');b.textContent='Go back';b.onclick=()=>mode==='public'?authView('login'):mvStatusView(false);root.append(b)}});
 }
 
+
+function mvPasswordRules(v,draft){return [v.length>=8&&new TextEncoder().encode(v).length<=72,/[a-z]/i.test(v)&&/[0-9]/.test(v),!['password123','password','12345678','qwerty123','admin123','welcome123','mayuric123','letmein123','iloveyou','123456789'].includes(v.toLowerCase())&&v.length>0,(!draft.username||!v.toLowerCase().includes(draft.username))&&(!draft.phone||!v.includes(draft.phone.slice(-10)))&&v.length>0]}
+function mvStrength(v,draft,root){const a=mvPasswordRules(v,draft),bar=root.querySelector('#mv-strength');if(bar){bar.value=a.filter(Boolean).length;root.querySelectorAll('[data-rule]').forEach((e,i)=>{e.classList.toggle('good',a[i]);e.querySelector('span').textContent=a[i]?'✓':'○'})}}
+function mvNameCheck(root,draft,alive,saveDraft,onState){
+let checkSeq=0,checkTimer,checkController;const cache=new Map();
+function selectUsername(value){draft.username=value;saveDraft();const e=root.querySelector('#wiz-user');if(e)e.value=value;checkName()}
+function checkName(){const input=root.querySelector('#wiz-user'),state=root.querySelector('#wiz-name-state'),suggest=root.querySelector('#wiz-suggestions');if(!input)return;
+clearTimeout(checkTimer);checkController?.abort();const n=++checkSeq,v=input.value;draft.username=v;saveDraft();onState(null);suggest.replaceChildren();const rule=mvUsernameRule(v);state.className='';state.textContent='';
+if(!v)return;if(rule){state.className='bad';state.textContent=rule;return}
+const paint=r=>{onState(r.available);state.className=r.available?'good':'bad';state.textContent=r.available?'✓ @'+v+' is available':r.reason||'Username unavailable';suggest.replaceChildren();for(const x of r.suggestions||[]){const b=document.createElement('button');b.type='button';b.textContent='@'+x;b.onclick=()=>selectUsername(x);suggest.append(b)}};
+if(cache.has(v))return paint(cache.get(v));state.textContent='Checking availability…';checkTimer=setTimeout(async()=>{checkController=new AbortController();try{const r=await api('auth_user_check&u='+encodeURIComponent(v),null,null,checkController.signal);if(!alive()||n!==checkSeq||input.value!==v)return;cache.set(v,r);paint(r)}catch(e){if(alive()&&n===checkSeq){state.textContent=e.status===429?'Slow down a little…':'Could not check. We will confirm when you continue.'}}},150);
+}
+return {checkName,stop(){clearTimeout(checkTimer);checkSeq++;checkController?.abort()}};
+}
+async function mvSignupPhone(draft,current){
+ if(!draft.skip)return {phone:draft.phone,grant:draft.grant};
+ const {challenge}=await api('auth_otp_challenge',{purpose:'signup'});
+ const nonce=await mvAuthPow(challenge,current);
+ return {skip_phone:true,challenge,nonce};
+}
+function mvOptionalPhone(root,skip){
+ const b=document.createElement('button');
+ b.type='button';b.className='mv-auth-switch';b.textContent='Skip for now';
+ b.onclick=skip;root.querySelector('form').append(b);
+}

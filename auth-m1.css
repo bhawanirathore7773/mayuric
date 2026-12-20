@@ -4,3 +4,20 @@
 
 /* Shared authentication form primitives for login, wizard, admin and recovery. */
 .mv-auth-panel{min-width:0;overflow-wrap:anywhere}.mv-auth-form label>input:not([type=checkbox]){display:block;margin-top:6px}.mv-auth-form select,.mv-auth-form textarea{width:100%;min-width:0;min-height:48px;border:1px solid var(--bd);border-radius:14px;background:var(--bg2);color:var(--tx);font:inherit;font-size:16px;padding:12px}.mv-auth-form input[type=checkbox]{width:24px;min-height:24px;padding:0;vertical-align:middle;margin:0 8px 0 0;accent-color:var(--ac)}.mv-auth-shell :is(button,a,input,textarea,select):focus-visible{outline:2px solid var(--ac);outline-offset:3px}.mv-auth-shell button:disabled{opacity:.6;cursor:default}.mv-auth-shell button:not(.mv-auth-password button){min-height:44px}.mv-auth-shell [role=status]{overflow-wrap:anywhere}.mv-auth-panel section{min-width:0}.mv-auth-panel section h3{font-size:16px}.mv-auth-panel .mv-edit-section{padding:16px;margin-block:12px;border:1px solid var(--bd);border-radius:16px}.mv-auth-panel textarea{resize:vertical;max-width:100%}@media(max-width:360px){.mv-auth-shell{padding-inline:14px}.mv-auth-panel h1{font-size:26px}.mv-otp-group{gap:4px}.mv-auth-form .mv-otp-box{font-size:18px;min-height:48px}}@media(prefers-reduced-motion:reduce){.mv-auth-shell *{scroll-behavior:auto}}
+
+.mv-auth-shell{background:radial-gradient(ellipse at 50% -10%,#4653ed24,transparent 56%),var(--bg)}
+.mv-auth-brand{justify-content:center;flex-direction:column;margin:0 0 8px;gap:8px}
+.mv-auth-brand strong{font-size:35px;font-weight:830;letter-spacing:-1.7px}
+.mv-auth-brand .mv-auth-logo{border-radius:16px;box-shadow:0 9px 24px #3344dc30}
+.mv-auth-panel .mv-auth-brand+h1,.mv-auth-brand+h1+.mv-auth-sub{text-align:center}
+.mv-auth-panel .mv-auth-brand+h1{font-size:25px}
+.mv-auth-panel .mv-auth-sub{line-height:1.45}
+.mv-auth-panel h1+.mv-auth-sub{margin-top:-8px}
+.mv-auth-panel .mv-auth-submit,.mv-auth-panel .mv-auth-switch{min-height:44px;transition:transform .18s ease,opacity .18s ease}
+.mv-auth-panel .mv-auth-submit:active{transform:scale(.985)}
+.mv-auth-panel .mv-auth-error:empty{display:none}
+.mv-auth-panel .mv-auth-form:has(#wiz-phone){margin-top:0}
+.mv-wiz-panel{animation:mv-reply .21s ease-out}
+.mv-wiz-progress span{transition:background .24s}
+@media(prefers-reduced-motion:reduce){.mv-wiz-panel{animation:none}.mv-auth-panel button{transition:none!important}}
+
