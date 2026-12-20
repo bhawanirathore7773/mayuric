@@ -46,7 +46,7 @@ const account=me?.id,generation=authGeneration,app=mode==='attach'?$('#pane'):$(
 const marker=document.createElement('div');marker.className='empty';marker.setAttribute('role','status');marker.textContent='Loading verification…';app.replaceChildren(marker);
 const routeHash=location.hash;
 const current=()=>marker.isConnected&&account===me?.id&&generation===authGeneration&&(mode!=='attach'||location.hash===routeHash);
-if(!mvWizardModule)mvWizardModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-wizard.js?v=2';s.async=true;s.onload=()=>typeof mvRenderAuthWizard==='function'?resolve():reject(Error('Verification unavailable.'));s.onerror=()=>{s.remove();reject(Error('Could not load verification.'))};document.head.append(s)}).catch(e=>{mvWizardModule=null;throw e});
+if(!mvWizardModule)mvWizardModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-wizard.js?v=3';s.async=true;s.onload=()=>typeof mvRenderAuthWizard==='function'?resolve():reject(Error('Verification unavailable.'));s.onerror=()=>{s.remove();reject(Error('Could not load verification.'))};document.head.append(s)}).catch(e=>{mvWizardModule=null;throw e});
 mvWizardModule.then(()=>{if(current())mvRenderAuthWizard(mode,onClose)}).catch(e=>{if(current()){marker.textContent=e.message;const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='Retry';b.onclick=()=>mvAuthWizard(mode,onClose);marker.append(b);const back=document.createElement('button');back.type='button';back.textContent='Back';back.onclick=onClose??(()=>mode==='attach'?myProfile():authView('login'));marker.append(back)}});
 }
 

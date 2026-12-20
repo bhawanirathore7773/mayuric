@@ -85,3 +85,40 @@ test('home and profile routes open phone entry directly and return to their sour
   assert.deepEqual(calls,['attach',returnHash]);
  }
 });
+
+test('Add Phone sends and resends via the server unless the popup is selected',async()=>{
+ const code=source.slice(source.indexOf('async function sendCode('),source.indexOf('async function verify(code'));
+ const calls=[];
+ const context=vm.createContext({
+  policy:{phone_enabled:true,attach_enabled:true,msg91_widget:cfg},
+  attach:true,signup:false,otpLogin:false,purpose:'attach',
+  draft:{phone:'+919876543210'},useWidget:()=>true,
+  mvAuthPow:async()=> '123',render(){},message(){},setBusy(){},
+  mvLoadMsg91:async()=>calls.push(['load']),
+  mvMsg91Popup:async()=> 'header.payload.signature',
+  api:async(action,data)=>{
+   calls.push([action,data]);
+   if(action==='auth_otp_challenge')return {challenge:'challenge'};
+   if(action==='auth_otp_send')return {request_id:'req',resend_after:30,expires_in:300};
+   if(action==='auth_otp_verify')return {grant:'test-grant'};
+   assert.fail(action);
+  }
+ });
+ vm.runInContext(code,context);
+ for(let n=0;n<2;n++){
+  await context.sendCode(()=>true);
+  assert.equal(context.step,2);
+  assert.equal(context.draft.request,'req');
+  assert.equal(context.draft.grant,'');
+  assert.deepEqual(calls.map(call=>call[0]),['auth_otp_challenge','auth_otp_send']);
+  assert.equal(calls[1][1].purpose,'attach');
+  assert.equal(calls[1][1].widget_web,undefined);
+  calls.length=0;
+ }
+ await context.sendCode(()=>true,true);
+ assert.equal(calls[0][0],'load');
+ assert.equal(calls[2][1].widget_web,true);
+ assert.equal(calls[3][1].access_token,'header.payload.signature');
+ assert.equal(context.step,3);
+ assert.equal(context.draft.grant,'test-grant');
+});

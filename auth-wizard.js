@@ -64,10 +64,29 @@ const clearDraft=()=>{if(signup){try{sessionStorage.removeItem('mv-signup-draft-
 const cancel=()=>{seq++;clearInterval(timer);clearTimeout(checkTimer);abort?.abort();checkController?.abort();webotp?.abort();draft.password=draft.grant='';close()};
 function message(text,kind=''){const e=root.querySelector('#mv-wiz-status');if(e){e.textContent=text;e.className='mv-auth-error '+kind}}
 const masked=()=>'+91 ••••• ••'+draft.phone.slice(-3);
-function setBusy(v,label){busy=v;const b=root.querySelector('#mv-wiz-next'),back=root.querySelector('#mv-wiz-back');if(b){b.disabled=v;b.textContent=label||b.dataset.label}if(back)back.disabled=v;if(!v)countdown()}
+function setBusy(v,label){busy=v;const b=root.querySelector('#mv-wiz-next'),back=root.querySelector('#mv-wiz-back');if(b){b.disabled=v;b.textContent=label||b.dataset.label}if(back)back.disabled=v;countdown()}
 const useWidget=()=>Boolean(policy?.msg91_widget&&(signup||attach||otpLogin));
 async function action(fn,label){if(busy)return;const n=++seq;setBusy(true,label);message('');try{await fn(()=>alive()&&seq===n)}catch(e){if(alive()&&seq===n)message(e.message||'Something went wrong. Try again.')}finally{if(alive()&&seq===n)setBusy(false)}}
-function countdown(){if(!alive()){clearInterval(timer);return}const remaining=Math.max(0,Math.ceil((resendUntil-Date.now())/1000));const b=root.querySelector('#mv-wiz-resend');if(b){b.disabled=busy||remaining>0;b.textContent=remaining?'Resend code in '+remaining+'s':'Resend code'}else if(step===1&&useWidget()&&!busy){const next=root.querySelector('#mv-wiz-next');if(next){next.disabled=remaining>0;next.textContent=remaining?'Try again in '+remaining+'s':next.dataset.label}}}
+function countdown(){
+ if(!alive()){clearInterval(timer);return}
+ const remaining=Math.max(0,Math.ceil((resendUntil-Date.now())/1000));
+ const resend=root.querySelector('#mv-wiz-resend');
+ if(resend){
+  resend.disabled=busy||remaining>0;
+  resend.textContent=remaining?'Resend code in '+remaining+'s':'Resend code';
+ }
+ if(step!==1)return;
+ const popup=root.querySelector('#mv-wiz-popup');
+ if(popup){
+  popup.hidden=!useWidget();
+  popup.disabled=busy||remaining>0;
+ }
+ const next=root.querySelector('#mv-wiz-next');
+ if(next&&!busy){
+  next.disabled=remaining>0;
+  next.textContent=remaining?'Try again in '+remaining+'s':next.dataset.label;
+ }
+}
 function bindPassword(input){mvAuthToggle(input,root.querySelector('#mv-wiz-show'))}
 function passwordRules(v){return [v.length>=8&&new TextEncoder().encode(v).length<=72,/[a-z]/i.test(v)&&/[0-9]/.test(v),!['password123','password','12345678','qwerty123','admin123','welcome123','mayuric123','letmein123','iloveyou','123456789'].includes(v.toLowerCase())&&v.length>0,(!draft.username||!v.toLowerCase().includes(draft.username))&&(!draft.phone||!v.includes(draft.phone.slice(-10)))&&v.length>0]}
 function strength(v){const a=passwordRules(v),bar=root.querySelector('#mv-strength');if(bar){bar.value=a.filter(Boolean).length;root.querySelectorAll('[data-rule]').forEach((e,i)=>{e.classList.toggle('good',a[i]);e.querySelector('span').textContent=a[i]?'✓':'○'})}}
@@ -78,12 +97,25 @@ if(!v)return;if(rule){state.className='bad';state.textContent=rule;return}
 const paint=r=>{usernameAvailable=r.available;state.className=r.available?'good':'bad';state.textContent=r.available?'✓ @'+v+' is available':r.reason||'Username unavailable';suggest.replaceChildren();for(const x of r.suggestions||[]){const b=document.createElement('button');b.type='button';b.textContent='@'+x;b.onclick=()=>selectUsername(x);suggest.append(b)}};
 if(cache.has(v))return paint(cache.get(v));state.textContent='Checking availability…';checkTimer=setTimeout(async()=>{checkController=new AbortController();try{const r=await api('auth_user_check&u='+encodeURIComponent(v),null,null,checkController.signal);if(!alive()||n!==checkSeq||input.value!==v)return;cache.set(v,r);paint(r)}catch(e){if(alive()&&n===checkSeq){state.textContent=e.status===429?'Slow down a little…':'Could not check. We will confirm when you continue.'}}},150);
 }
-async function sendCode(current){
+async function sendCode(current,requestPopup=false){
 if(!policy?.phone_enabled||signup&&!policy.signup_enabled||attach&&!policy.attach_enabled||otpLogin&&!policy.msg91_widget?.login_enabled||!signup&&!attach&&!otpLogin&&!policy.reset_enabled)throw Error('This service is temporarily unavailable. Please try again later.');
+const widget=useWidget()&&(!attach||requestPopup);
+if(widget){
+ await mvLoadMsg91();
+ if(!current())return;
+}
 const c=await api('auth_otp_challenge',{purpose});if(!current())return;
 const nonce=await mvAuthPow(c.challenge,current);if(!current())return;
-const widget=useWidget();
-const r=await api('auth_otp_send',{purpose,phone:draft.phone,challenge:c.challenge,nonce,website:'',...(widget?{widget_web:true}:{})});if(!current())return;
+let r;
+try{
+ r=await api('auth_otp_send',{purpose,phone:draft.phone,challenge:c.challenge,nonce,website:'',...(widget?{widget_web:true}:{})});
+}catch(error){
+ if(current()&&error.status===429&&error.retryAfter>0){
+  resendUntil=Date.now()+Math.min(error.retryAfter,86400)*1000;
+ }
+ throw error;
+}
+if(!current())return;
 draft.request=r.request_id;draft.grant='';resendUntil=Date.now()+Number(r.resend_after||30)*1000;
 if(widget){
  const expires=Date.now()+Number(r.expires_in||300)*1000;
@@ -92,6 +124,11 @@ if(widget){
  popupOpen=true;
  try{
   token=await mvMsg91Popup(policy.msg91_widget,draft.phone,expires,current,t=>{if(current())message(t)});
+ }catch(error){
+  if(attach&&/Could not open/.test(error.message)){
+   throw Error('The popup could not open. Choose “Send code by SMS” when the timer ends.');
+  }
+  throw error;
  }finally{
   popupOpen=false;
  }
@@ -101,7 +138,7 @@ if(widget){
  if(otpLogin){await api('auth_widget_login',{phone:draft.phone,grant:draft.grant});if(current()){draft.grant='';broadcastAuthChange('login');await boot()}return}
  step=3;render();return;
 }
-step=2;render();message(r.message,'neutral');
+step=2;render();message(attach?'SMS requested. Enter the latest six-digit code.':r.message,'neutral');
 }
 async function verify(code,current){
 const r=await api('auth_otp_verify',{purpose,request_id:draft.request,code});if(!current())return;
@@ -113,7 +150,7 @@ function render(){
 if(!alive())return;busy=false;clearInterval(timer);clearTimeout(checkTimer);checkController?.abort();webotp?.abort();const total=signup?5:otpLogin?1:3,index=signup?step+1:step;
 const heading=step===0?'Choose a username':step===1?(signup?'Verify your phone':attach?'Add your phone':otpLogin?'Log in with OTP':'Find your account'):step===2?'Enter your code':step===3?(signup?'Tell us about yourself':attach?'Confirm your password':'Create a new password'):'Review and continue';
 const desc=step===0?'This is how people find you on Mayuric.':step===1?(signup?'We will verify your mobile number.':attach?'Enter the mobile number you want to add.':'Enter the full mobile number registered to the account.'):step===2?'Enter the code sent to '+masked()+'.':step===3?(signup?'A few details to personalize and protect your account.':attach?'Enter your current password to save the verified number.':'Choose a secure password.'): 'Review the policies before creating your account.';
-let body='',label=step===1?'Send code':step===2?'Verify code':step===4?'Create account':step===3&&!signup?(attach?'Verify and save phone':'Reset password'):'Continue';
+let body='',label=step===1?(attach?'Send code by SMS':'Send code'):step===2?'Verify code':step===4?'Create account':step===3&&!signup?(attach?'Verify and save phone':'Reset password'):'Continue';
 const pwMarkup='<label for="wiz-pass">'+(attach?'Current password':'Password')+'</label><div class="mv-auth-password"><input id="wiz-pass" name="password" type="password" autocomplete="'+(attach?'current-password':'new-password')+'" placeholder="'+(attach?'Your current password':'At least 8 characters')+'" required><button type="button" id="mv-wiz-show" aria-label="Show password" aria-pressed="false">Show</button></div>';
 const rulesMarkup='<meter id="mv-strength" min="0" max="4" value="0" aria-label="Password strength"></meter><div class="mv-password-rules">'+['8–72 bytes','Letters and numbers','Not a common password','Does not contain username or phone'].map((t,i)=>'<p data-rule="'+i+'"><span>○</span> '+t+'</p>').join('')+'</div>';
 if(step===0)body='<label for="wiz-user">Username</label><input id="wiz-user" aria-describedby="wiz-name-state" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="20" value="'+E(draft.username)+'" placeholder="Choose a username" required><p id="wiz-name-state" role="status" aria-live="polite"></p><div id="wiz-suggestions"></div>';
@@ -123,6 +160,15 @@ if(step===3)body=(signup?'<label for="wiz-name">Full name</label><input id="wiz-
 if(step===4)body='<div class="mv-wiz-consent"><p>We collect your account details, phone and date of birth to create and secure your account. Review the privacy notice for your rights and choices.</p><div id="wiz-policies"></div><label><input id="wiz-consent" type="checkbox" required> I accept the Terms and Community Guidelines and acknowledge the Privacy notice.</label></div>';
 root.innerHTML='<section class="mv-auth-panel mv-wiz-panel"><header class="mv-wiz-head"><button type="button" class="mv-edit-circle" id="mv-wiz-back" aria-label="Back">'+ic(BK)+'</button><strong>Mayuric</strong><small>Step '+Math.min(total,index)+' of '+total+'</small></header><div class="mv-wiz-progress" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="'+total+'" aria-valuenow="'+Math.min(total,index)+'">'+Array.from({length:total},(_,i)=>'<span class="'+(i<index?'on':'')+'"></span>').join('')+'</div><h1>'+heading+'</h1><p class="mv-auth-sub">'+desc+'</p><form class="mv-auth-form" id="mv-wiz-form">'+body+'<p class="mv-auth-error" id="mv-wiz-status" role="status" aria-live="polite"></p><button class="btn mv-auth-submit" id="mv-wiz-next" data-label="'+label+'" type="submit">'+label+'</button></form><button type="button" class="mv-auth-switch" id="mv-wiz-cancel">'+(attach?'Cancel':'Back to login')+'</button></section>';
 const q=s=>root.querySelector(s);
+if(attach&&step===1){
+ const popup=document.createElement('button');
+ popup.type='submit';
+ popup.id='mv-wiz-popup';
+ popup.className='mv-auth-switch';
+ popup.textContent='Use verification popup';
+ popup.hidden=!useWidget();
+ q('#mv-wiz-form').append(popup);
+}
 q('#mv-wiz-cancel').onclick=()=>{if(!busy||popupOpen)cancel()};
 q('#mv-wiz-back').onclick=()=>{if(busy)return;if(step===0||step===1&&!signup)return cancel();if(step===1)step=0;else if(step===2||step===3){draft.grant=draft.password='';step=1}else if(step===4){draft.password='';step=3}render()};
 if(step===0){const u=q('#wiz-user');u.oninput=()=>{u.value=u.value.replace(/[A-Z]/g,c=>c.toLowerCase());checkName()};if(u.value)checkName()}
@@ -137,7 +183,15 @@ if(step===3){const p=q('#wiz-pass');bindPassword(p);if(!attach){p.oninput=()=>st
 if(step===4){const p=q('#wiz-policies');for(const [k,v] of Object.entries(policy?.urls||{})){if(!v)continue;const a=document.createElement('a');a.href=v;a.target='_blank';a.rel='noopener noreferrer';a.textContent=({terms:'Terms',privacy:'Privacy notice',guidelines:'Community Guidelines'})[k];p.append(a)}}
 q('#mv-wiz-form').onsubmit=e=>{e.preventDefault();if(busy)return;
 if(step===0){const v=q('#wiz-user').value,rule=mvUsernameRule(v);if(rule||usernameAvailable===false)return message(rule||'Choose another username.');draft.username=v;saveDraft();step=1;render();return}
-if(step===1){if(useWidget()&&Date.now()<resendUntil)return;const v=q('#wiz-phone').value;if(!/^[6-9]\d{9}$/.test(v))return message('Enter a valid 10-digit Indian mobile number.');draft.phone='+91'+v;action(sendCode,'Preparing verification…');return}
+if(step===1){
+ if(Date.now()<resendUntil)return;
+ const v=q('#wiz-phone').value;
+ if(!/^[6-9]\d{9}$/.test(v))return message('Enter a valid 10-digit Indian mobile number.');
+ const popup=attach&&e.submitter?.id==='mv-wiz-popup';
+ draft.phone='+91'+v;
+ action(current=>sendCode(current,popup),attach&&!popup?'Sending SMS…':'Preparing verification…');
+ return;
+}
 if(step===2)return codeSubmit();
 if(step===3){const pw=q('#wiz-pass').value;if(!attach&&!passwordRules(pw).every(Boolean))return message('Complete the password requirements.');
 if(signup){draft.name=q('#wiz-name').value.trim();draft.dob=q('#wiz-dob').value;const d=new Date(draft.dob+'T00:00:00Z'),now=new Date(),min=policy?.min_age||18;let age=now.getUTCFullYear()-d.getUTCFullYear();if(now.getUTCMonth()<d.getUTCMonth()||now.getUTCMonth()===d.getUTCMonth()&&now.getUTCDate()<d.getUTCDate())age--;if(!draft.name||!Number.isFinite(age)||age<min)return message('Mayuric is currently available to people aged '+min+' and older.');draft.password=pw;saveDraft();step=4;render();return}

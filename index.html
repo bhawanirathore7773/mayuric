@@ -373,7 +373,7 @@ let mvAuthLoading=null,mvAuthViewSequence=0;
 function mvLoadAuth(){
  if(mvAuthLoading)return mvAuthLoading;
  const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=2';
- const script=document.createElement('script');script.src='auth-m1.js?v=16';script.async=true;
+ const script=document.createElement('script');script.src='auth-m1.js?v=17';script.async=true;
  const load=node=>new Promise((resolve,reject)=>{node.onload=resolve;node.onerror=()=>reject(Error('Could not load authentication. Try again.'));document.head.append(node)});
  mvAuthLoading=Promise.all([load(css),load(script)]).catch(e=>{css.remove();script.remove();mvAuthLoading=null;throw e});return mvAuthLoading;
 }
