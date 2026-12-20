@@ -1,6 +1,15 @@
 # MSG91 default OTP Widget — server-side setup (no deployment)
 
-## Dashboard
+## Mayuric widget assignments
+
+| Purpose | PHP constant | Widget ID | CAPTCHA | Invisible OTP |
+| --- | --- | --- | --- | --- |
+| Browser popup for signup, Add phone and OTP login | `MV_AUTH_MSG91_WEB_WIDGET_ID` | `366c73676c6a383131363435` | On | Off |
+| Server API for Forgot Password | `MV_AUTH_MSG91_WIDGET_ID` | `366c74654b5a323135353833` | Off | Off |
+
+Set both constants in the protected config.php. Keep MSG91_AUTHKEY and MSG91_TOKEN_AUTH in the private environment. Remove any stale MSG91_WEB_WIDGET_ID override from environment.php, since it takes priority over the web constant. To test a reset, use a new code requested for an account that already has a verified phone. The public auth_config endpoint reports only the browser widget ID.
+
+## Server widget dashboard
 Use an OTP Widget configured with **Mobile Number**, SMS primary channel, MSG91 default sender/template/routing, 6 digits, five-minute expiry, resend at least 30 seconds, maximum attempts at most five where supported. Disable provider CAPTCHA and invisible OTP for server-side Widget API compatibility; Mayuric still enforces its own proof-of-work. Do not enable Magic Link, email or alternate delivery in this phone-only integration. MSG91 documents its default configuration as not requiring customer-owned DLT registration; custom templates use a different billing path. Confirm provider KYC, permitted use, country coverage, subscription credits and charges. The free subscription does not promise unlimited free SMS.
 
 Copy the Widget ID from widget details/integration. Create an Authkey authorized for the Widget APIs; restrict it to verified Hostinger outbound IP addresses. Never share the key, include it in JS, commit it, or upload test logs. No tokenAuth or front-end SDK is required.
@@ -19,7 +28,7 @@ Merge, do not duplicate or overwrite the existing database/config/key values. Se
     define('MV_AUTH_PHONE_ENABLED', true);
     define('MV_AUTH_SMS_PROVIDER', 'msg91_widget');
     define('MV_AUTH_MSG91_KEY', 'YOUR_SERVER_AUTHKEY');
-    define('MV_AUTH_MSG91_WIDGET_ID', 'YOUR_WIDGET_ID');
+    define('MV_AUTH_MSG91_WIDGET_ID', '366c74654b5a323135353833');
     define('MV_AUTH_MASTER_KEY', 'YOUR_EXISTING_64_HEX_KEY');
     define('MV_AUTH_RECOVERY_ENABLED', false);
 
@@ -34,19 +43,19 @@ Test staging with a real controlled phone: signup, wrong OTP, resend, expiry, fo
 ## Optional default Web SDK popup (new)
 Mayuric's website is a plain HTML/JavaScript PHP PWA, not React. The optional popup is used for new signup and logged-in phone attachment, and (only with a separate opt-in) OTP login for an existing verified phone. Password login, forgot password, lost-phone recovery and native clients keep their existing server-controlled OTP transport. No webhook is required; skip the deprecated Webhook screen and leave User Existence Validation unset for signup.
   
-1. In MSG91 > OTP > Widgets, select the web widget `366c74654b5a323135353833`. Mobile number only; India only; SMS primary; select MSG91's default SMS template (availability, account verification and credits depend on MSG91). Use six digits, limited resend/attempts, CAPTCHA enabled, no demo credentials, no magic link, no invisible OTP. Configure allowed web origins/domains in the widget/token dashboard where available. Use a separate server-API widget for reset/recovery if the provider requires CAPTCHA off for server API calls. Do not disable the web widget CAPTCHA to accommodate the server route.
+1. In MSG91 > OTP > Widgets, select the web widget `366c73676c6a383131363435`. Use mobile numbers with India enabled and an active delivery channel. Use six digits, limited resend/attempts, CAPTCHA enabled, no demo credentials, no magic link, no invisible OTP. Configure allowed web origins/domains in the widget/token dashboard where available. Use the separate server widget listed above for password reset.
 2. In OTP > Tokens create or select a **widget token** and restrict its allowed domain to the site's exact HTTPS hostname if your account supports this. This is the value of `MSG91_TOKEN_AUTH`; it is intentionally public and not the secret account Authkey. Never use an Authkey in its place.
-3. Rotate any account Authkey that appeared in chat/screenshots; use a replacement with least privilege and verified Hostinger outbound IP restrictions. Set `MSG91_AUTHKEY`, `MSG91_WEB_WIDGET_ID=366c74654b5a323135353833`, and `MSG91_TOKEN_AUTH` in the running PHP environment. Use the widget token paired with the new widget. The web widget env setting takes precedence over `MV_AUTH_MSG91_WEB_WIDGET_ID`. PHP reads the env via getenv; .env.example is illustrative, not an automatically loaded dotenv file.
-4. Merge these settings into the **existing protected** config.php (keep DB settings, encryption keys, consent URLs and existing server widget settings):
+3. Rotate any account Authkey that appeared in chat/screenshots; use a replacement with least privilege and verified Hostinger outbound IP restrictions. Set `MSG91_AUTHKEY` and `MSG91_TOKEN_AUTH` in the running PHP environment. Use the widget token paired with the browser widget. PHP reads the env via getenv; .env.example is illustrative, not an automatically loaded dotenv file.
+4. Merge these settings into the **existing protected** config.php (keep DB settings, encryption keys, and consent URLs):
    
        define('MV_AUTH_PHONE_ENABLED', true);
        define('MV_AUTH_SMS_PROVIDER', 'msg91_widget');
-       // Preserve existing server-side widget ID if you have one.
-       define('MV_AUTH_MSG91_WIDGET_ID', 'YOUR_SERVER_API_WIDGET_ID');
-       define('MV_AUTH_MSG91_WEB_WIDGET_ID', '366c74654b5a323135353833');
+       // Use the server API widget for resets.
+       define('MV_AUTH_MSG91_WIDGET_ID', '366c74654b5a323135353833');
+       define('MV_AUTH_MSG91_WEB_WIDGET_ID', '366c73676c6a383131363435');
        define('MV_AUTH_WEB_OTP_LOGIN', true); // optional; false keeps password-only login
    
-   If the same widget supports both the browser CAPTCHA and authenticated server APIs, both IDs may be the supplied ID. Verify this on staging; do not turn off CAPTCHA on the public widget merely to make backend sends work. Legacy MV_AUTH_MSG91_KEY remains compatible for the previous server-only transport, but the web SDK requires MSG91_AUTHKEY from the environment. Do not expose the key via phpinfo or debug logs.
+   Legacy MV_AUTH_MSG91_KEY remains compatible for the previous server-only transport, but the web SDK requires MSG91_AUTHKEY from the environment. Do not expose the key via phpinfo or debug logs.
 5. Hostinger shared PHP hosting without a process-env dashboard: create a private directory **outside** public_html (e.g. /home/uYOURID/domains/YOURDOMAIN/private), mode 0700, with separate files msg91-authkey and msg91-token-auth, mode 0600. Use File Manager or SSH to paste the rotated server key and widget token into the respective private files (one line each). At the top of existing protected config.php, before the auth code is loaded, optionally bootstrap the PHP process variables:
    
        $msg91Private = dirname(__DIR__).'/private';
