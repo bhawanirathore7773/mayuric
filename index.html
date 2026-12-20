@@ -373,7 +373,7 @@ let mvAuthLoading=null,mvAuthViewSequence=0;
 function mvLoadAuth(){
  if(mvAuthLoading)return mvAuthLoading;
  const css=document.createElement('link');css.rel='stylesheet';css.href='auth-m1.css?v=2';
- const script=document.createElement('script');script.src='auth-m1.js?v=14';script.async=true;
+ const script=document.createElement('script');script.src='auth-m1.js?v=15';script.async=true;
  const load=node=>new Promise((resolve,reject)=>{node.onload=resolve;node.onerror=()=>reject(Error('Could not load authentication. Try again.'));document.head.append(node)});
  mvAuthLoading=Promise.all([load(css),load(script)]).catch(e=>{css.remove();script.remove();mvAuthLoading=null;throw e});return mvAuthLoading;
 }
@@ -386,9 +386,25 @@ function mvOpenDevices(){
  const account=me?.id,generation=authGeneration,k=rt;
  mvLoadAuth().then(()=>{if(me?.id===account&&generation===authGeneration&&rt===k&&$('#mv-device-list'))mvDeviceView()}).catch(e=>toast(e.message));
 }
-function mvOpenPhoneAttach(){
- const account=me?.id,generation=authGeneration,k=rt;
- mvLoadAuth().then(()=>{if(me?.id===account&&generation===authGeneration&&rt===k&&$('#mv-phone-attach'))mvAuthWizard('attach')}).catch(e=>toast(e.message));
+function mvOpenPhoneAttach(source){
+ const account=me?.id,generation=authGeneration,ticket=rt;
+ const routeHash=location.hash;
+ const returnHash=source==='home'?'#/home':'#/edit/security';
+ const close=()=>{
+  if(me?.id===account&&generation===authGeneration&&location.hash===routeHash)location.replace(returnHash);
+ };
+ if(!account||!me.phone_available||me.phone_verified){close();return}
+ const pane=$('#pane');
+ pane.innerHTML='<div class="empty" role="status">Loading phone verification…</div>';
+ const current=()=>me?.id===account&&generation===authGeneration&&rt===ticket&&location.hash===routeHash;
+ mvLoadAuth().then(()=>{
+  if(current())mvAuthWizard('attach',close);
+ }).catch(e=>{
+  if(!current())return;
+  pane.innerHTML='<div class="empty"><p>'+E(e.message)+'</p><button type="button" class="btn" id="mv-phone-retry">Retry</button><button type="button" class="mv-auth-switch" id="mv-phone-back">Back</button></div>';
+  $('#mv-phone-retry').onclick=()=>mvOpenPhoneAttach(source);
+  $('#mv-phone-back').onclick=close;
+ });
 }
 function shell(){
  $('#app').innerHTML='<div class="shell"><nav id="nav"></nav><section class="list" id="list"></section><section class="pane" id="pane"></section></div>';
@@ -400,7 +416,7 @@ function mvLegacyPhoneNudge(){
  const el=document.createElement('aside');el.id='mv-phone-nudge';el.className='mv-phone-nudge';el.setAttribute('aria-label','Secure your account');
  el.innerHTML='<div><b>Secure your account</b><small>Add a phone number so you can recover your account.</small></div><button type="button" data-add-phone>Add phone</button><button type="button" data-dismiss-phone aria-label="Dismiss">×</button>';
  const dismiss=()=>{try{sessionStorage.setItem(key,'1')}catch{}el.remove()};
- el.querySelector('[data-dismiss-phone]').onclick=dismiss;el.querySelector('[data-add-phone]').onclick=()=>{dismiss();if(me?.id===account)location.hash='#/edit/security'};
+ el.querySelector('[data-dismiss-phone]').onclick=dismiss;el.querySelector('[data-add-phone]').onclick=()=>{dismiss();if(me?.id===account)location.hash='#/edit/phone/home'};
  const tray=$('#list .tray');if(lm==='home'&&tray)tray.after(el);
 }
 function renderNav(tab=curTab){
@@ -421,7 +437,7 @@ function route(){
  lm=v==='reqs'?'reqs':tab==='home'?'home':tab==='alerts'?'alerts':tab==='search'?'search':'inbox';
  renderNav(tab);
  if(lm==='home')loadHome();else if(lm==='alerts'){alSig='';loadAlerts()}else if(lm==='reqs')loadReqs();else if(lm==='search')searchList();else loadInbox();
- if(v==='chat'||v==='locked-chat')openChat(x);else if(v==='dm')dmOpen(x);else if(v==='u')profile(x);else if(v==='me')profile(me.username);else if(v==='edit'){myProfile();if(x==='devices')mvOpenDevices();if(x==='status')mvLoadAuth().then(()=>{if(location.hash==='#/edit/status'&&me)mvStatusView(false)}).catch(e=>toast(e.message))}else if(v==='lists')listsView(x,y);else if(v==='blocked')blockedView();else if(v==='g')openGroup(x);else if(v==='ginfo')groupInfo(x);else if(v==='join')joinView(x);
+ if(v==='chat'||v==='locked-chat')openChat(x);else if(v==='dm')dmOpen(x);else if(v==='u')profile(x);else if(v==='me')profile(me.username);else if(v==='edit'&&x==='phone')mvOpenPhoneAttach(y);else if(v==='edit'){myProfile();if(x==='devices')mvOpenDevices();if(x==='status')mvLoadAuth().then(()=>{if(location.hash==='#/edit/status'&&me)mvStatusView(false)}).catch(e=>toast(e.message))}else if(v==='lists')listsView(x,y);else if(v==='blocked')blockedView();else if(v==='g')openGroup(x);else if(v==='ginfo')groupInfo(x);else if(v==='join')joinView(x);
  else $('#pane').innerHTML='<div class="empty">Pick a chat, or search for people to start talking</div>'}
 async function loadInbox(){
  if(inbox.length)drawInbox();else{inbSig='';$('#list').innerHTML=INBH+sk(5)}
@@ -479,14 +495,14 @@ function myProfile(draft=null){
  '<section class="mv-edit-section" aria-labelledby="mv-info-title"><div class="mv-edit-section-heading"><h2 id="mv-info-title">Profile information</h2><p>Manage how people see you on Mayuric.</p></div>'+
  '<button type="button" class="mv-username-row" id="editusername"><span class="mv-edit-row-symbol" aria-hidden="true">@</span><span class="mv-edit-row-text"><span class="mv-edit-row-label">Username</span><strong>@'+E(me.username)+'</strong><span class="mv-edit-row-hint">Tap to change your username</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></button>'+
  '<form id="mv-profile-form" class="mv-edit-form"><label for="pn" class="mv-edit-label">Name</label><input id="pn" class="mv-edit-input" value="'+E(draft?.name??me.name)+'" maxlength="40" autocomplete="name" placeholder="Enter your name" required><label for="pb" class="mv-edit-label">Bio <span id="pc" class="mv-edit-count"></span></label><textarea id="pb" class="mv-edit-input" maxlength="150" rows="3" placeholder="Tell people a little about yourself">'+E(draft?.bio??me.bio)+'</textarea><p class="mv-edit-help">Your name and bio appear on your profile.</p><button type="submit" class="mv-edit-primary" id="ps" disabled>Save profile</button><p id="mv-profile-status" class="mv-edit-status" role="status" aria-live="polite"></p></form></section>'+
- '<section class="mv-edit-section mv-edit-security" aria-labelledby="mv-security-title"><div class="mv-edit-section-heading"><h2 id="mv-security-title">Account security</h2><p>Manage your account password and devices.</p></div><a class="mv-username-row" href="#/edit/status"><span class="mv-edit-row-text"><span class="mv-edit-row-label">Account status</span><span class="mv-edit-row-hint">Review restrictions and account access</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></a><button type="button" class="mv-username-row" id="mv-device-list"><span class="mv-edit-row-text"><span class="mv-edit-row-label">Where you are logged in</span><span class="mv-edit-row-hint">Review and sign out devices</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></button>'+(me.phone_available?'<button type="button" class="mv-username-row" id="mv-phone-attach" '+(me.phone_verified?'disabled':'')+'><span class="mv-edit-row-text"><span class="mv-edit-row-label">'+(me.phone_verified?'Verified phone':'Secure your account — add a phone number')+'</span><span class="mv-edit-row-hint">'+(me.phone_verified?'Phone verification complete':'Use your mobile number for account recovery')+'</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></button>':'')+'<details class="mv-edit-password"><summary><span class="mv-edit-row-text"><span class="mv-edit-row-label">Change password</span><span class="mv-edit-row-hint">Keep your account secure</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></summary><form id="mv-password-form" class="mv-edit-form"><label class="mv-edit-label" for="o">Current password</label><input class="mv-edit-input" id="o" type="password" autocomplete="current-password" placeholder="Enter current password" required><label class="mv-edit-label" for="n">New password</label><input class="mv-edit-input" id="n" type="password" autocomplete="new-password" placeholder="At least 8 characters" minlength="8" required><button type="submit" class="mv-edit-secondary" id="pw" disabled>Update password</button><p id="mv-password-status" class="mv-edit-status" role="status" aria-live="polite"></p></form></details></section></div></section>';
+ '<section class="mv-edit-section mv-edit-security" aria-labelledby="mv-security-title"><div class="mv-edit-section-heading"><h2 id="mv-security-title">Account security</h2><p>Manage your account password and devices.</p></div><a class="mv-username-row" href="#/edit/status"><span class="mv-edit-row-text"><span class="mv-edit-row-label">Account status</span><span class="mv-edit-row-hint">Review restrictions and account access</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></a><button type="button" class="mv-username-row" id="mv-device-list"><span class="mv-edit-row-text"><span class="mv-edit-row-label">Where you are logged in</span><span class="mv-edit-row-hint">Review and sign out devices</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></button>'+(me.phone_available?'<button type="button" class="mv-username-row" id="mv-phone-attach" '+(me.phone_verified?'disabled':'')+'><span class="mv-edit-row-text"><span class="mv-edit-row-label">'+(me.phone_verified?'Verified phone':'Add phone number')+'</span><span class="mv-edit-row-hint">'+(me.phone_verified?'Phone verification complete':'Use your mobile number for account recovery')+'</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></button>':'')+'<details class="mv-edit-password"><summary><span class="mv-edit-row-text"><span class="mv-edit-row-label">Change password</span><span class="mv-edit-row-hint">Keep your account secure</span></span><span class="mv-edit-row-chevron">'+ic(mvEditChevron)+'</span></summary><form id="mv-password-form" class="mv-edit-form"><label class="mv-edit-label" for="o">Current password</label><input class="mv-edit-input" id="o" type="password" autocomplete="current-password" placeholder="Enter current password" required><label class="mv-edit-label" for="n">New password</label><input class="mv-edit-input" id="n" type="password" autocomplete="new-password" placeholder="At least 8 characters" minlength="8" required><button type="submit" class="mv-edit-secondary" id="pw" disabled>Update password</button><p id="mv-password-status" class="mv-edit-status" role="status" aria-live="polite"></p></form></details></section></div></section>';
  const pn=$('#pn'),pb=$('#pb'),pc=$('#pc'),ps=$('#ps'),status=$('#mv-profile-status'),form=$('#mv-profile-form');
  const alive=()=>rt===k&&me?.id===account&&generation===authGeneration&&form.isConnected;
  let saving=false,pwBusy=false;
  const refresh=()=>{pc.textContent=pb.value.length+' / 150';const changed=pn.value.trim()!==String(me.name??'')||pb.value.trim()!==String(me.bio??'');ps.disabled=saving||!changed||!pn.value.trim()};
  pn.addEventListener('input',()=>{status.textContent='';refresh()});pb.addEventListener('input',()=>{status.textContent='';refresh()});refresh();
  $('#editusername').onclick=()=>{if(!saving&&!pwBusy)editUsername({name:pn.value,bio:pb.value})};$('#mv-device-list').onclick=()=>{if(!saving&&!pwBusy)mvOpenDevices()};
- const attachBtn=$('#mv-phone-attach');if(attachBtn&&!me.phone_verified)attachBtn.onclick=()=>{if(!saving&&!pwBusy)mvOpenPhoneAttach()};if(location.hash==='#/edit/security')requestAnimationFrame(()=>$('#mv-security-title')?.scrollIntoView({block:'start'}));
+ const attachBtn=$('#mv-phone-attach');if(attachBtn&&!me.phone_verified)attachBtn.onclick=()=>{if(!saving&&!pwBusy)location.hash='#/edit/phone'};if(location.hash==='#/edit/security')requestAnimationFrame(()=>$('#mv-security-title')?.scrollIntoView({block:'start'}));
  $('#mv-photo-button').onclick=$('#mv-photo-action').onclick=()=>$('#pf').click();
  $('#pf').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)cropProfilePhoto(f)};
  form.onsubmit=async e=>{e.preventDefault();if(ps.disabled||saving)return;const name=pn.value.trim(),bio=pb.value.trim();saving=true;ps.textContent='Saving…';refresh();status.textContent='';

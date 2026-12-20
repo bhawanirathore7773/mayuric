@@ -26,12 +26,13 @@ for(let j=0;j<hashes.length;j++){const a=new Uint8Array(hashes[j]);if(a[0]===0&&
 throw Error('Could not complete security check. Please retry.');
 }
 let mvWizardModule;
-function mvAuthWizard(mode){
+function mvAuthWizard(mode,onClose){
 const account=me?.id,generation=authGeneration,app=mode==='attach'?$('#pane'):$('#app');if(!app)return;
 const marker=document.createElement('div');marker.className='empty';marker.setAttribute('role','status');marker.textContent='Loading verification…';app.replaceChildren(marker);
-const current=()=>marker.isConnected&&account===me?.id&&generation===authGeneration;
-if(!mvWizardModule)mvWizardModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-wizard.js?v=1';s.async=true;s.onload=()=>typeof mvRenderAuthWizard==='function'?resolve():reject(Error('Verification unavailable.'));s.onerror=()=>{s.remove();reject(Error('Could not load verification.'))};document.head.append(s)}).catch(e=>{mvWizardModule=null;throw e});
-mvWizardModule.then(()=>{if(current())mvRenderAuthWizard(mode)}).catch(e=>{if(current()){marker.textContent=e.message;const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='Retry';b.onclick=()=>mvAuthWizard(mode);marker.append(b);const back=document.createElement('button');back.type='button';back.textContent='Back';back.onclick=()=>mode==='attach'?myProfile():authView('login');marker.append(back)}});
+const routeHash=location.hash;
+const current=()=>marker.isConnected&&account===me?.id&&generation===authGeneration&&(mode!=='attach'||location.hash===routeHash);
+if(!mvWizardModule)mvWizardModule=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='auth-wizard.js?v=2';s.async=true;s.onload=()=>typeof mvRenderAuthWizard==='function'?resolve():reject(Error('Verification unavailable.'));s.onerror=()=>{s.remove();reject(Error('Could not load verification.'))};document.head.append(s)}).catch(e=>{mvWizardModule=null;throw e});
+mvWizardModule.then(()=>{if(current())mvRenderAuthWizard(mode,onClose)}).catch(e=>{if(current()){marker.textContent=e.message;const b=document.createElement('button');b.type='button';b.className='btn';b.textContent='Retry';b.onclick=()=>mvAuthWizard(mode,onClose);marker.append(b);const back=document.createElement('button');back.type='button';back.textContent='Back';back.onclick=onClose??(()=>mode==='attach'?myProfile():authView('login'));marker.append(back)}});
 }
 
 
