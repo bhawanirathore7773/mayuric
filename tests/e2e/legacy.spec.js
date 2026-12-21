@@ -421,3 +421,18 @@ test('story canvas text closes on outside tap and reopens on text tap',async({pa
  const transform=await page.evaluate(()=>{const canvas=document.querySelector('#scomp'),layer=document.querySelector('#stx'),b=layer.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2;canvas.setPointerCapture=()=>{};const event=(target,type,id,px,py)=>target.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:id,pointerType:'touch',button:0,clientX:px,clientY:py}));event(layer,'pointerdown',1,x,y);event(canvas,'pointerdown',2,x+80,y);event(canvas,'pointermove',2,x,y+100);const before=layer.style.transform,left=layer.style.left;event(canvas,'pointerup',1,x,y);event(canvas,'pointermove',2,x+20,y+100);const after=layer.style.transform,moved=layer.style.left;event(canvas,'pointerup',2,x+20,y+100);return {before,after,left,moved}});expect(transform.before).toContain('rotate(90deg)');expect(transform.after).toBe(transform.before);expect(transform.moved).not.toBe(transform.left);
  const stored=await json(ctx,'s_post',{multipart:{kind:'txt',text:'Layout rotation fixture',ment:JSON.stringify(['e2e_follower']),layout:JSON.stringify({tr:90,mr:-45,sr:181,pr:'invalid',mentions:{e2e_follower:{x:22,y:40,s:9,r:-45},e2e_outsider:{x:66}}})}});try{const story=(await json(ctx,'s_user',{params:{u:'e2e_owner'}})).stories.find(s=>s.id===stored.id);expect(story.layout.tr).toBe(90);expect(story.layout.mr).toBe(-45);expect(story.layout.sr).toBe(180);expect(story.layout.pr).toBe(0);expect(story.layout.mentions.e2e_follower).toEqual({x:22,y:40,s:3,r:-45});expect(story.layout.mentions.e2e_outsider).toBeUndefined()}finally{await call(ctx,'s_del',{data:{id:stored.id}})}
 });
+
+test('a repeat sign-in from the same browser does not duplicate the security alert',async({browser})=>{
+ const a=await fresh(browser),other=await browser.newContext({baseURL:base});
+ const alerts=async()=> (await json(a.c,'system_notifs')).items.filter(n=>n.type==='login_new');
+ try{
+  expect(await alerts()).toHaveLength(1);
+  await call(a.c,'logout',{data:{}});
+  await call(a.c,'login',{data:{username:a.username,password}});
+  expect(await alerts()).toHaveLength(1);
+  await call(other,'login',{data:{username:a.username,password}});
+  const rows=await alerts();expect(rows).toHaveLength(2);
+  await call(a.c,'notif_read',{data:{id:rows[0].id}});
+  expect((await alerts()).filter(n=>!Number(n.r))).toHaveLength(1)
+ }finally{await a.c.close();await other.close()}
+});

@@ -439,3 +439,149 @@ window.MVSocial=(()=>{
  }
  return {chat,guest,share,expire}
 })();
+
+/* Sign-in rows keep both security actions and acknowledge only what was viewed. */
+function signinRow(n){
+ const review=ic('<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/>');
+ const safe=ic('<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="M12 7v5m0 3h.01"/>');
+ const id=E(String(n.id));
+ return '<article class="mv-signin'+(n.r?'':' unr')+'" data-signin="'+id+'"><a href="#/edit/devices" aria-label="Review devices">'+review+'<span>New sign-in <small>'+E(rtm(n.t))+'</small><br><em>Review devices</em></span></a><a href="#/edit/devices/secure" title="Wasn’t me" aria-label="Wasn’t me">'+safe+'</a>'+(!n.r?'<button aria-label="Mark as read" title="Mark as read">'+ic('<path d="m5 12 4 4L19 6"/>')+'</button>':'')+'</article>'
+}
+let signinObserver,signinTimeouts=new Map(),signinRequests=new Set();
+function stopSigninWatch(){
+ signinObserver?.disconnect();signinTimeouts.forEach(clearTimeout);signinTimeouts.clear()
+}
+window.addEventListener('hashchange',()=>{if(location.hash!=='#/alerts')stopSigninWatch()});
+function historyAlerts(){
+ stopSigninWatch();
+ const owner=me?.id,gen=authGeneration,list=$('#list');
+ async function mark(el){
+  const id=el.dataset.signin,key=owner+'-'+id;
+  if(!el.isConnected||!el.classList.contains('unr')||me?.id!==owner||gen!==authGeneration||signinRequests.has(key))return;
+  signinRequests.add(key);
+  try{
+   const r=await api('notif_read',{id});
+   if(owner!==me?.id||gen!==authGeneration)return;
+   for(const n of notifs)if(String(n.id)===id){n.r=1;n.new=false;newIds.delete(n.id)}
+   el.classList.remove('unr');el.querySelector('button')?.remove();
+   if(Number.isFinite(+r.nu)){nu=+r.nu;renderNav()}
+  }catch{if(el.isConnected)toast('Could not mark this alert read. Tap the check to retry.')}
+  finally{signinRequests.delete(key)}
+ }
+ if('IntersectionObserver' in window)signinObserver=new IntersectionObserver(entries=>{
+  for(const {target,intersectionRatio} of entries){
+   clearTimeout(signinTimeouts.get(target));signinTimeouts.delete(target);
+   if(intersectionRatio>=.8)signinTimeouts.set(target,setTimeout(()=>{
+    if(!document.hidden&&lm==='alerts'&&!document.querySelector('dialog[open]'))mark(target)
+   },1400))
+  }
+ },{root:list,threshold:.8});
+ list.querySelectorAll('.mv-signin.unr').forEach(el=>{el.onclick=()=>mark(el);signinObserver?.observe(el)})
+}
+
+/* Only files chosen by the user enter this temporary gallery. */
+function chatGallery(group){
+ const owner=me?.id,gen=authGeneration,thread=group?gcur:peer;
+ if(!thread||document.querySelector('.mv-send-gallery'))return;
+ const active=()=>owner===me?.id&&gen===authGeneration&&thread===(group?gcur:peer);
+ const box=document.createElement('dialog'),max=group||peer.can!=='first'?6:1;
+ box.className='mv-send-gallery';box.setAttribute('aria-label','Choose photos');
+ box.innerHTML='<header><button aria-label="Close">×</button><strong>Photos</strong><button class="mv-add-files">Gallery</button></header><input hidden type="file" accept="image/*" multiple><input hidden type="file" accept="image/*" capture="environment"><div class="mv-send-grid"><button aria-label="Take a photo">'+ic(CAM)+'</button><button aria-label="Choose from gallery">'+ic(IMG)+'</button></div><p role="status"></p><footer><span></span><button class="btn">Send</button></footer>';
+ const q=s=>box.querySelector(s),grid=q('.mv-send-grid'),picker=q('input'),cam=q('[capture]'),send=q('footer button'),choices=[],pool=[];
+ picker.multiple=max>1;
+ function clean(){
+  window.removeEventListener('hashchange',clean);window.removeEventListener('storage',check);
+  pool.forEach(x=>URL.revokeObjectURL(x.url));pool.length=0;box.close();box.remove()
+ }
+ function check(){if(!active())clean()}
+ function update(){
+  pool.forEach(x=>{const i=choices.indexOf(x);x.b.setAttribute('aria-pressed',String(i>=0));x.badge.textContent=i>=0?String(i+1):''});
+  q('footer span').textContent=choices.length+' of '+max+' selected';
+  send.disabled=!choices.length
+ }
+ function choose(input){
+  const files=[...input.files];input.value='';if(!active())return clean();
+  const status=q('p');status.textContent='';
+  for(const file of files){
+   if(pool.length>=24){status.textContent='Preview up to 24 photos at a time.';break}
+   if(!/^image\//.test(file.type)||file.size>30000000){status.textContent='Choose photos up to 30 MB.';continue}
+   const b=document.createElement('button'),badge=document.createElement('span'),im=new Image(),url=URL.createObjectURL(file),x={file,b,badge,url};
+   b.setAttribute('aria-label','Photo '+(pool.length+1));im.alt='';im.src=url;
+   im.onerror=()=>{if(!box.isConnected)return;const i=choices.indexOf(x);if(i>=0)choices.splice(i,1);b.disabled=true;status.textContent='Choose a supported image.';update()};
+   b.append(im,badge);grid.append(b);pool.push(x);
+   if(choices.length<max)choices.push(x);else status.textContent='Select up to '+max+' at once.';
+   b.onclick=()=>{
+    const i=choices.indexOf(x);
+    if(i>=0)choices.splice(i,1);
+    else if(choices.length<max)choices.push(x);
+    else if(max===1)choices.splice(0,1,x);
+    else return status.textContent='Deselect a photo to choose another.';
+    status.textContent='';update()
+   }
+  }
+  update()
+ }
+ send.onclick=async()=>{
+  if(!active()||!choices.length)return;
+  send.disabled=true;
+  const album=choices.length>1?newStoryPublishAttempt().split(':')[1]:null;
+  const files=choices.map(x=>x.file);clean();
+  for(const file of files){
+   if(!active())return;
+   if(group)await gsendImg(file,album);else sendImg(file,album)
+  }
+ };
+ document.body.append(box);box.showModal();update();
+ q('header button').onclick=clean;box.oncancel=e=>{if(e.target!==box)return;e.preventDefault();clean()};
+ q('.mv-add-files').onclick=grid.children[1].onclick=()=>picker.click();
+ grid.firstChild.onclick=()=>cam.click();
+ picker.onchange=()=>choose(picker);cam.onchange=()=>choose(cam);
+ window.addEventListener('hashchange',clean);window.addEventListener('storage',check);
+ if(chatPrivateRoute)box.addEventListener('focusin',check);
+ picker.click()
+}
+
+// Keep individual message records for retries, replies, moderation and media permissions.
+function photoAlbums(rows,group=false){
+ let chunk=[];
+ function flush(){
+  if(!chunk.length)return;
+  const batch=chunk;chunk=[];
+  const first=batch[0].el;
+  if(batch.length===1)return reset(first);
+  const key=batch.map(m=>m.id||m.pre).join(':');
+  const old=first.querySelector('.mv-album');
+  if(old&&old.dataset.items===key){first.classList.add('mv-album-owner');batch.slice(1).forEach(m=>m.el.classList.add('mv-album-rest'));return}
+  reset(first);first.classList.add('mv-album-owner');
+  const box=document.createElement('div');box.className='mv-album';box.dataset.items=key;box.dataset.count=batch.length;
+  const src=m=>m.pre||'api.php?a=img&f='+IM.exec(m.body)[1];
+  batch.forEach((m,i)=>{
+   if(i){reset(m.el);m.el.classList.add('mv-album-rest')}
+   if(i>=4)return;
+   const tile=document.createElement('button'),photo=new Image();photo.src=src(m);photo.alt='';
+   tile.setAttribute('aria-label','Open photo '+(i+1)+' of '+batch.length);
+   tile.append(photo);
+   if(i===3&&batch.length>4){const count=document.createElement('span');count.textContent='+'+(batch.length-4);tile.append(count)}
+   tile.onclick=e=>{
+    e.stopPropagation();
+    if(batch.some(x=>!x.el?.isConnected||x.d||x.fail))return;
+    viewer(batch.map(x=>({src:src(x),title:x.s==me.id?'You':(group?x.sn:peer.name),sub:fdate(x.t),m:!group&&x.id?x:null})),i)
+   };
+   box.append(tile)
+  });
+  first.querySelector('.pic')?.after(box)
+ }
+ function reset(el){
+  el.classList.remove('mv-album-owner','mv-album-rest');el.querySelector('.mv-album')?.remove()
+ }
+ for(const m of rows){
+  if(!m.el)continue;
+  if(!m.album||m.d||m.fail||m.sys||!(m.pre||IM.test(m.body))){
+   flush();if(m.el.classList.contains('mv-album-rest')||m.el.classList.contains('mv-album-owner'))reset(m.el);continue
+  }
+  if(chunk.length&&(m.album!==chunk[0].album||m.s!==chunk[0].s||chunk.length===6))flush();
+  chunk.push(m)
+ }
+ flush()
+}
+

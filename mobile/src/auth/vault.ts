@@ -2,7 +2,16 @@ import * as SecureStore from 'expo-secure-store';
 import { parseEnvelope, type SessionEnvelope } from './envelope';
 const key = 'mayuric.native.session.v1';
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+import { nativeAttemptKey } from '../api/nativeTransport';
 export const sessionVault = {
+  async installation(){
+    const idKey='mayuric.installation.v1';
+    const previous=await SecureStore.getItemAsync(idKey,options);
+    if(previous && /^[a-f0-9]{32}$/.test(previous)) return previous;
+    const id=await nativeAttemptKey();
+    await SecureStore.setItemAsync(idKey,id,options);
+    return id;
+  },
   async read(origin: string): Promise<SessionEnvelope | null> {
     const raw=await SecureStore.getItemAsync(key,options);
     if (!raw) return null;

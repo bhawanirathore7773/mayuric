@@ -139,13 +139,13 @@ function mv_native_cleanup($limit=25,$apply=false){
  }
  return ['dry_run'=>!$apply,'candidates'=>count($rows),'removed'=>$removed,'limit'=>$limit];
 }
-function mv_native_issue($uid){
+function mv_native_issue($uid,$device=null){
  // Caller holds the user row lock; password changes use that same lock.
  mv_native_prune_user($uid);
  if((int)q('SELECT COUNT(*) FROM mv_native_sessions WHERE user_id=?',[$uid])->fetchColumn()>=20)err('Device session limit reached',409);
  $sid=bin2hex(random_bytes(16));$anchor=bin2hex(random_bytes(32));$at=mv_native_token('a');$rt=mv_native_token('r');
  // Anchor is a random hash with no disclosed preimage; cannot be used as a legacy cookie.
- mv_auth_issue_anchor($uid,$anchor,MV_NATIVE_LIFETIME,true);
+ mv_auth_issue_anchor($uid,$anchor,MV_NATIVE_LIFETIME,true,$device);
  q('INSERT INTO mv_native_sessions(sid,user_id,anchor,access_h,access_exp,exp) VALUES(?,?,?,?,UNIX_TIMESTAMP()+'.MV_NATIVE_TTL.',UNIX_TIMESTAMP()+'.MV_NATIVE_LIFETIME.')',[$sid,$uid,$anchor,mv_native_hash($at,'a')]);
  q('INSERT INTO mv_native_refresh(h,sid) VALUES(?,?)',[mv_native_hash($rt,'r'),$sid]);
  return ['account_id'=>(string)$uid,'access_token'=>$at,'refresh_token'=>$rt,'expires_in'=>MV_NATIVE_TTL];
@@ -172,10 +172,13 @@ function mv_native_login($in,$signup){
    try{q('INSERT INTO users(username,name,pass) VALUES(?,?,?)',[$un,$name,$newHash]);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)===1062)err('Username already taken',409);throw $e;}
    $uid=(int)$db->lastInsertId();q('SELECT id FROM users WHERE id=? FOR UPDATE',[$uid]);
   }else{$uid=(int)$row['id'];$hash=q('SELECT pass FROM users WHERE id=? FOR UPDATE',[$uid])->fetchColumn();if(!is_string($hash)||!hash_equals($row['pass'],$hash))err('Please log in again',401);}
-  $result=mv_native_issue($uid);mv_audit_append('user',$uid,$signup?'signup':'login_success',$uid,['channel'=>'native']);if($signup)mv_auth_cache_bump();$db->commit();
+  $install=$in['installation']??null;
+  $device=is_string($install)&&preg_match('/^[a-f0-9]{32}$/D',$install)?hash('sha256','native-install:'.$install):null;
+  $known=mv_auth_known_device($uid,$device);
+  $result=mv_native_issue($uid,$device);mv_audit_append('user',$uid,$signup?'signup':'login_success',$uid,['channel'=>'native']);if($signup)mv_auth_cache_bump();$db->commit();
  }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}finally{if($nameLock!==null)mv_auth_name_unlock($nameLock);}
  if($signup){try{q('INSERT INTO notifs(user_id,type,created) VALUES(?,"welcome",UNIX_TIMESTAMP())',[$uid]);}catch(Throwable $e){}}
- if(!$signup)mv_auth_security_notice($uid,'login_new');return $result;
+ if(!$signup&&!$known)mv_auth_security_notice($uid,'login_new');return $result;
 }
 function mv_native_refresh($raw,$expected,$logout=false){
  global $db;$hash=mv_native_hash($raw,'r');if(!$hash)err('Invalid refresh credential',401);

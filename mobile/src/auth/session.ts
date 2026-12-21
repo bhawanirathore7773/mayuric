@@ -2,7 +2,7 @@ import { normalizeOrigin } from '../config.ts';
 import { ApiError } from '../api/client.ts';
 import type { SessionEnvelope } from './envelope.ts';
 export type TokenPair = { account_id:string; access_token:string; refresh_token:string; expires_in:number };
-type Vault = { read(origin:string):Promise<SessionEnvelope|null>; write(value:SessionEnvelope):Promise<void>; clear():Promise<void> };
+type Vault = { installation?():Promise<string>; read(origin:string):Promise<SessionEnvelope|null>; write(value:SessionEnvelope):Promise<void>; clear():Promise<void> };
 export type NativeRequest = (action:string, method:'GET'|'POST', params:Record<string,string>, body:Record<string,string|number|boolean>|null, headers:Record<string,string>,signal?:AbortSignal)=>Promise<Record<string,unknown>>;
 const id = (s:unknown):s is string => typeof s==='string'&&/^[1-9]\d{0,19}$/.test(s);
 function pair(x:Record<string,unknown>):TokenPair{
@@ -32,7 +32,7 @@ export function createSession(rawOrigin:string, vault:Vault, request:NativeReque
  return {
   snapshot,
   restore:()=>enqueue(async()=>{if(current)return current.account_id;const saved=await vault.read(origin);return saved?rotate(saved):null}),
-  authenticate:(signup:boolean,username:string,password:string,name='')=>enqueue(async()=>{if(current||await vault.read(origin))throw new Error('Sign out of the previous account first');return adopt(pair(await request(signup?'m_signup':'m_login','POST',{}, {username,password,...(signup?{name}:{})},{})))}),
+  authenticate:(signup:boolean,username:string,password:string,name='')=>enqueue(async()=>{if(current||await vault.read(origin))throw new Error('Sign out of the previous account first');const installation=signup?undefined:await vault.installation?.().catch(()=>undefined);return adopt(pair(await request(signup?'m_signup':'m_login','POST',{}, {username,password,...(signup?{name}:{}),...(installation?{installation}:{})},{})))}),
   logout:()=>{
    if(logoutPending)return Promise.reject(new Error('Sign out already in progress'));
    // Invalidate all reads initiated before logout, including in-flight responses.

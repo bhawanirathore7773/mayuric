@@ -287,7 +287,7 @@ body[data-v=pane] .list,body[data-v=list] .pane{display:none}body[data-nv='1'] n
 .mv-account-result{width:100%;box-sizing:border-box;text-align:left}.mv-account-result .mid{min-width:0;flex:1}.mv-account-face{display:flex;flex:none}.mv-account-result .av{width:48px;height:48px}
 .mv-message-banner{position:fixed;z-index:10000;top:calc(env(safe-area-inset-top) + 8px);left:50%;transform:translateX(-50%);width:min(calc(100% - 20px),460px);display:flex;align-items:center;padding:8px;border:1px solid var(--line);border-radius:20px;background:var(--bg2,#222);color:var(--tx,#fff);box-shadow:0 8px 30px #0005;animation:mv-banner-in .18s ease-out;box-sizing:border-box}.mv-banner-open{display:flex;align-items:center;gap:10px;flex:1;min-width:0;background:none;border:0;color:inherit;text-align:left;padding:4px}.mv-banner-open span{display:grid;min-width:0;gap:4px}.mv-banner-open b,.mv-banner-open small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mv-banner-open .av{width:42px;height:42px}.mv-banner-close{background:none;border:0;color:inherit;font-size:24px;min-width:44px;min-height:44px}@keyframes mv-banner-in{from{opacity:0;transform:translate(-50%,-10px)}to{opacity:1;transform:translate(-50%,0)}}@media(prefers-reduced-motion:reduce){.mv-message-banner{animation:none}}
 
-</style><link rel="stylesheet" href="profile-edit.css?v=5"><link rel="stylesheet" href="posts.css?v=82"><link rel="stylesheet" href="reels.css?v=2"><link rel="stylesheet" href="social.css?v=1"><script src="social.js?v=1" defer></script><script src="posts.js?v=182" defer></script><script src="reels.js?v=2" defer></script><script src="reels-studio.js?v=5" defer></script><script src="reels-viewer.js?v=1" defer></script></head><body><div id="app"></div><div id="toast"></div>
+</style><link rel="stylesheet" href="profile-edit.css?v=5"><link rel="stylesheet" href="posts.css?v=82"><link rel="stylesheet" href="reels.css?v=2"><link rel="stylesheet" href="social.css?v=2"><script src="social.js?v=2" defer></script><script src="posts.js?v=183" defer></script><script src="reels.js?v=2" defer></script><script src="reels-studio.js?v=5" defer></script><script src="reels-viewer.js?v=1" defer></script></head><body><div id="app"></div><div id="toast"></div>
 <script>
 const $=s=>document.querySelector(s),E=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const ic=p=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
@@ -571,7 +571,7 @@ async function openChat(tok){
  if(k!==rt)return;
  if(r.peer.locked&&!chatPrivateRoute){location.hash='#/locked-chat/'+tok;return}
  peer=r.peer;peer.can=r.can;peer.tk=tok;peer.scheduler=!!r.scheduler;more=!!r.more;replyTo=null;msgs=r.msgs;seen=r.seen;seenT=r.seen_t;updAt=r.now;unread=r.unread;
- P_.innerHTML=`<header class="ch"><a class="back" href="${chatPrivateRoute?'#/locked':'#/chats'}">${ic(BK)}</a><a class="who" href="#/u/${E(peer.username)}">${av(peer)}<div><b>${E(peer.name)}</b><small id="st"></small></div></a><button class="cb" id="cbtn" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="vbtn" aria-label="Video call">${ic(VID)}</button></header><div class="msgs" id="ms"><div class="olds" id="olds"></div><div class="b th ty" id="ty"><i></i><i></i><i></i></div></div><div class="sst" id="sst"></div><button class="nm" id="nm">New messages ↓</button><div class="rp" id="rp"></div><div class="am" id="am"><button id="cam1">${ic(CAM)}Camera</button><button id="gal1">${ic(IMG)}Gallery</button><button id="fx1">${ic(SPK)}Celebrate</button></div><input type="file" id="fc" accept="image/*" capture="environment" hidden><input type="file" id="fg" accept="image/*" multiple hidden><div class="gate" id="gate"></div><div id="voicebar" class="voice-inline" hidden></div><div class="comp direct-comp"><button class="att" id="at" aria-label="Attach photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="composer-field"><div class="tx" id="tx" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="Message" data-ph="Message…"></div><button type="button" class="comp-icon" id="gifpick" aria-label="Search GIFs">${ic(GIF_ICON)}</button><button type="button" class="comp-icon" id="vm" aria-label="Hold to record voice message">${ic(MIC)}</button><button type="button" class="send" id="sd" aria-label="Send" hidden>${ic(SD)}</button></div></div><div class="gif-dock" id="gifdock" hidden></div>`;
+ P_.innerHTML=`<header class="ch"><a class="back" href="${chatPrivateRoute?'#/locked':'#/chats'}">${ic(BK)}</a><a class="who" href="#/u/${E(peer.username)}">${av(peer)}<div><b>${E(peer.name)}</b><small id="st"></small></div></a><button class="cb" id="cbtn" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="vbtn" aria-label="Video call">${ic(VID)}</button></header><div class="msgs" id="ms"><div class="olds" id="olds"></div><div class="b th ty" id="ty"><i></i><i></i><i></i></div></div><div class="sst" id="sst"></div><button class="nm" id="nm">New messages ↓</button><div class="rp" id="rp"></div><div class="am" id="am"><button id="gifpick" aria-label="Search GIFs">${ic(GIF_ICON)} GIF</button><button id="fx1">${ic(SPK)}Celebrate</button></div><div class="gate" id="gate"></div><div id="voicebar" class="voice-inline" hidden></div><div class="comp direct-comp"><button class="att" id="at" aria-label="More actions">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="composer-field"><div class="tx" id="tx" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="Message" data-ph="Message…"></div><button type="button" class="comp-icon" id="chatPhotos" aria-label="Photos and camera">${ic(CAM)}</button><button type="button" class="comp-icon" id="vm" aria-label="Hold to record voice message">${ic(MIC)}</button><button type="button" class="send" id="sd" aria-label="Send" hidden>${ic(SD)}</button></div></div><div class="gif-dock" id="gifdock" hidden></div>`;
  window.MVSocial?.chat(peer);status(peer.online,peer.ago);chatFoot();drawMsgs(1);setTimeout(()=>{const M0=$('#ms');if(M0&&more&&M0.scrollHeight<=M0.clientHeight+20)loadOlder()},80);renderNav('chats');drawInbox();
  const tx=$('#tx'),M=$('#ms');$('#cbtn').onclick=()=>startCall(false);$('#vbtn').onclick=()=>startCall(true);bindComposer(tx);
  tx.oninput=()=>{if(tx.innerHTML==='<br>')tx.innerHTML='';signalTyping(tx.innerText.trim());composerState()};
@@ -583,8 +583,8 @@ async function openChat(tok){
  $('#nm').onclick=()=>M.scrollTo({top:M.scrollHeight,behavior:'smooth'});
  M.addEventListener('load',e=>{if(e.target.tagName==='IMG'&&M.scrollHeight-M.scrollTop-M.clientHeight<500)M.scrollTop=M.scrollHeight},true);
  gest(M);{const lf=[...msgs].reverse().find(m=>m.s==peer.id&&FXR.test(m.body));if(lf&&Date.now()/1000-lf.t<45)setTimeout(()=>{const z=FXR.exec(lf.body);fx(z[1],me.name,!!z[2])},600)}const am=$('#am');keepComposerFocus($('#at'),()=>{const cp=$('.direct-comp'),pn=$('#pane');am.style.setProperty('--attach-bottom',Math.max(0,pn.getBoundingClientRect().bottom-cp.getBoundingClientRect().top+5)+'px');am.classList.toggle('on');feedback(6)});
- $('#cam1').onclick=()=>{am.classList.remove('on');$('#fc').click()};$('#gal1').onclick=()=>{am.classList.remove('on');$('#fg').click()};$('#fx1').onclick=()=>{am.classList.remove('on');fxPicker()};
- for(const id of['#fc','#fg'])$(id).onchange=e=>{[...e.target.files].slice(0,6).forEach(f=>sendImg(f));e.target.value=''};
+ $('#chatPhotos').onclick=()=>chatGallery(false);
+ $('#fx1').onclick=()=>{am.classList.remove('on');fxPicker()};
  if(!touch)tx.focus()}
 const agoT=a=>a<60?'just now':a<3600?Math.floor(a/60)+'m ago':a<86400?Math.floor(a/3600)+'h ago':'';
 const status=(o,a)=>{const s=$('#st');if(s){s.textContent=o?'Active now':(a!=null&&agoT(a)?'Active '+agoT(a):'');s.className=o?'on':''}const w=document.querySelector('.who .av');if(w)w.classList.toggle('live',!!o)};
@@ -610,7 +610,7 @@ function drawMsgs(mode=0){
    m.el.className='b '+(m.s==me.id?'me':'th')+(m.tmp?' pend':'')+(m.fail?' fail':'')+(m.in?' in':'')+(!m.d&&(m.pre||IM.test(m.body))?' imgb':'')+(m.d?' dl':'')+(!m.d&&FXR.test(m.body)?' fxb':'')+(CALLR.test(m.body)?' callb':'')+(!m.d&&!m.pre&&emojiOnly(m.body)?' emoji-only':'')+(!m.d&&GIFR.test(m.body)?' gif-msg':'');
    if(m.fail)m.el.dataset.r=i;else delete m.el.dataset.r;
    m.el.innerHTML=bh(m)+(last?`<small>${m.fail?'Not sent · tap to retry':m.tmp?'Sending…':tm(m.t)}</small>`:'')+rxh(m)}});
- hydrateGifs(M);window.MVPosts?.hydrateChat(M);drawSeen();
+ photoAlbums(msgs);hydrateGifs(M);window.MVPosts?.hydrateChat(M);drawSeen();
  if(near)M.scrollTo({top:M.scrollHeight,behavior:mode===1?'auto':'smooth'});
  else if(added)$('#nm').classList.add('on')}
 function send(){
@@ -1024,20 +1024,20 @@ async function loadAlerts(){
  const ticket=rt,account=me?.id,stamp=authGeneration,seq=++alertLoadSeq,revision=alertRevision;clearTimeout(mt);if(alertPending)return;const restore=()=>{const s=history.state?.mpAlertReturn;if(s?.account===me?.id&&location.hash==='#/alerts')$('#list').scrollTop=Math.max(0,Number(s.scroll)||0)};
  if(notifs.length)drawAlerts();else $('#list').innerHTML='<div class="ah"><h2>Alerts</h2></div>'+sk(5);
  try{const rows=await api('notifs');if(ticket!==rt||seq!==alertLoadSeq||account!==me?.id||stamp!==authGeneration||lm!=='alerts'||!alertSnapshotCurrent(revision,alertRevision,alertPending))return;notifs=rows}catch(e){if(ticket===rt&&seq===alertLoadSeq&&account===me?.id&&stamp===authGeneration)return toast(e.message)}
- notifs.forEach(n=>{if(!n.r)newIds.add(n.id);n.new=newIds.has(n.id)});
+ notifs.forEach(n=>{if(!n.r)newIds.add(n.id);else newIds.delete(n.id);n.new=!n.r});
  drawAlerts();restore();
  if(notifs.some(n=>!n.r&&!n.system?.critical)){const through=alertWatermark(notifs);mt=setTimeout(()=>{if(ticket!==rt||seq!==alertLoadSeq||account!==me?.id||stamp!==authGeneration||lm!=='alerts'||document.hidden||!alertSnapshotCurrent(revision,alertRevision,alertPending))return;acknowledgeAlerts(through).catch(()=>{})},2500)}}
 function drawAlerts(){
  if(lm!=='alerts')return;
  const sg=JSON.stringify(notifs.map(n=>[n.id,n.type,n.r,n.new,n.rel,n.incoming_rel,n.mpOthers,n.comment_id,n.post_thumb_pos,n.avatar,n.username]));if(sg===alSig)return;alSig=sg;
  const now=Date.now()/1000,reqs=notifs.filter(n=>n.type==='freq'&&Number(n.incoming_rel)===1),rest=window.MVPosts?.groupNotifs(notifs.filter(n=>n.type!=='freq'))??notifs.filter(n=>n.type!=='freq'),un=notifs.some(n=>!n.system?.critical&&(n.new||!n.r));
- const important=rest.filter(n=>n.system?.critical&&n.new),others=rest.filter(n=>!n.system?.critical||!n.new);
- const G=[['Important account updates',important],['New',others.filter(n=>n.new)],['Today',others.filter(n=>!n.new&&now-n.t<86400)],['This week',others.filter(n=>!n.new&&now-n.t>=86400&&now-n.t<604800)],['Earlier',others.filter(n=>!n.new&&now-n.t>=604800)]];
+ const G=[['Today',rest.filter(n=>now-n.t<86400)],['This week',rest.filter(n=>now-n.t>=86400&&now-n.t<604800)],['Earlier',rest.filter(n=>now-n.t>=604800)]];
  const oldScroll=$('#list').scrollTop;$('#list').innerHTML='<div class="ah"><h2>Alerts</h2><a class="mv-account-updates-link" href="#/edit/status">Account updates</a>'+(un?'<button id="mar">Mark other alerts read</button>':'')+'</div>'
   +(reqs.length?`<div class="sec">Follow requests · ${reqs.length}</div>`+reqs.map(nrow).join(''):'')
   +G.filter(g=>g[1].length).map(g=>`<div class="sec">${g[0]}</div>`+g[1].map(nrow).join('')).join('')
-  +(notifs.length?'':'<div class="empty sm">🔔<br>You are all caught up</div>');$('#list').scrollTop=oldScroll;$('#list').querySelectorAll('.mp-post-notif a[href]').forEach(a=>a.addEventListener('click',()=>{if(location.hash==='#/alerts'){const state=history.state&&typeof history.state==='object'?history.state:{};history.replaceState({...state,mpAlertReturn:{account:me?.id,scroll:$('#list').scrollTop}},'',location.href)}}))}
+  +(notifs.length?'':'<div class="empty sm">🔔<br>You are all caught up</div>');historyAlerts();$('#list').scrollTop=oldScroll;$('#list').querySelectorAll('.mp-post-notif a[href]').forEach(a=>a.addEventListener('click',()=>{if(location.hash==='#/alerts'){const state=history.state&&typeof history.state==='object'?history.state:{};history.replaceState({...state,mpAlertReturn:{account:me?.id,scroll:$('#list').scrollTop}},'',location.href)}}))}
 function mvSystemRow(n,limited=false){
+ if(n.type==='login_new')return signinRow(n);
  const s=n.system,h=safePushRoute(s.route),secure=h==='#/edit/devices';
  return '<article class="mv-system-alert'+(n.new?' unr':'')+'"><div class="mv-system-body"><small>'+(s.critical?'Important · ':'')+E(rtm(n.t))+'</small><b>'+E(s.title)+'</b><p>'+E(s.body)+'</p>'+(!limited&&h!=='#/alerts'?'<div class="nact"><a class="fb" href="'+E(h)+'">'+(secure?'Review devices':'Review account status')+'</a>'+(secure?'<a class="fb" href="#/edit/devices/secure">Wasn’t me</a>':'')+'</div>':'')+'</div></article>'
 }
@@ -1555,7 +1555,7 @@ function gdraw(mode=0){
   if(m.sig!==sig){m.sig=sig;
    m.el.className='b '+(m.sys?'callb':mine?'me':'th')+(m.tmp?' pend':'')+(m.fail?' fail':'')+(m.in?' in':'')+(!m.d&&!m.sys&&(m.pre||IM.test(m.body))?' imgb':'')+(!m.d&&!m.sys&&!m.pre&&emojiOnly(m.body)?' emoji-only':'');
    m.el.innerHTML=(first&&!mine&&!m.sys?`<div class="gn" style="color:hsl(${gHue(m.s)} 75% 62%)">${E(m.sn||gOf(G,m.s).name)}</div>`:'')+gbody(G,m)+(last&&!m.sys?`<small>${m.fail?'Not sent · tap to retry':m.tmp?'Sending…':tm(m.t)}</small>`:'')}});
- window.MVPosts?.hydrateChat(M);gSeen();
+ photoAlbums(G.msgs,true);window.MVPosts?.hydrateChat(M);gSeen();
  if(near)M.scrollTo({top:M.scrollHeight,behavior:mode===1?'auto':'smooth'})}
 function gSeen(){
  const G=gcur,st=$('#gsst');if(!G||!st)return;
@@ -1572,13 +1572,13 @@ function gReplyObj(){const r=gReply;gReply=null;const p=$('#grp');if(p)p.classLi
 function gStartReply(m){gReply={id:m.id,s:m.s,text:pv(m.body)};const p=$('#grp');p.innerHTML=`<div><b>Replying to ${m.s==me.id?'yourself':E(m.sn||gOf(gcur,m.s).name)}</b><span>${E(gReply.text)}</span></div><button type="button" id="grpx" aria-label="Cancel reply">${ic('<path d="m6 6 12 12M18 6 6 18"/>')}</button>`;p.classList.add('on');keepComposerFocus($('#grpx'),()=>{gReply=null;p.classList.remove('on');feedback(6)});feedback(8);$('#gtx').focus({preventScroll:true})}
 async function gpost(m){
  const G=gcur;if(!G)return;
- try{if(m.file){const d=new FormData();d.append('gk',G.gk);d.append('photo',await shrink(m.file),'p.jpg');const r=await api('g_upload',null,d);m.id=r.id;m.body=r.body}
+ try{if(m.file){const d=new FormData();d.append('gk',G.gk);d.append('photo',await shrink(m.file),'p.jpg');if(m.album)d.append('album',m.album);if(gcur!==G)return;const r=await api('g_upload',null,d);m.id=r.id;m.body=r.body;URL.revokeObjectURL(m.pre);delete m.file;delete m.pre}
   else m.id=(await api('g_send',{gk:G.gk,body:m.body,reply_to:m.rt||0})).id;
   m.tmp=0;m.fail=0}catch(e){m.fail=1;m.tmp=0;toast(e.message)}
  m.sig='';gdraw()}
-function gsend(){const G=gcur,tx=$('#gtx');if(!G||!tx)return;const b=tx.innerText.trim().slice(0,2000);if(!b)return;tx.textContent='';
+function gsend(){const G=gcur,tx=$('#gtx');if(!G||!tx)return;const b=tx.innerText.trim().slice(0,2000);if(!b)return;tx.textContent='';$('#gat').hidden=false;
  const m={s:me.id,sn:me.name,body:b,t:Date.now()/1000,tmp:1,...gReplyObj()};G.msgs.push(m);gdraw(2);gpost(m)}
-function gsendImg(f){const G=gcur;if(!G||!f)return;const m={s:me.id,sn:me.name,body:'',pre:URL.createObjectURL(f),file:f,t:Date.now()/1000,tmp:1,...gReplyObj()};G.msgs.push(m);gdraw(2);gpost(m)}
+function gsendImg(f,album){const G=gcur;if(!G||!f)return;const m={s:me.id,sn:me.name,body:'',pre:URL.createObjectURL(f),file:f,album,t:Date.now()/1000,tmp:1,...gReplyObj()};G.msgs.push(m);gdraw(2);return gpost(m)}
 function gInfoSheet(m){
  const G=gcur;if(!G)return;const others=G.mem.filter(x=>x.id!=m.s),seen=others.filter(x=>+x.last_read>=m.id),rest=others.filter(x=>+x.last_read<m.id);
  const row=(u,t)=>`<div class="row">${av(u)}<div class="mid"><b>${E(u.name)}</b><small>${t}</small></div></div>`;
@@ -1627,14 +1627,14 @@ async function openGroup(gk){
  if(k!==rt)return;
  const G=gcur={gk,name:r.g.name,img:r.g.img,code:r.g.code,role:r.role,mem:r.members,pend:r.pending,msgs:r.msgs,more:r.more,gcall:r.gcall,gcs:JSON.stringify(r.gcall||null),loading:false};
  unread=r.unread;renderNav('chats');
- P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><a class="who" href="#/ginfo/${E(gk)}">${av({avatar:G.img,name:G.name})}<div><b id="gnm">${E(G.name)}</b><small id="gsub"></small></div></a><button class="cb" id="gcv" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="gcvv" aria-label="Video call">${ic(VID)}</button></header><div class="gcb" id="gcb"></div><div class="msgs" id="gms"><div class="olds" id="golds"></div></div><div class="sst" id="gsst"></div><div class="rp" id="grp"></div><div class="comp"><button class="att" id="gat" aria-label="Photo">${ic('<path d="M12 5v14M5 12h14"/>')}</button><div class="tx" id="gtx" contenteditable="plaintext-only" role="textbox" aria-label="Message" data-ph="Message…"></div><button class="send" id="gsd" aria-label="Send">${ic(SD)}</button></div><input type="file" id="gfi" accept="image/*" multiple hidden>`;
+ P_.innerHTML=`<header class="ch"><a class="back" href="#/chats">${ic(BK)}</a><a class="who" href="#/ginfo/${E(gk)}">${av({avatar:G.img,name:G.name})}<div><b id="gnm">${E(G.name)}</b><small id="gsub"></small></div></a><button class="cb" id="gcv" aria-label="Voice call">${ic(PH)}</button><button class="cb" id="gcvv" aria-label="Video call">${ic(VID)}</button></header><div class="gcb" id="gcb"></div><div class="msgs" id="gms"><div class="olds" id="golds"></div></div><div class="sst" id="gsst"></div><div class="rp" id="grp"></div><div class="comp"><button class="att" id="gat" aria-label="Photos and camera">${ic(CAM)}</button><div class="tx" id="gtx" contenteditable="plaintext-only" role="textbox" aria-label="Message" data-ph="Message…"></div><button class="send" id="gsd" aria-label="Send">${ic(SD)}</button></div>`;
  gSub();gBanner();gdraw(1);
  setTimeout(()=>{const M0=$('#gms');if(M0&&G.more&&M0.scrollHeight<=M0.clientHeight+20)gOlder()},80);
  const tx=$('#gtx'),M=$('#gms');
  tx.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!touch){e.preventDefault();gsend()}};
  tx.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain'))};
  $('#gsd').addEventListener('touchstart',e=>{e.preventDefault();gsend()},{passive:false});$('#gsd').onmousedown=e=>e.preventDefault();$('#gsd').onclick=gsend;
- $('#gat').onclick=()=>$('#gfi').click();$('#gfi').onchange=e=>{[...e.target.files].slice(0,6).forEach(gsendImg);e.target.value=''};
+ $('#gat').onclick=()=>chatGallery(true);$('#gtx').addEventListener('input',()=>{$('#gat').hidden=!!$('#gtx').innerText.trim()});
  $('#gcv').onclick=()=>gcJoin(gk,false,G.name);$('#gcvv').onclick=()=>gcJoin(gk,true,G.name);
  $('#gsst').onclick=()=>{const l=[...G.msgs].reverse().find(m=>!m.sys&&m.s==me.id&&m.id);if(l)gInfoSheet(l)};
  M.onscroll=()=>{if(M.scrollTop<160)gOlder()};
@@ -1792,9 +1792,9 @@ async function shrink(f){
  const k=Math.min(1,1280/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
  c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
  return new Promise(r=>c.toBlob(r,'image/jpeg',.82))}
-function sendImg(f){
+function sendImg(f,album){
  if(!peer||!f)return;
- const m={s:me.id,body:'',pre:URL.createObjectURL(f),file:f,t:Date.now()/1000,tmp:1,to:peer.id,...rq()};msgs.push(m);drawMsgs(2);
+ const m={s:me.id,body:'',pre:URL.createObjectURL(f),file:f,album,t:Date.now()/1000,tmp:1,to:peer.id,...rq()};msgs.push(m);drawMsgs(2);
  queueDirectMessage(m)}
 function chatSheet(html){const d=document.createElement('div');d.className='sh top chat-menu';d.innerHTML='<div class="sp"><div class="grab"></div>'+html+'</div>';document.body.appendChild(d);d.onclick=e=>{if(e.target===d)d.remove()};return d}
 
@@ -1879,7 +1879,7 @@ const GIF_ICON='<rect x="2" y="5" width="20" height="14" rx="4"/><path d="M8 10H
 const KEY_ICON='<rect x="2" y="5" width="20" height="14" rx="4"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15h8"/>';
 const GIF_CAT_ICONS={Trending:'<path d="m3 17 6-6 4 4 8-10m-6 0h6v6"/>',Bollywood:'<rect x="3" y="8" width="18" height="13" rx="2"/><path d="m3 8 17-5M8 6l3 3m4-5 3 3"/>','Indian memes':'<path d="M4 5h16v11H9l-5 4z"/><path d="M8 10h8m-8 3h5"/>',Funny:'<circle cx="12" cy="12" r="9"/><path d="M8 10h.01M16 10h.01M7 14q5 6 10 0"/>',Love:'<path d="M20 5c-3-3-6-1-8 2-2-3-5-5-8-2-5 5 1 10 8 16 7-6 13-11 8-16z"/>',Reaction:'<path d="M7 10v10H3V10zm0 10h11l3-9a2 2 0 0 0-2-2h-5l1-5q-3-3-5 3l-3 3"/>',Celebration:'<path d="m3 21 4-12 8 8zm10-17v4m4 1 4-4m-2 8h3"/>',Mood:'<circle cx="12" cy="12" r="9"/><path d="M8 10h.01M16 10h.01M8 16q4-4 8 0"/>',Greetings:'<path d="M7 12V7a2 2 0 0 1 4 0v4-7a2 2 0 0 1 4 0v7-5a2 2 0 0 1 4 0v8a7 7 0 0 1-14 0l-2-3q-1-4 3-2z"/>'};
 let gifDockOpen=false,gifDockDispose=null,fullViewport=0,lastKeyboardHeight=300,gifSwitchTimer=0,gifReturnDispose=null;
-function composerState(){const tx=$('#tx'),vm=$('#vm'),sd=$('#sd'),g=$('#gifpick');if(!tx||!vm||!sd||!g)return;const typed=!!tx.innerText.trim();vm.hidden=typed&&!voiceSession;sd.hidden=!typed;g.innerHTML=ic(gifDockOpen?KEY_ICON:GIF_ICON);g.setAttribute('aria-label',gifDockOpen?'Show keyboard':'Search GIFs');vm.classList.toggle('recording',!!voiceSession&&voiceSession.rec?.state==='recording')}
+function composerState(){const tx=$('#tx'),vm=$('#vm'),sd=$('#sd'),g=$('#gifpick');if(!tx||!vm||!sd||!g)return;const typed=!!tx.innerText.trim();vm.hidden=typed&&!voiceSession;sd.hidden=!typed;$('#chatPhotos').hidden=$('#at').hidden=typed;if(typed)$('#am').classList.remove('on');vm.classList.toggle('recording',!!voiceSession&&voiceSession.rec?.state==='recording')}
 function closeGifDock(focus=false,returning=false){
  clearTimeout(gifSwitchTimer);if(gifReturnDispose){gifReturnDispose();gifReturnDispose=null}
  const dock=$('#gifdock'),tx=$('#tx'),wasOpen=gifDockOpen;gifDockOpen=false;
@@ -1896,7 +1896,7 @@ function closeGifDock(focus=false,returning=false){
 }
 function bindComposer(tx){
  const gif=$('#gifpick'),mic=$('#vm');
- keepComposerFocus(gif,()=>gifDockOpen?closeGifDock(true):gifPicker());
+ keepComposerFocus(gif,()=>{$('#am').classList.remove('on');gifDockOpen?closeGifDock(true):gifPicker()});
  tx.addEventListener('focus',()=>{if(gifDockOpen)closeGifDock(false,true)});
  mic.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary||voiceSession)return;e.preventDefault();try{mic.setPointerCapture(e.pointerId)}catch{}voiceRecord(e.pointerId)});
  mic.addEventListener('mousedown',e=>e.preventDefault());
@@ -1964,7 +1964,7 @@ async function push(m,task){
  const releasePreview=()=>{if(m.pre){URL.revokeObjectURL(m.pre);delete m.pre}};
  if(!current()){releasePreview();return}
  try{
-  if(m.file){const photo=await shrink(m.file);if(!current()){releasePreview();return}const d=new FormData();d.append('to',task.to);d.append('reply_to',m.rt||0);d.append('photo',photo,'p.jpg');const r=await api('upload',null,d);if(!current()){releasePreview();return}m.id=r.id;m.body=r.body}
+  if(m.file){const photo=await shrink(m.file);if(!current()){releasePreview();return}const d=new FormData();d.append('to',task.to);d.append('reply_to',m.rt||0);d.append('photo',photo,'p.jpg');if(m.album)d.append('album',m.album);const r=await api('upload',null,d);if(!current()){releasePreview();return}m.id=r.id;m.body=r.body}
   else{const r=await api('send',{to:task.to,body:m.body,reply_to:m.rt||0,attempt:directMessageAttempt(m)});if(!current())return;m.id=r.id}
   delete m.tmp;delete m.fail;if(visible()&&peer.can==='first'){peer.can='wait';chatFoot()}
   releasePreview();delete m.file;

@@ -18,12 +18,12 @@ set_exception_handler(function($e){global $db;if(isset($db)&&$db->inTransaction(
 $db=new PDO('mysql:host='.DB_HOST.';dbname='.DB_NAME.';charset=utf8mb4',DB_USER,DB_PASS,[PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC,PDO::ATTR_EMULATE_PREPARES=>false]);
 function q($s,$p=[]){global $db;$t=$db->prepare($s);$t->execute($p);return $t;}
 const U='id,username,name,bio,avatar';
-function mv_message_fields(int $viewer){return "m.id,m.sender_id s,IF(m.deleted,'',m.body) body,m.deleted d,m.reply_to rt,IF(r.deleted OR (r.sender_id=$viewer AND r.hid_s=1) OR (r.receiver_id=$viewer AND r.hid_r=1),'',r.body) rb,r.sender_id rs,m.fwd f,UNIX_TIMESTAMP(m.created_at) t FROM messages m LEFT JOIN messages r ON r.id=m.reply_to";}
+function mv_message_fields(int $viewer){return "m.id,m.sender_id s,m.photo_album album,IF(m.deleted,'',m.body) body,m.deleted d,m.reply_to rt,IF(r.deleted OR (r.sender_id=$viewer AND r.hid_s=1) OR (r.receiver_id=$viewer AND r.hid_r=1),'',r.body) rb,r.sender_id rs,m.fwd f,UNIX_TIMESTAMP(m.created_at) t FROM messages m LEFT JOIN messages r ON r.id=m.reply_to";}
 const EMOJI=['❤️','😂','😮','😢','🔥','👍'];
 function mv_legacy_add_column($sql){try{q($sql);}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1060)throw $e;}}
 function mig(){ // additive legacy migration; commit markers only after success
  static $d;if($d)return;
- $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13','v14','v15','v16') AND v='1'")->fetchColumn()===14;
+ $ready=fn()=>(int)q("SELECT COUNT(*) FROM settings WHERE k IN('v3','v4','v5','v6','v7','v8','v9','v10','v11','v12','v13','v14','v15','v16','v17') AND v='1'")->fetchColumn()===15;
  try{if($ready()){$d=true;return;}}catch(PDOException $e){if($e->getCode()!=='42S02')throw $e;q('CREATE TABLE IF NOT EXISTS settings(k VARCHAR(20) PRIMARY KEY,v TEXT NOT NULL) ENGINE=InnoDB');}
  $lock='mv_legacy_migrate_'.substr(hash('sha256',(string)q('SELECT DATABASE()')->fetchColumn()),0,32);
  if((int)q('SELECT GET_LOCK(?,10)',[$lock])->fetchColumn()!==1)throw new RuntimeException('Legacy migration busy');
@@ -65,7 +65,8 @@ function mig(){ // additive legacy migration; commit markers only after success
  mv_legacy_add_column('ALTER TABLE messages ADD COLUMN client_key CHAR(43) CHARACTER SET ascii COLLATE ascii_bin NULL');
  mv_legacy_add_column('ALTER TABLE messages ADD COLUMN client_digest CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL');
  try{q('ALTER TABLE messages ADD UNIQUE KEY mv_direct_attempt(sender_id,client_key)');}catch(PDOException $e){if((int)($e->errorInfo[1]??0)!==1061)throw $e;}
- q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1'),('v14','1'),('v15','1'),('v16','1') ON DUPLICATE KEY UPDATE v='1'");
+ foreach(['messages','gmsgs'] as $table)mv_legacy_add_column("ALTER TABLE $table ADD COLUMN photo_album CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL");
+ q("INSERT INTO settings(k,v) VALUES('v3','1'),('v4','1'),('v5','1'),('v6','1'),('v7','1'),('v8','1'),('v9','1'),('v10','1'),('v11','1'),('v12','1'),('v13','1'),('v14','1'),('v15','1'),('v16','1'),('v17','1') ON DUPLICATE KEY UPDATE v='1'");
  $d=true;
  }finally{q('SELECT RELEASE_LOCK(?)',[$lock]);}
 }
@@ -660,7 +661,7 @@ case 'g_open':
  $bf=(int)($_GET['before']??0);$info=!empty($_GET['info']);
  $rows=[];$more=false;
  if(!$info){
-  $rows=q('SELECT m.id,m.sender_id s,u.name sn,m.body,m.reply_to rt,r.body rb,r.sender_id rs,m.sys,m.deleted d,m.created t FROM gmsgs m LEFT JOIN users u ON u.id=m.sender_id LEFT JOIN gmsgs r ON r.id=m.reply_to WHERE m.group_id=?'.($bf?' AND m.id<'.$bf:'').' ORDER BY m.id DESC LIMIT 41',[$gid])->fetchAll();
+  $rows=q('SELECT m.id,m.sender_id s,m.photo_album album,u.name sn,m.body,m.reply_to rt,r.body rb,r.sender_id rs,m.sys,m.deleted d,m.created t FROM gmsgs m LEFT JOIN users u ON u.id=m.sender_id LEFT JOIN gmsgs r ON r.id=m.reply_to WHERE m.group_id=?'.($bf?' AND m.id<'.$bf:'').' ORDER BY m.id DESC LIMIT 41',[$gid])->fetchAll();
   $more=count($rows)>40;$rows=array_reverse(array_slice($rows,0,40));
   foreach($rows as &$r1){if($r1['d'])$r1['body']='';$r1['s']=(int)$r1['s'];}unset($r1);
   if($bf)out(['msgs'=>$rows,'more'=>$more]);}
@@ -672,7 +673,7 @@ case 'g_open':
 case 'g_sync':
  $gid=gid_of((string)($_GET['gk']??''));if(!$gid)err('Group not found',404);
  $since=(int)($_GET['since']??0);$lo=(int)($_GET['lo']??0);
- $rows=q('SELECT m.id,m.sender_id s,u.name sn,m.body,m.reply_to rt,r.body rb,r.sender_id rs,m.sys,m.deleted d,m.created t FROM gmsgs m LEFT JOIN users u ON u.id=m.sender_id LEFT JOIN gmsgs r ON r.id=m.reply_to WHERE m.group_id=? AND m.id>? ORDER BY m.id LIMIT 100',[$gid,$since])->fetchAll();
+ $rows=q('SELECT m.id,m.sender_id s,m.photo_album album,u.name sn,m.body,m.reply_to rt,r.body rb,r.sender_id rs,m.sys,m.deleted d,m.created t FROM gmsgs m LEFT JOIN users u ON u.id=m.sender_id LEFT JOIN gmsgs r ON r.id=m.reply_to WHERE m.group_id=? AND m.id>? ORDER BY m.id LIMIT 100',[$gid,$since])->fetchAll();
  foreach($rows as &$r1){if($r1['d'])$r1['body']='';$r1['s']=(int)$r1['s'];}unset($r1);
  if(empty($_GET['bg'])){$mx=(int)q('SELECT COALESCE(MAX(id),0) FROM gmsgs WHERE group_id=?',[$gid])->fetchColumn();q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$mx,$gid,$uid]);}
  out(['msgs'=>$rows,'reads'=>q('SELECT user_id id,last_read,read_t FROM gmembers WHERE group_id=?',[$gid])->fetchAll(),'del'=>q('SELECT id FROM gmsgs WHERE group_id=? AND deleted=1 AND id>=?',[$gid,$lo])->fetchAll(PDO::FETCH_COLUMN),'gcall'=>gactive($gid),'unread'=>unread()]);
@@ -695,6 +696,8 @@ case 'g_upload':
  rl('gu:'.$uid,20,60);
  $gid=gid_of((string)($_POST['gk']??''));if(!$gid)err('Group not found',404);
  $f=$_FILES['photo']??null;
+ $album=$_POST['album']??null;
+ if($album!==null&&(!is_string($album)||!preg_match('/^[a-f0-9]{32}$/D',$album)))err('Invalid photo group');
  $im=mv_decode_image($f,8000000);
  $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1280/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
  $o=imagecreatetruecolor($nw,$nh);imagefill($o,0,0,imagecolorallocate($o,255,255,255));imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
@@ -703,7 +706,7 @@ case 'g_upload':
  $body="[[img:$n:{$nw}x{$nh}]]";
  $stored=false;register_shutdown_function(function()use($n,&$stored){if(!$stored)@unlink(__DIR__.'/uploads/chat/'.$n);});
  $db->beginTransaction();try{if(!q('SELECT 1 FROM gmembers WHERE group_id=? AND user_id=? FOR UPDATE',[$gid,$uid])->fetchColumn()){$db->rollBack();err('Group not found',404);}
- q('INSERT INTO gmsgs(group_id,sender_id,body,created) VALUES(?,?,?,UNIX_TIMESTAMP())',[$gid,$uid,$body]);$id=(int)$db->lastInsertId();$db->commit();$stored=true;}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
+ q('INSERT INTO gmsgs(group_id,sender_id,body,created,photo_album) VALUES(?,?,?,UNIX_TIMESTAMP(),?)',[$gid,$uid,$body,$album]);$id=(int)$db->lastInsertId();$db->commit();$stored=true;}catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
  q('UPDATE gmembers SET last_read=GREATEST(last_read,?),read_t=UNIX_TIMESTAMP() WHERE group_id=? AND user_id=?',[$id,$gid,$uid]);
  finish(['id'=>$id,'body'=>$body]);set_time_limit(25);gpush($gid,$uid);exit;
 case 'g_unsend':
@@ -929,6 +932,8 @@ case 'upload':
  rl('u:'.$uid,20,60);
  $w=(int)($_POST['to']??0);$f=$_FILES['photo']??null;
  if($w===$uid||!q('SELECT 1 FROM users WHERE id=?',[$w])->fetch())err('Invalid user');
+ $album=$_POST['album']??null;
+ if($album!==null&&(!is_string($album)||!preg_match('/^[a-f0-9]{32}$/D',$album)))err('Invalid photo group');
  $im=mv_decode_image($f,8000000);
  $iw=imagesx($im);$ih=imagesy($im);$k=min(1,1280/max($iw,$ih));$nw=max(1,(int)round($iw*$k));$nh=max(1,(int)round($ih*$k));
  $o=imagecreatetruecolor($nw,$nh);imagefill($o,0,0,imagecolorallocate($o,255,255,255));imagecopyresampled($o,$im,0,0,0,0,$nw,$nh,$iw,$ih);
@@ -937,7 +942,7 @@ case 'upload':
  $body="[[img:$n:{$nw}x{$nh}]]";
  $stored=false;register_shutdown_function(function()use($n,&$stored){if(!$stored)@unlink(__DIR__.'/uploads/chat/'.$n);});
  if(!may_send($w,$why))err($why,403);
- q('INSERT INTO messages(sender_id,receiver_id,body,reply_to) VALUES(?,?,?,?)',[$uid,$w,$body,rtv($w,$_POST['reply_to']??0)]);$stored=true;
+ q('INSERT INTO messages(sender_id,receiver_id,body,reply_to,photo_album) VALUES(?,?,?,?,?)',[$uid,$w,$body,rtv($w,$_POST['reply_to']??0),$album]);$stored=true;
  $id=(int)$db->lastInsertId();
  try{q('DELETE FROM typing WHERE user_id=?',[$uid]);}catch(Throwable $e){}
  done($w,['id'=>$id,'body'=>$body]);

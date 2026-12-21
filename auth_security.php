@@ -21,6 +21,14 @@ function mv_auth_tokens_init(){
  $idType=strtolower((string)q("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='id'")->fetchColumn());
  if(!preg_match('/^(?:tinyint|smallint|mediumint|int|bigint)(?:\([0-9]{1,3}\))?(?: unsigned)?$/D',$idType))throw new RuntimeException('Unsupported users.id type for session metadata');
  q('CREATE TABLE IF NOT EXISTS mv_auth_sessions(token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,session_ref CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,user_id '.$idType.' NOT NULL,device_label VARCHAR(80) NOT NULL,device_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,created BIGINT UNSIGNED NOT NULL,last_seen BIGINT UNSIGNED NOT NULL,KEY user_seen(user_id,last_seen),KEY device_lookup(user_id,device_hash),CONSTRAINT mv_auth_sessions_user_fk FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB');}
+ // Device recognition is notification metadata only. It can never authorize a login.
+ try{q('SELECT known_until FROM mv_signin_devices LIMIT 0');}
+ catch(PDOException $e){
+  if($e->getCode()!=='42S02')throw $e;
+  $idType=strtolower((string)q("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='id'")->fetchColumn());
+  if(!preg_match('/^(?:tinyint|smallint|mediumint|int|bigint)(?:\([0-9]+\))?(?: unsigned)?$/D',$idType))throw new RuntimeException('Unsupported users.id type');
+  q('CREATE TABLE IF NOT EXISTS mv_signin_devices(user_id '.$idType.' NOT NULL,device_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,sess_ver BIGINT UNSIGNED NOT NULL,known_until BIGINT UNSIGNED NOT NULL,PRIMARY KEY(user_id,device_hash),KEY(known_until),FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE) ENGINE=InnoDB');
+ }
  mv_security_schema();$ready=true;
 }
 function mv_auth_add_version($table){
@@ -60,6 +68,10 @@ function mv_auth_record_session($uid,$hash,$native=false,$device=null){
 function mv_auth_issue_anchor($uid,$hash,$lifetime,$native=false,$device=null){
  q('INSERT INTO tokens(h,user_id,exp,sess_ver) SELECT ?,id,UNIX_TIMESTAMP()+?,sess_ver FROM users WHERE id=?',[$hash,$lifetime,$uid]);
  mv_auth_record_session($uid,$hash,$native,$device);
+ if($device!==null){
+  q('DELETE FROM mv_signin_devices WHERE user_id=? AND known_until<=UNIX_TIMESTAMP()',[$uid]);
+  q('INSERT INTO mv_signin_devices(user_id,device_hash,sess_ver,known_until) SELECT id,?,sess_ver,UNIX_TIMESTAMP()+7776000 FROM users WHERE id=? ON DUPLICATE KEY UPDATE sess_ver=VALUES(sess_ver),known_until=VALUES(known_until)',[$device,$uid]);
+ }
 }
 function mv_auth_issue($uid){
  mv_auth_tokens_init();$token=bin2hex(random_bytes(32));mv_auth_issue_anchor($uid,hash('sha256',$token),7776000,false,mv_auth_device());return $token;
@@ -163,7 +175,9 @@ function mv_auth_security_notice($uid,$type){
  if(function_exists('push_to')){try{push_to($uid);}catch(Throwable $e){error_log('Mayuric security push unavailable');}}
 }
 function mv_auth_known_device($uid,$device){
- return (bool)q('SELECT 1 FROM mv_auth_sessions WHERE user_id=? AND device_hash=? LIMIT 1',[$uid,$device])->fetchColumn();
+ if(!$device)return false;
+ return (bool)q('SELECT 1 FROM mv_signin_devices d JOIN users u ON u.id=d.user_id AND u.sess_ver=d.sess_ver WHERE d.user_id=? AND d.device_hash=? AND d.known_until>UNIX_TIMESTAMP()',[$uid,$device])->fetchColumn()
+  ||(bool)q('SELECT 1 FROM mv_auth_sessions s JOIN tokens t ON t.h=s.token_hash JOIN users u ON u.id=s.user_id AND u.sess_ver=t.sess_ver WHERE s.user_id=? AND s.device_hash=? AND t.exp>UNIX_TIMESTAMP() LIMIT 1',[$uid,$device])->fetchColumn();
 }
 function mv_auth_revoke_device($uid,$sessionHash,$cookie){
  $hash=mv_auth_token_hash($cookie);
