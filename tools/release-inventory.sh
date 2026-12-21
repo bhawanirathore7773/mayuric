@@ -16,7 +16,7 @@ while IFS= read -r -d '' path; do
    [[ "$mode" == 100644 || "$mode" == 100755 ]] || { echo 'Nonregular runtime file refused' >&2; exit 1; }
    hash="$(git show "$commit:$path" | sha256sum | cut -d' ' -f1)"
    printf '%s  %s\n' "$hash" "$path";;
-  .github/*|tests/*|tools/*|mobile/*|*.md|.gitignore|.gitattributes|.env.example) ;;
+  .github/*|tests/*|tools/*|mobile/*|*.md|.gitignore|.gitattributes|.env.example|Mayuric-Mobile-Update.zip) ;;
   *) printf 'Unclassified tracked path (review before release): %s\n' "$path" >&2; exit 1;;
  esac
 done < <(git ls-tree -r --name-only -z "$commit")
