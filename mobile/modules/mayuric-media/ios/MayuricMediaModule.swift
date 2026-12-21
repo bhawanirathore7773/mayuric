@@ -500,7 +500,7 @@ public class MayuricMediaModule: Module {
       do{
         let asset=try libraryAsset(id),options=PHImageRequestOptions()
         options.isNetworkAccessAllowed=false;options.deliveryMode = .highQualityFormat;options.resizeMode = .fast
-        PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:240,height:240),contentMode:.aspectFill,options:options){image,info in
+        PHImageManager.default().requestImage(for:asset,targetSize:CGSize(width:320,height:320),contentMode:.aspectFit,options:options){image,info in
           if (info?[PHImageResultIsDegradedKey] as? Bool)==true{return}
           guard ["full","limited"].contains(libraryAccess()),(try? libraryAsset(id)) != nil,let data=image?.jpegData(compressionQuality:0.75),data.count<=512000 else{promise.reject("THUMBNAIL_FAILED","Preview unavailable");return}
           promise.resolve("data:image/jpeg;base64,"+data.base64EncodedString())

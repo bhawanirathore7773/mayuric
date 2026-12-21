@@ -227,3 +227,7 @@ dialog.mv-detail{position:fixed;inset:0;width:min(100%,510px);height:100%;height
 @media(prefers-reduced-motion:reduce){.ps .ps-sheet,.ps-pending:after{animation:none;transition:none}}
 
 .ps .mp-final-preview .mp-compose-frame img{position:absolute;inset:0;width:100%;height:100%}
+
+.ps .mp-composer-footer small.ps-save-failed{display:block!important;line-height:1.4;color:#ffaba6;padding:6px 14px}
+.ps .ps-adjust:has(.ps-level) .ps-level{width:100%}
+.ps .ps-move:disabled{opacity:.3}

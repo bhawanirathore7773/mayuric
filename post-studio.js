@@ -71,7 +71,14 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
  const q=(s,r=root)=>r.querySelector(s),make=(c,t)=>node('div',c,t);
  const press=(t,f,cls='ps-choice')=>btn(t,f,cls);
  const tool=(key,f,title=key)=>{const b=press(title,f,'ps-tool');b.insertAdjacentHTML('afterbegin',icon(key));return b};
- m.classList.add('ps');let clean=()=>{},dismiss=null,current=0,step=0,rendering=false;
+ m.classList.add('ps');
+ const draftStatus=q('small',footer);
+ const watchSave=new MutationObserver(()=>{
+  const error=/storage|could not/i.test(draftStatus.textContent);
+  draftStatus.classList.toggle('ps-save-failed',error);
+  if(error)draftStatus.setAttribute('role','alert')
+ });
+ watchSave.observe(draftStatus,{childList:true});let clean=()=>{},dismiss=null,current=0,step=0,rendering=false;
  const alive=()=>m.isConnected&&valid();
  const music=q('.mp-music-field',details),track=q('select',music),offset=q('input',music);
  music.hidden=true;
@@ -85,16 +92,16 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
  };
  const prompt=press('Prompt',()=>{caption.focus();if(!caption.value){caption.value='What do you think? ';caption.dispatchEvent(new Event('input',{bubbles:true}))}caption.select()});
  quick.append(prompt);more.append(cloud);advanced.open=!!model.schedule||!!model.poll.some(x=>x);
- const back=e=>{if(dismiss){e.preventDefault();e.stopImmediatePropagation();dismiss(false)}};
+ const back=e=>{if(e.target!==m){e.stopImmediatePropagation();return}if(dismiss){e.preventDefault();e.stopImmediatePropagation();dismiss(false)}};
  m.addEventListener('cancel',back,true);
- m.addEventListener('mp-close',()=>{dismiss?.(false);clean()},{once:true});
+ m.addEventListener('mp-close',()=>{watchSave.disconnect();dismiss?.(false);clean()},{once:true});
  function panel(title,full,accept,rollback){
   if(dismiss)return;
   const previous=document.activeElement;
   const layer=make('ps-layer'+(full?' full':'')),sheet=make('ps-sheet'),grip=make('ps-handle'),body=make('ps-body'),bar=make('ps-bar');
   sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label',title);sheet.setAttribute('aria-modal','true');
   const exit=ok=>{
-   if(!layer.isConnected)return;
+   if(!layer.parentNode)return;
    if(ok&&accept?.()===false)return;
    if(!ok)rollback?.();
    layer.remove();m.classList.remove('ps-sheet-open','ps-full');dismiss=null;
@@ -129,7 +136,7 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
   if(dismiss)return;
   const prev=track.value,from=offset.value;
   function restore(){
-   ob.disconnect();stopPostAudio();music.hidden=true;details.append(music);updateLabels();save()
+   ob.disconnect();stopPostAudio();music.hidden=true;details.append(music);updateLabels();if(alive())save()
   }
   const body=panel('Music',true,restore,()=>{if(track.value!==prev){track.value=prev;track.onchange()}offset.value=from;restore()});
   const search=node('input','ps-input'),results=make('ps-tracks');search.type='search';search.placeholder='Search songs or artists';search.setAttribute('aria-label','Find music');
@@ -144,7 +151,7 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
   };
   track.hidden=true;music.hidden=false;body.append(search,music,results);search.oninput=draw;
   const ob=new MutationObserver(()=>{if(body.isConnected)draw();else ob.disconnect()});
-  ob.observe(track,{childList:true,attributes:true});const end=dismiss;dismiss=ok=>{ob.disconnect();end(ok)};
+  ob.observe(track,{childList:true,attributes:true});
   draw()
  }
  function tagPage(i){
@@ -213,7 +220,7 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
 
 
  function draw(next,idx){
-  clean();step=next;current=idx;
+  clean();clean=()=>{};step=next;current=idx;
   if(step===2)footer.append(send);else header.append(send);
   send.classList.toggle('ps-next',step!==2);m.dataset.view=String(next);
   tools.hidden=step!==0;tags.hidden=!model.slides.length;updateLabels();
@@ -264,9 +271,8 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
    strip.prepend(prev);strip.append(next)
   }
   if(sl.video)return;
-  let opts=sl.photo?copy(sl.photo):initial(),bitmap,graded,lastGrade='',ticket=0,queued=0,hits=[],drag=null,live=true;
+  let opts=sl.photo?copy(sl.photo):initial(),bitmap,graded,lastGrade='',queued=0,hits=[],drag=null,live=true;
   const active=()=>live&&alive()&&frameBox.isConnected;
-  const original=sl.original||sl.blob;
   grid.hidden=bin.hidden=true;canvas.setAttribute('aria-label','Photo canvas. Drag to position, pinch to resize.');canvas.tabIndex=0;
   const fit=tool('Fit',()=>{opts.fit=!opts.fit;Object.assign(opts,{x:0,y:0,zoom:1});commit(true)},'');
   fit.setAttribute('aria-label','Fit or fill frame');fit.classList.add('ps-fit');
@@ -306,7 +312,7 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
    const p=point(e);points.set(e.pointerId,p);canvas.setPointerCapture(e.pointerId);
    if(!drag){
     const hit=[...hits].reverse().find(h=>Math.abs(p.x-h.x)<=h.w/2&&Math.abs(p.y-h.y)<=h.h/2);
-    drag={target:hit?.t,moved:false,start:p}
+    drag={target:hit?.t,moved:false,start:p,origin:[opts.x,opts.y,opts.zoom]}
    }
    if(points.size===2)drag.pinch=true
   };
@@ -321,7 +327,7 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
     t.size=clamp(t.size*b.d/a.d,.035,.45);
     bin.hidden=false;bin.classList.toggle('hot',overBin(e))
    }else{
-    const z=clamp(opts.zoom*b.d/a.d,1,5);
+    const z=clamp(opts.zoom*b.d/a.d,.65,5);
     opts.x=(opts.x+.5-a.x)*z/opts.zoom+b.x-.5;opts.y=(opts.y+.5-a.y)*z/opts.zoom+b.y-.5;
     opts.zoom=z;geometry(bitmap,opts)
    }
@@ -329,7 +335,7 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
   };
   canvas.onlostpointercapture=canvas.onpointerup=canvas.onpointercancel=e=>{
    if(!points.delete(e.pointerId)||points.size||!drag)return;
-   const {target,moved,pinch,start}=drag;drag=null;
+   const {target,moved,pinch,start,origin}=drag;drag=null;
    if(target&&moved&&e.type==='pointerup'&&overBin(e))opts.layers.splice(opts.layers.indexOf(target),1);
    bin.hidden=grid.hidden=true;
    if(moved){
@@ -338,13 +344,13 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
      const other=idx+(dx>0?-1:1);
      if(model.slides[other]){selectSlide(other);return}
     }
-    commit(!target)
+    if(target||origin.some((n,i)=>n!==[opts.x,opts.y,opts.zoom][i]))commit(!target)
    }else if(target&&e.type==='pointerup')textTool(target)
   };
   canvas.onkeydown=e=>{
    const dir={ArrowLeft:[-.025,0],ArrowRight:[.025,0],ArrowUp:[0,-.025],ArrowDown:[0,.025]}[e.key];
    if(!dir&&!['+','-','='].includes(e.key)||rendering||dismiss)return;
-   e.preventDefault();if(dir){opts.x+=dir[0];opts.y+=dir[1]}else opts.zoom=clamp(opts.zoom+(e.key==='-'?-.12:.12),1,5);
+   e.preventDefault();if(dir){opts.x+=dir[0];opts.y+=dir[1]}else opts.zoom=clamp(opts.zoom+(e.key==='-'?-.12:.12),.65,5);
    geometry(bitmap,opts);commit(true)
   };
   canvas.ondblclick=()=>{if(dismiss)return;Object.assign(opts,{x:0,y:0,zoom:opts.zoom===1?1.6:1});commit(true)};
@@ -352,8 +358,11 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
    if(!bitmap||dismiss||rendering)return;
    const old=copy(opts);opts=copy(opts);
    return panel(title,false,()=>{
+    opts.layers=opts.layers.filter(t=>t.text.trim());
+    if(JSON.stringify(old)===JSON.stringify(opts))return;
+    geometry(bitmap,opts);
     const changed=['ratio','rotate','flip','zoom','x','y','fit'].some(k=>old[k]!==opts[k]);
-    opts.layers=opts.layers.filter(t=>t.text.trim());commit(changed)
+    commit(changed)
    },()=>{opts=old;schedule()})
   }
   function slider(body,title,o,key,min,max,step=1){
@@ -408,7 +417,7 @@ window.MVPhotoStudio=function({root,m,header,footer,send,slides,tools,gallery,ca
   function textTool(existing=null,sticker=false){
    if(!existing&&opts.layers.length>=8)return notify('Up to eight text or sticker layers per photo.');
    const i=opts.layers.indexOf(existing),body=settings(sticker?'Stickers':'Text');if(!body)return;
-   const t=opts.layers[i]||{x:.5,y:.5,size:sticker?.2:.08,color:'#ffffff',text:'',bg:false};
+   const t=opts.layers[i]||{x:.5,y:.5,size:sticker ? .2 : .08,color:'#ffffff',text:'',bg:false};
    if(i===-1)opts.layers.push(t);
    const input=node('input','ps-input');input.setAttribute('aria-label','Text overlay');input.maxLength=80;input.placeholder='Type something…';input.value=t.text;
    input.oninput=()=>{t.text=input.value;schedule()};

@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {AppState,Image,Linking,Pressable,ScrollView,StyleSheet,Text,View} from 'react-native';
+import {AppState,Image,Linking,Pressable,ScrollView,StyleSheet,Text,View,useWindowDimensions} from 'react-native';
 import type {Theme} from '../theme';
 import type {GalleryAsset} from './model';
 import {PAGE_SIZE,toggleLibrarySelection,type LibraryAccess,type LibraryAlbum,type LibraryRow} from './libraryModel';
@@ -8,15 +8,27 @@ type Props={account:string;theme:Theme;onCancel:()=>void;onSelected:(items:Galle
 function Button({label,theme,onPress,disabled=false}:{label:string;theme:Theme;onPress:()=>void;disabled?:boolean}){
  return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress} style={[styles.button,{borderColor:theme.line,opacity:disabled?0.5:1}]}><Text style={{color:theme.text}}>{label}</Text></Pressable>
 }
+function Preview({row,large=false,theme}:{row:Pick<LibraryRow,'id'>;large?:boolean;theme:Theme}){
+ const [uri,setUri]=useState<string|null>(null);
+ useEffect(()=>{
+  let alive=true;
+  getLibraryPreview(row.id).then(v=>{if(alive)setUri(v)}).catch(()=>{if(alive)setUri('')});
+  return()=>{alive=false}
+ },[row.id]);
+ if(uri===null)return null;
+ if(!uri)return <Text style={{color:theme.muted}}>Preview unavailable</Text>;
+ return <Image accessibilityLabel={large?'Selected media preview':undefined} source={{uri}} resizeMode={large?'contain':'cover'} style={StyleSheet.absoluteFillObject}/>
+}
 function Tile({row,selected,theme,onPress}:{row:LibraryRow;selected:number;theme:Theme;onPress:()=>void}){
- const [uri,setUri]=useState('');
- useEffect(()=>{let alive=true;setUri('');getLibraryPreview(row.id).then(v=>{if(alive)setUri(v)}).catch(()=>{});return()=>{alive=false}},[row.id]);
- return <Pressable accessibilityRole="button" accessibilityLabel={row.kind==='source'?'Video':'Photo'} accessibilityState={{selected:selected>0}} onPress={onPress} style={[styles.tile,{backgroundColor:theme.surface,borderColor:selected?theme.text:theme.line}]}>
- {uri?<Image source={{uri}} style={styles.image}/>:<Text style={{color:theme.muted}}>Preview unavailable</Text>}
- <Text style={{color:theme.text}}>{row.kind==='source'?'Video':'Photo'}{selected?' · '+selected:''}</Text>
+ return <Pressable accessibilityRole="button" accessibilityLabel={row.kind==='source'?'Video':'Photo'} accessibilityState={{selected:selected>0}} onPress={onPress} style={[styles.tile,{backgroundColor:theme.surface,borderColor:selected?theme.accent:theme.bg}]}>
+  <Preview row={row} theme={theme}/>
+  {row.kind==='source'&&<Text style={styles.video}>▶</Text>}
+  {selected>0&&<Text style={[styles.badge,{color:theme.onAccent,backgroundColor:theme.accent}]}>{selected}</Text>}
  </Pressable>
 }
 export function LibraryBrowser({account,theme,onCancel,onSelected}:Props){
+ const {height}=useWindowDimensions();
+ const [multiple,setMultiple]=useState(false);
  const [access,setAccess]=useState<LibraryAccess>('undetermined'),[albums,setAlbums]=useState<LibraryAlbum[]>([]),[album,setAlbum]=useState('all'),[page,setPage]=useState(0),[rows,setRows]=useState<LibraryRow[]>([]),[selected,setSelected]=useState<string[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(''),[epoch,setEpoch]=useState(0);
  const alive=useRef(true),generation=useRef(0),importing=useRef(false),foreground=useRef(AppState.currentState==='active'),operation=useRef<string|null>(null);
  const cancelImport=()=>{if(operation.current)cancelLibraryImport(account,operation.current)};
@@ -33,7 +45,11 @@ export function LibraryBrowser({account,theme,onCancel,onSelected}:Props){
  },[epoch]);
  useEffect(()=>{let active=true;const gen=generation.current;setRows([]);
   if((access!=='full'&&access!=='limited')||!foreground.current)return;
-  listLibraryPage(album,page).then(v=>{if(active&&generation.current===gen)setRows(v)}).catch(e=>{if(active&&generation.current===gen)setError(String(e))});
+  listLibraryPage(album,page).then(v=>{
+   if(!active||generation.current!==gen)return;
+   setRows(v);
+   if(!multiple){const first=v.find(row=>row.kind==='image')??v[0];setSelected(first?[first.id]:[])}
+  }).catch(e=>{if(active&&generation.current===gen)setError(String(e))});
   return()=>{active=false}
  },[access,album,page,epoch]);
  async function permission(manage=false){
@@ -55,18 +71,44 @@ export function LibraryBrowser({account,theme,onCancel,onSelected}:Props){
   }catch(e){if(alive.current&&generation.current===gen)setError(String(e))}
   finally{operation.current=null;importing.current=false;if(alive.current)setBusy(false)}
  }
- return <ScrollView contentContainerStyle={styles.content}>
-  <Text accessibilityRole="header" style={{color:theme.text,fontWeight:'700',fontSize:22}}>Photos and videos</Text>
-  <Button theme={theme} label="Close gallery" onPress={()=>{generation.current++;cancelImport();onCancel()}}/>
+ const last=selected[selected.length-1];
+ const preview=last?{id:last}:rows.find(r=>r.kind==='image')??rows[0];
+ const allowed=access==='limited'||access==='full';
+ return <View style={{flex:1,backgroundColor:theme.bg}}>
+  <View style={styles.header}>
+   <Button theme={theme} label="Close" onPress={()=>{generation.current++;cancelImport();onCancel()}}/>
+   <Text accessibilityRole="header" style={{color:theme.text,fontWeight:'700',fontSize:18}}>New post</Text>
+   <Button theme={theme} label={busy?'Wait…':'Next'} disabled={busy||!allowed||!selected.length||(!multiple&&!rows.length)} onPress={()=>{void useSelection()}}/>
+  </View>
+  {allowed&&preview&&<View style={{backgroundColor:'#050608',height:Math.min(450,height*.38),justifyContent:'center',alignItems:'center'}}>
+   <Preview key={preview.id} row={preview} large theme={theme}/>
+  </View>}
+  <ScrollView contentContainerStyle={styles.content}>
   {access==='denied'||access==='undetermined'?<><Text style={{color:theme.muted}}>Choose library access to browse. Only selected items are imported.</Text><Button theme={theme} label="Allow gallery access" disabled={busy} onPress={()=>{void permission()}}/><Button theme={theme} label="Open device settings" onPress={()=>{void Linking.openSettings().catch(()=>{})}}/></>:<>
+   <View style={styles.options}>
+    <Text style={{color:theme.text,fontWeight:'600',fontSize:16}}>{multiple?selected.length+' of 5 selected':'Recents'}</Text>
+    <Button theme={theme} disabled={busy||!rows.length} label={multiple?'Select one':'Select multiple'} onPress={()=>{
+     if(multiple)setSelected(preview?[preview.id]:[]);
+     setMultiple(!multiple);setError('')
+    }}/>
+   </View>
+   <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8}}>{albums.map(a=><Button key={a.id} theme={theme} label={(album===a.id?'✓ ':'')+a.title} disabled={busy} onPress={()=>{setAlbum(a.id);setPage(0)}}/>)}</ScrollView>
+   <View style={styles.grid}>{rows.map(row=><Tile key={row.id} row={row} selected={selected.indexOf(row.id)+1} theme={theme} onPress={()=>{if(!busy)try{setSelected(multiple?toggleLibrarySelection(selected,row.id):[row.id]);setError('')}catch(e){setError(String(e))}}}/>)}</View>
+   <View style={{flexDirection:'row',gap:8}}><Button theme={theme} label="Previous" disabled={busy||page===0} onPress={()=>setPage(p=>p-1)}/><Text style={{color:theme.text,alignSelf:'center'}}>Page {page+1}</Text><Button theme={theme} label="More photos" disabled={busy||rows.length<PAGE_SIZE} onPress={()=>setPage(p=>p+1)}/></View>
    {access==='limited'&&<><Text style={{color:theme.muted}}>Showing only the media you allowed.</Text><Button theme={theme} label="Manage permitted photos" disabled={busy} onPress={()=>{void permission(true)}}/></>}
    <Button theme={theme} label="Refresh library" disabled={busy} onPress={()=>{generation.current++;setRows([]);setSelected([]);setAlbum('all');setPage(0);setEpoch(v=>v+1)}}/>
-   <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:8}}>{albums.map(a=><Button key={a.id} theme={theme} label={(album===a.id?'✓ ':'')+a.title} disabled={busy} onPress={()=>{setAlbum(a.id);setPage(0)}}/>)}</ScrollView>
-   <View style={styles.grid}>{rows.map(row=><Tile key={row.id} row={row} selected={selected.indexOf(row.id)+1} theme={theme} onPress={()=>{if(!busy)try{setSelected(toggleLibrarySelection(selected,row.id));setError('')}catch(e){setError(String(e))}}}/>)}</View>
-   <View style={{flexDirection:'row',gap:8}}><Button theme={theme} label="Previous" disabled={busy||page===0} onPress={()=>setPage(p=>p-1)}/><Text style={{color:theme.text,alignSelf:'center'}}>Page {page+1}</Text><Button theme={theme} label="Next" disabled={busy||rows.length<PAGE_SIZE} onPress={()=>setPage(p=>p+1)}/></View>
-   <Button theme={theme} label={busy?'Importing…':'Use '+selected.length+' selected'} disabled={busy||!selected.length} onPress={()=>{void useSelection()}}/>
   </>}
   {!!error&&<Text accessibilityRole="alert" style={{color:theme.text}}>{error}</Text>}
- </ScrollView>
+  </ScrollView>
+ </View>
 }
-const styles=StyleSheet.create({content:{padding:16,gap:12},button:{minHeight:44,borderWidth:1,borderRadius:8,padding:10,justifyContent:'center'},grid:{flexDirection:'row',flexWrap:'wrap',gap:6},tile:{width:'31%',borderWidth:2,padding:2,gap:2},image:{width:'100%',aspectRatio:1}});
+const styles=StyleSheet.create({
+ content:{paddingHorizontal:8,paddingBottom:24,gap:10},
+ header:{paddingHorizontal:12,paddingVertical:6,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+ options:{paddingTop:8,paddingHorizontal:6,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+ button:{minHeight:44,borderWidth:1,borderRadius:22,paddingHorizontal:14,justifyContent:'center'},
+ grid:{flexDirection:'row',flexWrap:'wrap'},
+ tile:{width:'25%',aspectRatio:1,borderWidth:1.5,overflow:'hidden',alignItems:'center',justifyContent:'center'},
+ video:{position:'absolute',bottom:4,left:6,color:'#fff',backgroundColor:'#0008'},
+ badge:{position:'absolute',right:4,top:4,width:24,height:24,borderRadius:12,overflow:'hidden',textAlign:'center',lineHeight:24,fontWeight:'700'}
+});

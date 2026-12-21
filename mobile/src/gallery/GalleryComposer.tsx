@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {Image,Pressable,ScrollView,StyleSheet,Text,TextInput,View} from 'react-native';
 import type {createSession} from '../auth/session';
 import type {Theme} from '../theme';
-import {nativeAttemptKey,pickNativeGallery,captureNativePhoto,captureNativeVideo,nativeGalleryThumbnail,releaseNativeAsset} from '../api/nativeTransport';
+import {getLibraryPermission,nativeAttemptKey,pickNativeGallery,captureNativePhoto,captureNativeVideo,nativeGalleryThumbnail,releaseNativeAsset} from '../api/nativeTransport';
 import {readGalleryDraft,writeGalleryDraft,clearGalleryDraft} from '../publish/local';
 import {receipt} from '../publish/recovery';
 import {galleryPayload,validAssets,type GalleryAsset,type GalleryDraft} from './model';
@@ -18,7 +18,7 @@ function Tile({asset,account,theme}:{asset:GalleryAsset;account:string;theme:The
  const [uri,setUri]=useState('');
  useEffect(()=>{let live=true;setUri('');nativeGalleryThumbnail(account,asset).then(v=>{if(live)setUri(v)}).catch(()=>{});return()=>{live=false}},[account,asset.handle]);
  return <View style={[styles.tile,{backgroundColor:theme.surface}]}>
-  {uri?<Image accessibilityLabel={asset.kind==='source'?'Selected video thumbnail':'Selected image thumbnail'} source={{uri}} style={styles.thumb}/>:<Text style={{color:theme.muted}}>Preview unavailable</Text>}
+  {uri?<Image accessibilityLabel={asset.kind==='source'?'Selected video thumbnail':'Selected image thumbnail'} source={{uri}} resizeMode="contain" style={styles.thumb}/>:<Text style={{color:theme.muted}}>Preview unavailable</Text>}
   <Text style={{color:theme.text}}>{asset.kind==='source'?'Video':'Photo'} · {(asset.bytes/1000000).toFixed(1)} MB</Text>
  </View>
 }
@@ -29,12 +29,21 @@ export function GalleryComposer({session,origin,account,theme,onDone,onSessionLo
  const active=useRef(true),controller=useRef<AbortController|null>(null),unsaved=useRef<GalleryAsset[]>([]),lock=useRef(false);
  useEffect(()=>{
   active.current=true;
+  let current=true;
   const abort=new AbortController();controller.current=abort;
   Promise.all([session.read('p_config',{},abort.signal),readGalleryDraft(session,origin,account)]).then(([cfg,saved])=>{
-   if(!active.current)return;setEnabled(cfg.enabled===true&&cfg.native_gallery===true);
+   if(!current||!active.current)return;setEnabled(cfg.enabled===true&&cfg.native_gallery===true);
+   // Never request permission, or replace a recovered draft, on entry.
+   if(!saved&&cfg.enabled===true&&cfg.native_gallery===true&&!unsaved.current.length){
+    const generation=session.snapshot()?.generation;
+    void getLibraryPermission().then(access=>{
+     if(!current||!active.current||lock.current||unsaved.current.length||!generation||session.snapshot()?.generation!==generation)return;
+     if(access==='full'||access==='limited'){libraryGeneration.current=generation;setLibraryOpen(true)}
+    }).catch(()=>{})
+   }
    if(saved){setDraft(saved);setCaption(saved.caption);setAudience(saved.audience);setItems(saved.items);setStatus('Saved upload attempt. Retry to resume from server status.')}
   }).catch(e=>{if(active.current)setError(errorText(e));if(!session.snapshot())onSessionLost()}).finally(()=>{if(active.current)setBusy(false)});
-  return()=>{active.current=false;controller.current?.abort();for(const item of unsaved.current)releaseNativeAsset(item.kind,item.handle);unsaved.current=[]};
+  return()=>{current=false;active.current=false;controller.current?.abort();for(const item of unsaved.current)releaseNativeAsset(item.kind,item.handle);unsaved.current=[]};
  },[session,origin,account,onSessionLost]);
  function fail(e:unknown){if(active.current)setError(errorText(e));if(!session.snapshot())onSessionLost()}
  async function choose(){
