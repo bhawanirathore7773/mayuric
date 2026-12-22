@@ -1,4 +1,112 @@
 'use strict';
+// Ship these styles with the markup that needs them.
+{
+ const styles=document.createElement('style');
+ styles.id='mayuric-chat-alert-styles';
+ styles.textContent=`
+/* Keep the chat and alert layout with their rendering code. */
+.mv-signin {
+  display: flex; align-items: center; gap: 4px;
+  min-height: 62px; margin: 0 12px; padding: 6px 8px;
+  box-sizing: border-box; border-radius: 13px; color: var(--tx);
+}
+.mv-signin.unr { background: color-mix(in srgb, var(--ac) 9%, var(--bg)); }
+.mv-signin .mv-signin-device {
+  display: flex; align-items: center; flex: 1 1 auto; gap: 12px;
+  min-height: 44px; min-width: 0; color: inherit; text-decoration: none;
+}
+.mv-signin-icon { width: 40px; height: 40px; flex: none; display: grid; place-items: center;
+  border-radius: 14px; background: var(--bg2); color: var(--ac); }
+.mv-signin-copy { display: grid; gap: 3px; overflow: hidden; }
+.mv-signin-copy b { font-size: 14px; line-height: 1.25; }
+.mv-signin-copy small { color: var(--mut); font-size: 12px; white-space: nowrap; }
+.mv-signin :is(.mv-signin-secure,.mv-signin-read) {
+  flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center;
+  color: var(--mut); text-decoration: none; border: 0; border-radius: 11px; background: none; padding: 0;
+}
+.mv-signin svg { width: 20px; height: 20px; }
+.mv-signin :is(.mv-signin-secure,.mv-signin-read):active { background: var(--bg2); }
+.mv-signin.unr .mv-signin-read { color: var(--ac); }
+
+.direct-comp [hidden], #gat[hidden], .b.mv-album-rest, .b.mv-album-owner>.pic { display: none !important; }
+.direct-comp #gifpick { width: 32px; touch-action: manipulation; }
+.direct-comp #gifpick svg { width: 21px; height: 21px; }
+.direct-comp #at, .direct-comp #chatPhotos, #gat { touch-action: manipulation; }
+.b.imgb .pic {
+  width: auto; max-width: min(220px, 60vw); max-height: min(205px, 44dvh);
+  height: auto; object-fit: contain;
+}
+.b.mv-album-owner { padding: 3px; }
+.mv-album { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: clamp(66px, 22vw, 94px); gap: 2px; width: min(204px, 56vw);
+  border-radius: 14px; overflow: hidden; }
+.mv-album[data-count="3"] button:first-child { grid-row: span 2; }
+.mv-album button { position: relative; display: block; min-width: 0; min-height: 0;
+  width: 100%; padding: 0; border: 0; border-radius: 0; overflow: hidden;
+  background: var(--bg2); touch-action: pan-y; }
+.mv-album img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.mv-album button span { position: absolute; inset: 0; display: grid; place-items: center;
+  background: #03040b96; color: white; font: 650 22px system-ui; }
+
+/* The preview dialog enters the top layer only after the system picker returns. */
+.mv-send-gallery {
+  position: fixed; inset: calc(var(--top, 0px) + var(--vh, 100dvh)) 0 auto;
+  transform: translateY(-100%); margin: 0 auto; padding: 0;
+  width: min(100%, 514px); max-width: 100%;
+  max-height: min(calc(var(--vh, 100dvh) - 12px), 520px);
+  box-sizing: border-box; border: 0; border-radius: 22px 22px 0 0;
+  overflow: hidden; background: var(--bg); color: var(--tx);
+  box-shadow: 0 -10px 48px #0004;
+}
+.mv-send-gallery[open] { display: flex; flex-direction: column; animation: mv-photos-enter .22s ease-out; }
+.mv-send-gallery::backdrop { background: #07081192; }
+@keyframes mv-photos-enter { from { transform: translateY(0); } }
+.mv-send-gallery header {
+  flex: none; display: grid; grid-template-columns: 60px 1fr 60px;
+  min-height: 56px; align-items: center; text-align: center;
+  padding: 4px 12px; border-bottom: 1px solid var(--bd); white-space: nowrap;
+}
+.mv-send-gallery header button { justify-self: center; min-height: 42px; min-width: 44px;
+  border: 0; background: none; color: var(--ac); font-size: 14px; padding: 0; }
+.mv-send-gallery header button:first-child { color: var(--mut); font-size: 23px; }
+.mv-send-gallery header strong { font-size: 15px; }
+.mv-send-gallery input[hidden], .mv-send-gallery p:empty { display: none !important; }
+.mv-send-grid { min-height: 0; overflow: auto; overscroll-behavior: contain;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px; padding: 10px 12px; }
+.mv-send-grid button { position: relative; min-width: 0; aspect-ratio: 1; padding: 0;
+  border: 0; border-radius: 11px; overflow: hidden; background: var(--bg2); color: var(--tx); }
+.mv-send-grid button img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.mv-send-grid .mv-camera-tile { display: grid; align-content: center; justify-items: center; gap: 5px; }
+.mv-camera-tile span { font-size: 11px; line-height: 1.2; }
+.mv-camera-tile svg { width: 22px; height: 22px; }
+.mv-selected-photo span {
+  position: absolute; top: 4px; right: 4px; width: 21px; height: 21px;
+  border-radius: 50%; display: grid; place-items: center; box-sizing: border-box;
+  border: 1px solid #fff9; background: #4147df; color: white; font: 600 11px system-ui;
+}
+.mv-send-gallery footer { flex: none; padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--bd); }
+.mv-send-gallery footer div { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mv-send-count { font-size: 13px; color: var(--mut); font-variant-numeric: tabular-nums; }
+.mv-send-gallery footer p { margin: 0 0 8px; color: var(--mut); font-size: 12px; }
+.mv-send-gallery .mv-send-button { min-width: 94px; min-height: 44px; padding: 8px 16px;
+  border: 0; border-radius: 12px; background: var(--ac); color: #fff; font-weight: 650; }
+.mv-send-gallery .mv-send-button:disabled { opacity: .45; }
+@media (prefers-reduced-motion: reduce) { .mv-send-gallery[open] { animation: none; } }
+
+
+.mp-home .mp-publish-card.ps-pending{display:flex;align-items:center;position:relative;gap:12px;min-height:46px;padding:5px 12px;border:none;background:none;cursor:pointer}
+.mp-home .mp-publish-card.ps-pending>:not(.mp-publish-preview){display:none}
+.mp-home .mp-publish-card.ps-pending .mp-publish-preview{margin:0;display:grid;place-items:center;width:36px;height:36px;object-fit:cover;flex:none;border-radius:9px}
+.ps-pending:before,.ps-pending:after{content:"";position:absolute;inset-inline:60px 12px;height:4px;border-radius:6px;background:#85869b36}
+.ps-pending:after{background:linear-gradient(90deg,#6e58fb,#16cacc,#f789e6,#fc9660,#6e58fb);background-size:200%;transform:scaleX(var(--done,.02));transform-origin:left;transition:transform .32s ease;animation:ps-flow 2s linear infinite}
+@keyframes ps-flow{to{background-position:200%}}
+@media(prefers-reduced-motion:reduce){.ps-pending:after{animation:none;transition:none}}
+`;
+ document.head.append(styles)
+}
+
 let mvBannerTimer=0,mvBannerId=0,mvBannerAccount=null;
 function clearMessageBanner(){clearTimeout(mvBannerTimer);$('#mv-message-banner')?.remove()}
 function messageBanner(rows){
@@ -443,9 +551,13 @@ window.MVSocial=(()=>{
 /* Sign-in rows keep both security actions and acknowledge only what was viewed. */
 function signinRow(n){
  const review=ic('<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 18h4"/>');
- const safe=ic('<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="M12 7v5m0 3h.01"/>');
+ const secure=ic('<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="M12 7v5m0 3h.01"/>');
  const id=E(String(n.id));
- return '<article class="mv-signin'+(n.r?'':' unr')+'" data-signin="'+id+'"><a href="#/edit/devices" aria-label="Review devices">'+review+'<span>New sign-in <small>'+E(rtm(n.t))+'</small><br><em>Review devices</em></span></a><a href="#/edit/devices/secure" title="Wasn’t me" aria-label="Wasn’t me">'+safe+'</a>'+(!n.r?'<button aria-label="Mark as read" title="Mark as read">'+ic('<path d="m5 12 4 4L19 6"/>')+'</button>':'')+'</article>'
+ return '<article class="mv-signin'+(n.r?'':' unr')+'" data-signin="'+id+'">'
+  +'<a class="mv-signin-device" href="#/edit/devices" aria-label="Review devices"><span class="mv-signin-icon">'+review+'</span>'
+  +'<span class="mv-signin-copy"><b>New sign-in</b><small>Review devices · '+E(rtm(n.t))+'</small></span></a>'
+  +'<a class="mv-signin-secure" href="#/edit/devices/secure" title="Wasn’t me" aria-label="Wasn’t me">'+secure+'</a>'
+  +(n.r?'':'<button type="button" class="mv-signin-read" aria-label="Mark as read" title="Mark as read">'+ic('<path d="m5 12 4 4L19 6"/>')+'</button>')+'</article>'
 }
 let signinObserver,signinTimeouts=new Map(),signinRequests=new Set();
 function stopSigninWatch(){
@@ -485,59 +597,98 @@ function chatGallery(group){
  if(!thread||document.querySelector('.mv-send-gallery'))return;
  const active=()=>owner===me?.id&&gen===authGeneration&&thread===(group?gcur:peer);
  const box=document.createElement('dialog'),max=group||peer.can!=='first'?6:1;
- box.className='mv-send-gallery';box.setAttribute('aria-label','Choose photos');
- box.innerHTML='<header><button aria-label="Close">×</button><strong>Photos</strong><button class="mv-add-files">Gallery</button></header><input hidden type="file" accept="image/*" multiple><input hidden type="file" accept="image/*" capture="environment"><div class="mv-send-grid"><button aria-label="Take a photo">'+ic(CAM)+'</button><button aria-label="Choose from gallery">'+ic(IMG)+'</button></div><p role="status"></p><footer><span></span><button class="btn">Send</button></footer>';
- const q=s=>box.querySelector(s),grid=q('.mv-send-grid'),picker=q('input'),cam=q('[capture]'),send=q('footer button'),choices=[],pool=[];
+ const opener=document.activeElement;
+ box.className='mv-send-gallery';
+ box.setAttribute('aria-label','Photos to send');
+ box.innerHTML='<header><button type="button" aria-label="Close" autofocus>×</button><strong>Send photos</strong><button type="button" class="mv-add-files">Add</button></header>'
+  +'<input hidden type="file" accept="image/*"><input hidden type="file" accept="image/*" capture="environment">'
+  +'<div class="mv-send-grid"><button type="button" aria-label="Take a photo" class="mv-camera-tile">'+ic(CAM)+'<span>Camera</span></button></div>'
+  +'<footer><p role="status"></p><div><span class="mv-send-count"></span><button type="button" class="mv-send-button">Send</button></div></footer>';
+ const q=selector=>box.querySelector(selector);
+ const grid=q('.mv-send-grid'),picker=q('input'),camera=q('[capture]');
+ const send=q('.mv-send-button'),status=q('p'),count=q('.mv-send-count');
+ const selected=[],pool=[];
+ let disposed=false;
  picker.multiple=max>1;
  function clean(){
+  if(disposed)return;
+  disposed=true;
   window.removeEventListener('hashchange',clean);window.removeEventListener('storage',check);
-  pool.forEach(x=>URL.revokeObjectURL(x.url));pool.length=0;box.close();box.remove()
+  if(box.open)box.close();
+  box.remove();
+  for(const item of pool)URL.revokeObjectURL(item.url);
+  if(active()&&opener?.isConnected&&!opener.matches('[contenteditable]'))opener.focus({preventScroll:true})
  }
  function check(){if(!active())clean()}
  function update(){
-  pool.forEach(x=>{const i=choices.indexOf(x);x.b.setAttribute('aria-pressed',String(i>=0));x.badge.textContent=i>=0?String(i+1):''});
-  q('footer span').textContent=choices.length+' of '+max+' selected';
-  send.disabled=!choices.length
+  for(const item of pool){
+   const i=selected.indexOf(item);
+   item.button.setAttribute('aria-pressed',String(i>=0));
+   item.badge.textContent=i>=0?String(i+1):''
+  }
+  count.textContent=selected.length+' selected';
+  send.textContent=selected.length?'Send '+selected.length:'Send';
+  send.disabled=!selected.length
  }
  function choose(input){
-  const files=[...input.files];input.value='';if(!active())return clean();
-  const status=q('p');status.textContent='';
+  const files=[...input.files];
+  input.value='';
+  if(disposed||!active())return clean();
+  status.textContent='';
   for(const file of files){
-   if(pool.length>=24){status.textContent='Preview up to 24 photos at a time.';break}
+   if(pool.length>=max){status.textContent='You can send up to '+max+' photos at once.';break}
    if(!/^image\//.test(file.type)||file.size>30000000){status.textContent='Choose photos up to 30 MB.';continue}
-   const b=document.createElement('button'),badge=document.createElement('span'),im=new Image(),url=URL.createObjectURL(file),x={file,b,badge,url};
-   b.setAttribute('aria-label','Photo '+(pool.length+1));im.alt='';im.src=url;
-   im.onerror=()=>{if(!box.isConnected)return;const i=choices.indexOf(x);if(i>=0)choices.splice(i,1);b.disabled=true;status.textContent='Choose a supported image.';update()};
-   b.append(im,badge);grid.append(b);pool.push(x);
-   if(choices.length<max)choices.push(x);else status.textContent='Select up to '+max+' at once.';
-   b.onclick=()=>{
-    const i=choices.indexOf(x);
-    if(i>=0)choices.splice(i,1);
-    else if(choices.length<max)choices.push(x);
-    else if(max===1)choices.splice(0,1,x);
-    else return status.textContent='Deselect a photo to choose another.';
-    status.textContent='';update()
+   const button=document.createElement('button'),badge=document.createElement('span'),photo=new Image();
+   const url=URL.createObjectURL(file),item={file,button,badge,url};
+   button.type='button';
+   button.className='mv-selected-photo';
+   button.setAttribute('aria-label','Photo '+(pool.length+1));
+   photo.alt='';photo.src=url;
+   function remove(){
+    const i=selected.indexOf(item);
+    if(i>=0)selected.splice(i,1);
+    pool.splice(pool.indexOf(item),1);
+    button.remove();URL.revokeObjectURL(url);update()
    }
+   photo.onerror=()=>{
+    if(!disposed&&pool.includes(item)){
+     remove();status.textContent='This photo could not be opened.'
+    }
+   };
+   button.append(photo,badge);grid.append(button);pool.push(item);selected.push(item);
+   button.onclick=remove
   }
-  update()
+  if(!pool.length&&!box.open){
+   if(status.textContent)toast(status.textContent);
+   return clean()
+  }
+  update();
+  if(!box.open)box.showModal()
  }
  send.onclick=async()=>{
-  if(!active()||!choices.length)return;
+  if(!active()||!selected.length||disposed)return;
   send.disabled=true;
-  const album=choices.length>1?newStoryPublishAttempt().split(':')[1]:null;
-  const files=choices.map(x=>x.file);clean();
+  const album=selected.length>1?newStoryPublishAttempt().split(':')[1]:null;
+  const files=selected.map(item=>item.file);
+  clean();
   for(const file of files){
    if(!active())return;
    if(group)await gsendImg(file,album);else sendImg(file,album)
   }
  };
- document.body.append(box);box.showModal();update();
- q('header button').onclick=clean;box.oncancel=e=>{if(e.target!==box)return;e.preventDefault();clean()};
- q('.mv-add-files').onclick=grid.children[1].onclick=()=>picker.click();
- grid.firstChild.onclick=()=>cam.click();
- picker.onchange=()=>choose(picker);cam.onchange=()=>choose(cam);
+ document.body.append(box);
+ q('header button').onclick=clean;
+ box.oncancel=e=>{if(e.target===box){e.preventDefault();clean()}};
+ box.onclick=e=>{if(e.target===box)clean()};
+ q('.mv-add-files').onclick=()=>picker.click();
+ q('.mv-camera-tile').onclick=()=>camera.click();
+ for(const input of [picker,camera]){
+  input.onchange=()=>choose(input);
+  input.oncancel=()=>{if(!box.open)clean()}
+ }
  window.addEventListener('hashchange',clean);window.addEventListener('storage',check);
- if(chatPrivateRoute)box.addEventListener('focusin',check);
+ if(opener?.matches('[contenteditable]'))opener.blur();
+ // Keep this in the original tap. Delaying file selection loses iOS user activation.
  picker.click()
 }
 

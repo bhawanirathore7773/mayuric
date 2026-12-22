@@ -326,7 +326,10 @@ test('explicit offline voice send reconnects across tabs and replays lost acknow
 
  test('three-step composer retains selected media and caption across navigation',async({page})=>{
   await uiLogin(page);await expect(page.locator('.mp-top-alerts')).toBeVisible();await page.getByRole('button',{name:'Create',exact:true}).click();await page.getByRole('dialog',{name:'Create',exact:true}).getByRole('button',{name:'Post',exact:true}).click();const dialog=page.locator('.mp-composer-dialog');await expect(dialog).toBeVisible();const bytes=await png(page);await dialog.locator('input[type=file]').first().setInputFiles([{name:'a.png',mimeType:'image/png',buffer:bytes},{name:'b.png',mimeType:'image/png',buffer:bytes}]);await expect(dialog.locator('.mp-slide-edit')).toHaveCount(2);await expect(dialog.getByRole('button',{name:'Remove slide 1'})).toBeVisible();await expect(dialog.getByRole('button',{name:/Move ›|‹ Move/})).toHaveCount(0);await expect(dialog.getByRole('button',{name:'Select slide 1'})).toHaveAttribute('aria-pressed','true');await dialog.getByRole('button',{name:'Next →',exact:true}).click();await dialog.getByRole('button',{name:'Select slide 2'}).click();await expect(dialog.getByRole('button',{name:'Select slide 2'})).toHaveAttribute('aria-pressed','true');
-  const action=name=>dialog.getByRole('button',{name,exact:true}).click();
+  const action=async name=>{
+   await dialog.getByRole('button',{name,exact:true}).click();
+   if(name==='Done'||name==='Cancel')await expect(dialog.locator('.ps-sheet')).toHaveCount(0)
+  };
   await expect(dialog.getByLabel('Alt text')).toHaveCount(0);
   await expect(dialog.getByLabel('Media caption')).toHaveCount(0);
   await action('Move earlier');await expect(dialog.locator('.ps-frame canvas')).toBeVisible();
