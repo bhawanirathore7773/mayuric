@@ -17,7 +17,7 @@ function Preview({row,large=false,theme}:{row:Pick<LibraryRow,'id'>;large?:boole
  },[row.id]);
  if(uri===null)return null;
  if(!uri)return <Text style={{color:theme.muted}}>Preview unavailable</Text>;
- return <Image accessibilityLabel={large?'Selected media preview':undefined} source={{uri}} resizeMode={large?'contain':'cover'} style={StyleSheet.absoluteFillObject}/>
+ return <Image accessibilityLabel={large?'Selected media preview':undefined} source={{uri}} resizeMode={large?'contain':'cover'} style={StyleSheet.absoluteFill}/>
 }
 function Tile({row,selected,theme,onPress}:{row:LibraryRow;selected:number;theme:Theme;onPress:()=>void}){
  return <Pressable accessibilityRole="button" accessibilityLabel={row.kind==='source'?'Video':'Photo'} accessibilityState={{selected:selected>0}} onPress={onPress} style={[styles.tile,{backgroundColor:theme.surface,borderColor:selected?theme.accent:theme.bg}]}>
