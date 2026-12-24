@@ -74,11 +74,12 @@ export function LibraryBrowser({account,theme,onCancel,onSelected}:Props){
  const last=selected[selected.length-1];
  const preview=last?{id:last}:rows.find(r=>r.kind==='image')??rows[0];
  const allowed=access==='limited'||access==='full';
+ const canAdvance=!busy&&allowed&&selected.length>0&&(multiple||rows.length>0);
  return <View style={{flex:1,backgroundColor:theme.bg}}>
   <View style={styles.header}>
    <Button theme={theme} label="Close" onPress={()=>{generation.current++;cancelImport();onCancel()}}/>
    <Text accessibilityRole="header" style={{color:theme.text,fontWeight:'700',fontSize:18}}>New post</Text>
-   <Button theme={theme} label={busy?'Wait…':'Next'} disabled={busy||!allowed||!selected.length||(!multiple&&!rows.length)} onPress={()=>{void useSelection()}}/>
+   <Pressable accessibilityRole="button" accessibilityLabel="Next" accessibilityState={{disabled:!canAdvance,busy}} disabled={!canAdvance} onPress={()=>{void useSelection()}} style={styles.nextButton}><Text style={[styles.nextText,{color:canAdvance?'#1877F2':theme.muted}]}>{busy?'Wait…':'Next'}</Text></Pressable>
   </View>
   {allowed&&preview&&<View style={{backgroundColor:'#050608',height:Math.min(450,height*.38),justifyContent:'center',alignItems:'center'}}>
    <Preview key={preview.id} row={preview} large theme={theme}/>
@@ -104,6 +105,8 @@ export function LibraryBrowser({account,theme,onCancel,onSelected}:Props){
 }
 const styles=StyleSheet.create({
  content:{paddingHorizontal:8,paddingBottom:24,gap:10},
+ nextButton:{minHeight:44,minWidth:64,alignItems:'center',justifyContent:'center'},
+ nextText:{fontSize:16,fontWeight:'700'},
  header:{paddingHorizontal:12,paddingVertical:6,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
  options:{paddingTop:8,paddingHorizontal:6,flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
  button:{minHeight:44,borderWidth:1,borderRadius:22,paddingHorizontal:14,justifyContent:'center'},
